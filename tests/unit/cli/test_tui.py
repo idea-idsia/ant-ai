@@ -1079,3 +1079,116 @@ async def test_quitting_during_a_question_logs_no_error(tmp_path, caplog):
         await pilot.press("ctrl+q")
         await pilot.pause(0.5)
     assert "Traceback" not in caplog.text
+
+
+@pytest.mark.unit
+def test_token_counts_keep_their_short_form():
+    from ant_ai.cli.tui import _tokens
+
+    assert [_tokens(n) for n in (45_000, 999_949, 999_960, 1_234_567)] == [
+        "45.0k",
+        "999.9k",
+        "1.0M",
+        "1.2M",
+    ]
+    totals = (200_000, 1_000_000, 1_048_576, 1_500_000)
+    assert [_tokens(n, exact=False) for n in totals] == ["200k", "1M", "1M", "1.5M"]
+
+
+FAILING_AGENT = """
+import asyncio
+from acp import Agent, run_agent
+from acp.schema import (
+    Implementation, InitializeResponse, NewSessionResponse, PromptResponse,
+)
+turns = 0
+class A(Agent):
+    async def initialize(self, protocol_version, **kw):
+        return InitializeResponse(
+            protocol_version=protocol_version,
+            agent_info=Implementation(name="failing", version="0"),
+        )
+    async def new_session(self, cwd, **kw):
+        return NewSessionResponse(session_id="s")
+    async def prompt(self, prompt, session_id, **kw):
+        global turns
+        turns += 1
+        if turns == 1:
+            raise RuntimeError("RateLimitError: 429")
+        return PromptResponse(stop_reason="end_turn")
+asyncio.run(run_agent(A()))
+"""
+
+
+@pytest.mark.unit
+async def test_a_failed_turn_keeps_the_agent(tmp_path):
+    agent = tmp_path / "failing_agent.py"
+    agent.write_text(FAILING_AGENT)
+    app = AntApp([sys.executable, str(agent)], tmp_path, label="failing")
+    async with app.run_test(size=(140, 40)) as pilot:
+        await _ready(app)
+        for text in ("one", "two"):
+            await pilot.click("#ask")
+            await pilot.press(*text, "enter")
+            for _ in range(100):
+                if app._running_turn is not None and app._running_turn.is_finished:
+                    break
+                await pilot.pause(0.05)
+        notes = [str(n.render()) for n in app.query(".note")]
+        assert "the turn failed: Internal error: RateLimitError: 429" in notes
+        assert not app._stopped
+        assert not any("not running" in note for note in notes)
+
+
+SLOW_TO_STOP_AGENT = """
+import asyncio
+from acp import Agent, run_agent
+from acp.schema import (
+    Implementation, InitializeResponse, NewSessionResponse, PromptResponse,
+)
+class A(Agent):
+    async def initialize(self, protocol_version, **kw):
+        return InitializeResponse(
+            protocol_version=protocol_version,
+            agent_info=Implementation(name="slow", version="0"),
+        )
+    async def new_session(self, cwd, **kw):
+        return NewSessionResponse(session_id="s")
+    async def prompt(self, prompt, session_id, **kw):
+        self.turn = asyncio.current_task()
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            return PromptResponse(stop_reason="cancelled")
+        return PromptResponse(stop_reason="end_turn")
+    async def cancel(self, session_id, **kw):
+        # A turn that takes a moment to stop.
+        await asyncio.sleep(1)
+        self.turn.cancel()
+asyncio.run(run_agent(A()))
+"""
+
+
+@pytest.mark.unit
+async def test_esc_stops_a_message_sent_while_the_last_turn_was_stopping(tmp_path):
+    agent = tmp_path / "slow_agent.py"
+    agent.write_text(SLOW_TO_STOP_AGENT)
+    app = AntApp([sys.executable, str(agent)], tmp_path, label="slow")
+    async with app.run_test(size=(140, 40)) as pilot:
+        await _ready(app)
+        await pilot.click("#ask")
+        await pilot.press(*"one", "enter")
+        await pilot.pause(0.3)
+        await pilot.press("escape")
+        await pilot.press(*"two", "enter")
+        for _ in range(100):
+            if any("two" in str(u.render()) for u in app.query(".user")):
+                break
+            await pilot.pause(0.05)
+        await pilot.pause(0.3)
+        await pilot.press("escape")
+        for _ in range(100):
+            if app._running_turn is not None and app._running_turn.is_finished:
+                break
+            await pilot.pause(0.05)
+        assert app._running_turn is not None and app._running_turn.is_finished

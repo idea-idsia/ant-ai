@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from acp import RequestError
 from markdown_it import MarkdownIt
 from rich.cells import cell_len, set_cell_size
 from rich.text import Text
@@ -37,7 +38,7 @@ from textual.widgets import (
     Tree,
 )
 from textual.widgets.tree import TreeNode
-from textual.worker import Worker
+from textual.worker import Worker, get_current_worker
 
 from ant_ai.cli.acp_client import RemoteSession
 from ant_ai.cli.render import (
@@ -448,11 +449,20 @@ class AntApp(App[None]):
             self.view.user(text)
             try:
                 await self.session.ask(text)
+            except RequestError as e:
+                # The agent answered with an error, e.g. the model refused the
+                # call: this turn failed, the agent is still there.
+                self.view.note(f"the turn failed: {_error_text(e)}")
             except Exception as e:
                 # The agent process exited or broke the protocol mid-turn.
                 self._agent_stopped(e)
                 return
             if not self._queued:
+                return
+            if get_current_worker().is_cancelled:
+                # Esc stopped this turn: the next one gets a worker of its
+                # own, which Esc can stop again.
+                self._start(self._queued.pop(0))
                 return
             text = self._queued.pop(0)
 
@@ -1078,10 +1088,20 @@ def _plan_window(items: list[tuple[str, str]]) -> Text:
     return text
 
 
+def _error_text(error: RequestError) -> str:
+    """The message of an error from the agent, with its details when it has some."""
+    details = error.data.get("details") if isinstance(error.data, dict) else None
+    return f"{error}: {details}" if details else str(error)
+
+
 def _tokens(count: int, exact: bool = True) -> str:
     """A token count in a few characters: 45.0k, 999.9k, 1.2M (200k, 1M as totals)."""
-    if count >= 1_000_000:
-        return f"{count / 1_000_000:.1f}M" if exact else f"{count / 1_000_000:g}M"
+    # From 999,950 up a count rounds to 1000.0k: it is shown in M.
+    if count >= 999_950:
+        millions = round(count / 1_000_000, 1)
+        if exact or millions % 1:
+            return f"{millions:.1f}M"
+        return f"{millions:.0f}M"
     return f"{count / 1000:.1f}k" if exact else f"{count // 1000}k"
 
 
