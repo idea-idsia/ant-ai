@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from ant_ai.a2a.client import A2AClient
@@ -29,8 +31,11 @@ async def test_caller_delegates_to_responder(two_agent_hive, scripted_llm):
             call_log.append("caller")
             if call_log.count("caller") == 1:
                 # First call: delegate to responder
-                return scripted_llm.make_tool_call_response(
-                    "responder", "Please answer: what is the capital of France?"
+                return scripted_llm.make_tool_response(
+                    "responder",
+                    json.dumps(
+                        {"message": "Please answer: what is the capital of France?"}
+                    ),
                 )
             # Second call: incorporate responder's answer into final reply
             return scripted_llm.make_text_response("The responder told me: Paris.")
@@ -111,8 +116,8 @@ async def test_delegation_result_appears_in_caller_context(
                 return scripted_llm.make_text_response(
                     f"As the responder explained: {responder_answer}"
                 )
-            return scripted_llm.make_tool_call_response(
-                "responder", "What is the speed of light?"
+            return scripted_llm.make_tool_response(
+                "responder", json.dumps({"message": "What is the speed of light?"})
             )
         return scripted_llm.make_text_response(responder_answer)
 

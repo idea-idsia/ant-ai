@@ -7,7 +7,6 @@ from uuid import uuid4
 import pytest
 
 from ant_ai.a2a.client import A2AClient
-from ant_ai.a2a.client.config import A2AConfig
 from ant_ai.a2a.colony import Colony
 from ant_ai.agent.agent import Agent
 from ant_ai.core.events import (
@@ -20,17 +19,20 @@ from ant_ai.core.result import ClarificationNeededOutput
 from ant_ai.hooks.builtins.history_compression import HistoryCompressionHook
 from ant_ai.llm.integrations.lite_llm import LiteLLMChat
 from ant_ai.tools.tool import tool
-from tests.integration.a2a.conftest import (
+from tests.integration.a2a.hive import (
     STICKY_AGENT_SYS,
-    _bound_socket,
-    _drain_loop,
-    _make_agent_card,
-    _make_colony,
-    _start_server,
-    _stop_server,
-    build_single_node_workflow,
+    a2a_client,
+    drain_loop,
+    make_colony,
+)
+from tests.integration.support import (
+    agent_card,
+    bound_socket,
     make_text_response,
     make_tool_response,
+    single_node_workflow,
+    start_server,
+    stop_server,
 )
 
 
@@ -60,10 +62,6 @@ async def _send_turn(
         "Make sure task_id is declared on the Event base class."
     )
     return events, task_id
-
-
-def _client(port: int) -> A2AClient:
-    return A2AClient(config=A2AConfig(endpoint=f"http://127.0.0.1:{port}/"))
 
 
 def _all_text(messages: list) -> str:
@@ -100,7 +98,7 @@ async def _assert_resume_continues_history(port: int, scripted_llm) -> None:
     """Turn 2 with reference_task_ids=[task_1_id] sees Q1+A1 in LLM messages."""
     captured: dict[int, list] = _capturing_dispatch(scripted_llm)
     ctx = str(uuid4())
-    client: A2AClient = _client(port)
+    client: A2AClient = a2a_client(port)
 
     _, task_1_id = await _send_turn(client, "What is your name?", context_id=ctx)
     await _send_turn(
@@ -125,7 +123,7 @@ async def _assert_conversations_are_isolated(
 
     scripted_llm.install(dispatch_ok)
 
-    client: A2AClient = _client(port)
+    client: A2AClient = a2a_client(port)
     _, _ = await _send_turn(client, f"{sentinel} is a secret.", context_id=ctx_a)
     _, task_b = await _send_turn(client, "Hello from B.", context_id=ctx_b)
 
@@ -164,7 +162,7 @@ async def test_fresh_request_has_no_history(single_agent_hive, scripted_llm):
     """
     counts: list[int] = _counting_dispatch(scripted_llm)
     ctx = str(uuid4())
-    client: A2AClient = _client(single_agent_hive["port"])
+    client: A2AClient = a2a_client(single_agent_hive["port"])
 
     _, t1 = await _send_turn(client, "Existing conversation turn one.", context_id=ctx)
     await _send_turn(
@@ -191,7 +189,7 @@ async def test_context_id_alone_does_not_carry_history(single_agent_hive, script
     """
     counts: list[int] = _counting_dispatch(scripted_llm)
     ctx = str(uuid4())
-    client: A2AClient = _client(single_agent_hive["port"])
+    client: A2AClient = a2a_client(single_agent_hive["port"])
 
     await _send_turn(client, "Turn one content.", context_id=ctx)
     await _send_turn(client, "Turn two, no reference.", context_id=ctx)
@@ -214,7 +212,7 @@ async def test_nonexistent_reference_task_id_is_ignored(
     skips them. The request should proceed as if no references were given.
     """
     counts: list[int] = _counting_dispatch(scripted_llm)
-    client: A2AClient = _client(single_agent_hive["port"])
+    client: A2AClient = a2a_client(single_agent_hive["port"])
 
     await _send_turn(
         client,
@@ -249,7 +247,7 @@ async def test_message_count_grows_linearly(single_agent_hive, scripted_llm):
     """
     counts: list[int] = _counting_dispatch(scripted_llm)
     ctx = str(uuid4())
-    client: A2AClient = _client(single_agent_hive["port"])
+    client: A2AClient = a2a_client(single_agent_hive["port"])
 
     _, t1 = await _send_turn(client, "Question one.", context_id=ctx)
     _, t2 = await _send_turn(
@@ -284,7 +282,7 @@ async def test_history_is_in_chronological_order(single_agent_hive, scripted_llm
     scripted_llm.install(dispatch)
 
     ctx = str(uuid4())
-    client: A2AClient = _client(single_agent_hive["port"])
+    client: A2AClient = a2a_client(single_agent_hive["port"])
 
     _, t1 = await _send_turn(client, "TURN_ONE content.", context_id=ctx)
     _, t2 = await _send_turn(
@@ -352,7 +350,7 @@ async def test_shared_ancestor_task_is_not_duplicated(single_agent_hive, scripte
     """
     counts: list[int] = _counting_dispatch(scripted_llm)
     ctx = str(uuid4())
-    client: A2AClient = _client(single_agent_hive["port"])
+    client: A2AClient = a2a_client(single_agent_hive["port"])
 
     # Common ancestor
     _, task_a = await _send_turn(client, "ANCESTOR content.", context_id=ctx)
@@ -399,7 +397,7 @@ async def test_explicit_multi_reference_merges_two_chains(
     """
     captured = _capturing_dispatch(scripted_llm)
     ctx = str(uuid4())
-    client: A2AClient = _client(single_agent_hive["port"])
+    client: A2AClient = a2a_client(single_agent_hive["port"])
 
     # Two independent single-turn conversations
     _, task_x = await _send_turn(client, "CHAIN_X question.", context_id=ctx)
@@ -452,17 +450,17 @@ async def test_postgres_history_survives_server_restart(
 
     scripted_llm.install(dispatch_phase1)
 
-    colony1, _, sock1 = _make_colony(db_url=pg_url)
+    colony1, _, sock1 = make_colony(db_url=pg_url)
     port1 = sock1.getsockname()[1]
-    server1, srv_task1 = await _start_server(colony1.asgi(agent_name="sticky"), sock1)
+    server1, srv_task1 = await start_server(colony1.asgi(agent_name="sticky"), sock1)
 
     ctx = str(uuid4())
-    client1: A2AClient = _client(port1)
+    client1: A2AClient = a2a_client(port1)
     _, task_1_id = await _send_turn(client1, "Persistent question?", context_id=ctx)
     await client1.aclose()
-    await _stop_server(server1, srv_task1)  # all in-memory state is gone
+    await stop_server(server1, srv_task1)  # all in-memory state is gone
     await colony1.aclose()
-    await _drain_loop()  # flush asyncpg cleanup in this event loop
+    await drain_loop()  # flush asyncpg cleanup in this event loop
 
     # ── Phase 2: brand-new server with the same DB ─────────────────────────
     phase2_messages: list[list] = []
@@ -473,11 +471,11 @@ async def test_postgres_history_survives_server_restart(
 
     scripted_llm.install(dispatch_phase2)
 
-    colony2, _, sock2 = _make_colony(db_url=pg_url)
+    colony2, _, sock2 = make_colony(db_url=pg_url)
     port2 = sock2.getsockname()[1]
-    server2, srv_task2 = await _start_server(colony2.asgi(agent_name="sticky"), sock2)
+    server2, srv_task2 = await start_server(colony2.asgi(agent_name="sticky"), sock2)
 
-    client2: A2AClient = _client(port2)
+    client2: A2AClient = a2a_client(port2)
     await _send_turn(
         client2,
         "What did I ask before?",
@@ -485,9 +483,9 @@ async def test_postgres_history_survives_server_restart(
         reference_task_ids=[task_1_id],
     )
     await client2.aclose()
-    await _stop_server(server2, srv_task2)
+    await stop_server(server2, srv_task2)
     await colony2.aclose()
-    await _drain_loop()  # flush asyncpg cleanup in this event loop
+    await drain_loop()  # flush asyncpg cleanup in this event loop
 
     assert phase2_messages, "Phase-2 dispatch was never called"
     assert "Persistent question?" in _all_text(phase2_messages[0]), (
@@ -511,7 +509,7 @@ async def test_tool_call_structure_preserved_in_history(scripted_llm):
         """Echo the message back."""
         return f"echoed: {message}"
 
-    sock = _bound_socket()
+    sock = bound_socket()
     port = sock.getsockname()[1]
     agent = Agent(
         name="sticky",
@@ -524,10 +522,10 @@ async def test_tool_call_structure_preserved_in_history(scripted_llm):
     colony.agent(
         "sticky",
         agent=agent,
-        workflow=build_single_node_workflow(),
-        card=_make_agent_card(port),
+        workflow=single_node_workflow(),
+        card=agent_card("sticky", port),
     )
-    server, srv_task = await _start_server(colony.asgi(agent_name="sticky"), sock)
+    server, srv_task = await start_server(colony.asgi(agent_name="sticky"), sock)
 
     try:
         # Turn 1: LLM calls echo, tool executes, LLM gives final answer
@@ -541,7 +539,7 @@ async def test_tool_call_structure_preserved_in_history(scripted_llm):
             return make_text_response("Echo done.")
 
         scripted_llm.install(dispatch_turn1)
-        client = _client(port)
+        client = a2a_client(port)
         _, task_1_id = await _send_turn(
             client, "Call the echo tool.", context_id=str(uuid4())
         )
@@ -562,7 +560,7 @@ async def test_tool_call_structure_preserved_in_history(scripted_llm):
         )
         await client.aclose()
     finally:
-        await _stop_server(server, srv_task)
+        await stop_server(server, srv_task)
 
     roles = [m.get("role") for m in turn2_messages]
     assert "tool" in roles, (
@@ -620,7 +618,7 @@ async def test_streamed_turn_produces_single_clean_history_message(
     parts = ["Hel", "lo ", "world"]
     _install_streaming_text_dispatch(scripted_llm, parts)
 
-    client = _client(streaming_agent_hive["port"])
+    client = a2a_client(streaming_agent_hive["port"])
     turn1_events, task_1_id = await _send_turn(
         client, "Say hello.", context_id=str(uuid4())
     )
@@ -730,7 +728,7 @@ async def test_streamed_tool_call_turn_preserves_structure_in_history(
         """Echo the message back."""
         return f"echoed: {message}"
 
-    sock = _bound_socket()
+    sock = bound_socket()
     port = sock.getsockname()[1]
     agent = Agent(
         name="sticky",
@@ -743,18 +741,18 @@ async def test_streamed_tool_call_turn_preserves_structure_in_history(
     colony.agent(
         "sticky",
         agent=agent,
-        workflow=build_single_node_workflow(),
-        card=_make_agent_card(port),
+        workflow=single_node_workflow(),
+        card=agent_card("sticky", port),
         stream_artifacts=True,
     )
-    server, srv_task = await _start_server(colony.asgi(agent_name="sticky"), sock)
+    server, srv_task = await start_server(colony.asgi(agent_name="sticky"), sock)
 
     arguments = '{"message": "hello"}'
     try:
         _install_streaming_tool_call_dispatch(
             scripted_llm, tool_name="echo", call_id="tc-stream-1", arguments=arguments
         )
-        client = _client(port)
+        client = a2a_client(port)
         _, task_1_id = await _send_turn(
             client, "Call the echo tool.", context_id=str(uuid4())
         )
@@ -774,7 +772,7 @@ async def test_streamed_tool_call_turn_preserves_structure_in_history(
         )
         await client.aclose()
     finally:
-        await _stop_server(server, srv_task)
+        await stop_server(server, srv_task)
 
     tool_call_messages = [m for m in turn2_messages if m.get("tool_calls")]
     assert tool_call_messages, (
@@ -797,7 +795,7 @@ def _make_compression_colony(
     summarise_fn,
 ) -> tuple[Colony, socket.socket]:
     """Build a colony whose agent has a HistoryCompressionHook installed."""
-    sock = _bound_socket()
+    sock = bound_socket()
     port = sock.getsockname()[1]
 
     class _SummaryLLM:
@@ -825,8 +823,8 @@ def _make_compression_colony(
     colony.agent(
         "sticky",
         agent=agent,
-        workflow=build_single_node_workflow(),
-        card=_make_agent_card(port),
+        workflow=single_node_workflow(),
+        card=agent_card("sticky", port),
     )
     return colony, sock
 
@@ -850,10 +848,10 @@ async def test_compression_bounds_message_count_across_turns(scripted_llm):
 
     colony, sock = _make_compression_colony(lambda _: "COMPRESSED_SUMMARY")
     port = sock.getsockname()[1]
-    server, srv_task = await _start_server(
+    server, srv_task = await start_server(
         colony.asgi(agent_name="sticky", use_fastapi=True), sock
     )
-    client = _client(port)
+    client = a2a_client(port)
 
     try:
         ctx = str(uuid4())
@@ -869,7 +867,7 @@ async def test_compression_bounds_message_count_across_turns(scripted_llm):
         )
         await client.aclose()
     finally:
-        await _stop_server(server, srv_task)
+        await stop_server(server, srv_task)
 
     # Turn 3 or 4 should trigger compression (max_messages=4).
     # After compression, message count must stay bounded — not grow to 8, 10, …
@@ -899,10 +897,10 @@ async def test_compression_checkpoint_supersedes_older_checkpoints(scripted_llm)
 
     colony, sock = _make_compression_colony(lambda _: "SUMMARY")
     port = sock.getsockname()[1]
-    server, srv_task = await _start_server(
+    server, srv_task = await start_server(
         colony.asgi(agent_name="sticky", use_fastapi=True), sock
     )
-    client = _client(port)
+    client = a2a_client(port)
 
     try:
         ctx = str(uuid4())
@@ -916,7 +914,7 @@ async def test_compression_checkpoint_supersedes_older_checkpoints(scripted_llm)
             )
         await client.aclose()
     finally:
-        await _stop_server(server, srv_task)
+        await stop_server(server, srv_task)
 
     # After the initial growth, message count must stay bounded.
     # Allow a short ramp-up window (first 3 turns), then check the tail.
@@ -937,7 +935,7 @@ def _make_clarifying_colony() -> tuple[Colony, socket.socket]:
         """Ask the user which city they mean."""
         return ClarificationNeededOutput(question="Which city?")
 
-    sock = _bound_socket()
+    sock = bound_socket()
     port = sock.getsockname()[1]
     agent = Agent(
         name="sticky",
@@ -950,8 +948,8 @@ def _make_clarifying_colony() -> tuple[Colony, socket.socket]:
     colony.agent(
         "sticky",
         agent=agent,
-        workflow=build_single_node_workflow(),
-        card=_make_agent_card(port),
+        workflow=single_node_workflow(),
+        card=agent_card("sticky", port),
     )
     return colony, sock
 
@@ -986,8 +984,8 @@ async def test_answer_continues_the_task_that_asked(scripted_llm):
     that task: the run sees the request, the question and the answer once."""
     captured = _install_clarifying_dispatch(scripted_llm, asks_on=1)
     colony, sock = _make_clarifying_colony()
-    server, srv_task = await _start_server(colony.asgi(agent_name="sticky"), sock)
-    client = _client(sock.getsockname()[1])
+    server, srv_task = await start_server(colony.asgi(agent_name="sticky"), sock)
+    client = a2a_client(sock.getsockname()[1])
     try:
         ctx = str(uuid4())
         task_id = await _ask_and_get_task(client, "Weather tomorrow?", context_id=ctx)
@@ -1000,7 +998,7 @@ async def test_answer_continues_the_task_that_asked(scripted_llm):
         ]
         await client.aclose()
     finally:
-        await _stop_server(server, srv_task)
+        await stop_server(server, srv_task)
 
     assert any(isinstance(e, FinalAnswerEvent) for e in events)
     assert {e.task_id for e in events if e.task_id} == {task_id}
@@ -1016,8 +1014,8 @@ async def test_continued_task_keeps_the_turns_it_references(scripted_llm):
     referenced when the answer continues it by `task_id`."""
     captured = _install_clarifying_dispatch(scripted_llm, asks_on=2)
     colony, sock = _make_clarifying_colony()
-    server, srv_task = await _start_server(colony.asgi(agent_name="sticky"), sock)
-    client = _client(sock.getsockname()[1])
+    server, srv_task = await start_server(colony.asgi(agent_name="sticky"), sock)
+    client = a2a_client(sock.getsockname()[1])
     try:
         ctx = str(uuid4())
         _, task_1 = await _send_turn(client, "My name is Ada.", context_id=ctx)
@@ -1028,7 +1026,7 @@ async def test_continued_task_keeps_the_turns_it_references(scripted_llm):
             pass
         await client.aclose()
     finally:
-        await _stop_server(server, srv_task)
+        await stop_server(server, srv_task)
 
     text = _all_text(captured[3])
     assert "My name is Ada." in text
@@ -1045,15 +1043,15 @@ async def test_new_task_referencing_a_task_that_asked_sees_the_question(
     status message of that waiting task, must be part of the history."""
     captured = _install_clarifying_dispatch(scripted_llm, asks_on=1)
     colony, sock = _make_clarifying_colony()
-    server, srv_task = await _start_server(colony.asgi(agent_name="sticky"), sock)
-    client = _client(sock.getsockname()[1])
+    server, srv_task = await start_server(colony.asgi(agent_name="sticky"), sock)
+    client = a2a_client(sock.getsockname()[1])
     try:
         ctx = str(uuid4())
         task_id = await _ask_and_get_task(client, "Weather tomorrow?", context_id=ctx)
         await _send_turn(client, "Lugano", context_id=ctx, reference_task_ids=[task_id])
         await client.aclose()
     finally:
-        await _stop_server(server, srv_task)
+        await stop_server(server, srv_task)
 
     text = _all_text(captured[2])
     assert "Weather tomorrow?" in text

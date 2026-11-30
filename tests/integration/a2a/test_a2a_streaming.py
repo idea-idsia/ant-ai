@@ -4,13 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from ant_ai.a2a.client import A2AClient
-from ant_ai.a2a.client.config import A2AConfig
 from ant_ai.core.events import ContentDeltaEvent, Event, FinalAnswerEvent
-
-
-def _client(port: int) -> A2AClient:
-    return A2AClient(config=A2AConfig(endpoint=f"http://127.0.0.1:{port}/"))
+from tests.integration.a2a.hive import a2a_client
 
 
 def _stream_chunk(content: str | None) -> SimpleNamespace:
@@ -49,7 +44,7 @@ async def test_streamed_deltas_concatenate_to_terminal_event_content(
     parts = ["Hel", "lo ", "world"]
     _install_streaming_dispatch(scripted_llm, parts)
 
-    client = _client(streaming_agent_hive["port"])
+    client = a2a_client(streaming_agent_hive["port"])
     events: list[Event] = [
         ev async for ev in client.send_message("ping", context_id="ctx-stream-1")
     ]
@@ -75,7 +70,7 @@ async def test_non_streaming_client_unaffected_by_stream_artifacts(
 
     scripted_llm.install(dispatch)
 
-    client = _client(single_agent_hive["port"])
+    client = a2a_client(single_agent_hive["port"])
     events: list[Event] = [
         ev async for ev in client.send_message("ping", context_id="ctx-plain-1")
     ]
