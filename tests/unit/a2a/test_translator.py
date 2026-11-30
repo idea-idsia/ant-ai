@@ -3,15 +3,24 @@ from __future__ import annotations
 from unittest.mock import AsyncMock
 
 import pytest
-from a2a.types import Artifact, Part, TaskArtifactUpdateEvent
+from a2a.types import Artifact, Message, Part, TaskArtifactUpdateEvent
 
-from ant_ai.a2a.protocol import A2AToEvent
+from ant_ai.a2a.protocol import (
+    CHECKPOINT_KEY,
+    EVENT_KEY,
+    EXTENSION_URI,
+    LEGACY_CHECKPOINT_KEY,
+    LEGACY_EVENT_KEY,
+    A2AToEvent,
+)
+from ant_ai.a2a.server.compression import is_checkpoint_message
 from ant_ai.a2a.server.translator import EventToA2A
 from ant_ai.core.events import (
     ContentDeltaEvent,
     FinalAnswerEvent,
     ReasoningEvent,
     ToolCallingEvent,
+    UpdateEvent,
 )
 from ant_ai.core.message import ToolCall, ToolFunction
 
@@ -21,6 +30,7 @@ def _artifact_event(
     artifact_id: str = "art-1",
     text: str = "hello",
     event_metadata: dict | None = None,
+    key: str = EVENT_KEY,
     append: bool = True,
     last_chunk: bool = False,
 ) -> TaskArtifactUpdateEvent:
@@ -28,7 +38,7 @@ def _artifact_event(
         artifact_id=artifact_id, parts=[Part(text=text)] if text else []
     )
     if event_metadata is not None:
-        artifact.metadata.update({"event": event_metadata})
+        artifact.metadata.update({key: event_metadata})
     return TaskArtifactUpdateEvent(
         task_id="task-1",
         context_id="ctx-1",
@@ -48,6 +58,41 @@ def test_artifact_with_event_metadata_reconstructs_any_event():
     assert event.content == "hi there"
     assert event.task_id == "task-1"
     assert event.session_id == "ctx-1"
+
+
+@pytest.mark.unit
+def test_metadata_keys_are_namespaced_under_the_extension_uri():
+    assert EVENT_KEY.startswith(EXTENSION_URI)
+    assert CHECKPOINT_KEY.startswith(EXTENSION_URI)
+
+
+@pytest.mark.unit
+def test_events_from_older_agents_under_the_legacy_key_are_still_read():
+    raw = _artifact_event(
+        event_metadata={"kind": "final_answer", "content": "hi there"},
+        key=LEGACY_EVENT_KEY,
+    )
+    event = A2AToEvent().translate(raw)
+    assert isinstance(event, FinalAnswerEvent)
+    assert event.content == "hi there"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("key", [CHECKPOINT_KEY, LEGACY_CHECKPOINT_KEY])
+def test_checkpoints_are_found_under_either_key(key):
+    msg = Message(message_id="m-1")
+    msg.metadata.update({key: [{"role": "user", "content": "hi"}]})
+    assert is_checkpoint_message(msg)
+
+
+@pytest.mark.unit
+async def test_events_are_sent_under_the_namespaced_key():
+    updater = AsyncMock()
+    await EventToA2A().apply(UpdateEvent(content="node started"), updater)
+
+    metadata = updater.update_status.call_args.kwargs["metadata"]
+    assert set(metadata) == {EVENT_KEY}
+    assert metadata[EVENT_KEY]["content"] == "node started"
 
 
 @pytest.mark.unit

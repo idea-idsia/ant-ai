@@ -14,19 +14,15 @@ from a2a.server.tasks import (
     TaskStore,
 )
 from a2a.types import AgentCard
-from a2a.utils.constants import AGENT_CARD_WELL_KNOWN_PATH
 from fastapi import FastAPI
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from starlette.applications import Starlette
 from starlette.authentication import AuthenticationBackend
-from starlette.middleware import Middleware
-from starlette.middleware.authentication import AuthenticationMiddleware
-from starlette.responses import PlainTextResponse
 from starlette.routing import BaseRoute
-from starlette.types import ASGIApp, Receive, Scope, Send
 
 from ant_ai.a2a.protocol import with_extension
+from ant_ai.a2a.server.auth import auth_middleware
 from ant_ai.a2a.server.context_builder import HistoryRequestContextBuilder
 from ant_ai.a2a.server.executor import A2AExecutor
 from ant_ai.agent.agent import Agent
@@ -93,26 +89,18 @@ class A2AServer(BaseModel):
             *create_rest_routes(self._request_handler),
         ]
 
-    def _middleware(self) -> list[Middleware]:
-        if self.auth is None:
-            return []
-        return [
-            Middleware(AuthenticationMiddleware, backend=self.auth),
-            Middleware(
-                RequireAuthentication, public_paths={AGENT_CARD_WELL_KNOWN_PATH}
-            ),
-        ]
-
     def starlette_app(self) -> Starlette:
         """Create a Starlette application for serving the agent"""
-        return Starlette(routes=self._build_routes(), middleware=self._middleware())
+        return Starlette(
+            routes=self._build_routes(), middleware=auth_middleware(self.auth)
+        )
 
     def fastapi_app(self) -> FastAPI:
         """Create a FastAPI application for serving the agent"""
         return FastAPI(
             title=self.agent_card.name,
             routes=self._build_routes(),
-            middleware=self._middleware(),
+            middleware=auth_middleware(self.auth),
         )
 
     def serve(self, use_fastapi: bool = True) -> None:
@@ -130,30 +118,6 @@ class A2AServer(BaseModel):
         app: Starlette = self.fastapi_app() if use_fastapi else self.starlette_app()
         logger.info(f"Using {'FastAPI' if use_fastapi else 'Starlette'} application")
         run_uvicorn(app, self.host, self.port)
-
-
-class RequireAuthentication:
-    """Answers 401 to requests the authentication middleware did not authenticate,
-    except those for `public_paths`.
-
-    The SDK reads the authenticated user from the request, so every A2A binding
-    sees it as `ServerCallContext.user` without further wiring.
-    """
-
-    def __init__(self, app: ASGIApp, public_paths: set[str]) -> None:
-        self.app: ASGIApp = app
-        self.public_paths: frozenset[str] = frozenset(public_paths)
-
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if (
-            scope["type"] == "http"
-            and scope["path"] not in self.public_paths
-            and not scope["user"].is_authenticated
-        ):
-            response = PlainTextResponse("Not authenticated", status_code=401)
-            await response(scope, receive, send)
-            return
-        await self.app(scope, receive, send)
 
 
 def _request_handler(server: A2AServer) -> DefaultRequestHandler:

@@ -4,10 +4,13 @@ from typing import Any
 
 from a2a.server.tasks import TaskUpdater
 from a2a.types import Part, Task, TaskState
-from google.protobuf import json_format as _json_format
 from pydantic import TypeAdapter, ValidationError
 
-from ant_ai.a2a.protocol import CHECKPOINT_KEY
+from ant_ai.a2a.protocol import (
+    CHECKPOINT_KEY,
+    LEGACY_CHECKPOINT_KEY,
+    metadata_value,
+)
 from ant_ai.core.message import (
     AnyMessage,
     Message,
@@ -21,8 +24,7 @@ _any_message_adapter: TypeAdapter[AnyMessage] = TypeAdapter(AnyMessage)
 
 
 def _get_checkpoint_data(msg: Any) -> Any:
-    md = _json_format.MessageToDict(msg.metadata) if msg.metadata else {}
-    return md.get(CHECKPOINT_KEY)
+    return metadata_value(msg.metadata, CHECKPOINT_KEY, LEGACY_CHECKPOINT_KEY)
 
 
 async def find_compression_checkpoint(

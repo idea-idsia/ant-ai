@@ -13,9 +13,18 @@ Every ant-ai A2A server declares this [A2A extension](https://a2a-protocol.org/l
 
 The extension adds structured data to standard A2A objects; it changes no method and no message flow. A peer that does not know it ignores the metadata and still reads the answer from the text parts, as with any A2A agent.
 
-## `event`
+Its metadata keys are prefixed with the URI, so they cannot clash with another extension's:
 
-Messages, task status updates and artifact updates carry the ant-ai event they were made from under the `event` metadata key. The event is a JSON object whose `kind` field says which event it is:
+| Key | Holds |
+|---|---|
+| `https://idea.idsia.ch/ant-ai/docs/multi-agent/a2a-extension/event` | the ant-ai event |
+| `https://idea.idsia.ch/ant-ai/docs/multi-agent/a2a-extension/compressionCheckpoint` | the compressed history |
+
+Agents on ant-ai 1.15 and earlier used the bare keys `event` and `compressionCheckpoint`. Current agents still read them, so they can talk to older agents and rebuild conversations those stored; they only write the prefixed keys.
+
+## `…/event`
+
+Messages, task status updates and artifact updates carry the ant-ai event they were made from under the `…/event` metadata key. The event is a JSON object whose `kind` field says which event it is:
 
 | `kind` | Sent as | Meaning |
 |---|---|---|
@@ -34,6 +43,6 @@ Every event also has `content`, `origin` (the workflow node, agent and step it c
 
 Streamed artifacts are named `<stream_id>:content`, `<stream_id>:reasoning` or `<stream_id>:tool:<index>`, and are closed with an empty last chunk when the whole event is sent as a message.
 
-## `compressionCheckpoint`
+## `…/compressionCheckpoint`
 
-When history compression runs, the server stores the compressed conversation in a synthetic agent message with empty text, under the `compressionCheckpoint` metadata key: a list of ant-ai messages. The server reads it back to rebuild the history of later turns in the same context; peers can ignore it.
+When history compression runs, the server stores the compressed conversation in a synthetic agent message with empty text, under the `…/compressionCheckpoint` metadata key: a list of ant-ai messages. The server reads it back to rebuild the history of later turns in the same context; peers can ignore it.

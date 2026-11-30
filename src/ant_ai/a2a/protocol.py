@@ -16,7 +16,7 @@ from a2a.types import (
     TaskStatusUpdateEvent,
 )
 from google.protobuf import json_format
-from pydantic import BaseModel, ConfigDict, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from ant_ai.core.events import AnyEvent, BaseEvent, ContentDeltaEvent, event_to_message
 from ant_ai.core.message import AnyMessage, Message
@@ -24,11 +24,16 @@ from ant_ai.core.message import AnyMessage, Message
 EXTENSION_URI = "https://idea.idsia.ch/ant-ai/docs/multi-agent/a2a-extension/"
 """The ant-ai A2A extension: the metadata keys below, documented at this URI."""
 
-EVENT_KEY = "event"
+EVENT_KEY = f"{EXTENSION_URI}event"
 """Metadata key of the ant-ai event a message, status update or artifact carries."""
 
-CHECKPOINT_KEY = "compressionCheckpoint"
+CHECKPOINT_KEY = f"{EXTENSION_URI}compressionCheckpoint"
 """Metadata key of the compressed history a synthetic agent message carries."""
+
+# Un-namespaced keys written by ant-ai 1.15 and earlier, still read so that
+# agents of those versions and conversations they stored keep working.
+LEGACY_EVENT_KEY = "event"
+LEGACY_CHECKPOINT_KEY = "compressionCheckpoint"
 
 current_session_id: ContextVar[str] = ContextVar("current_session_id")
 """The session of the A2A request being served, for tools that call other agents."""
@@ -37,11 +42,19 @@ _any_event_adapter: TypeAdapter[AnyEvent] = TypeAdapter(AnyEvent)
 
 
 class A2AMetadata(BaseModel):
-    """Metadata for A2A interactions"""
+    """Metadata for A2A interactions, dumped under the extension's keys."""
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(
+        frozen=True, validate_by_name=True, serialize_by_alias=True
+    )
 
-    event: AnyEvent | None = None
+    event: AnyEvent | None = Field(default=None, alias=EVENT_KEY)
+
+
+def metadata_value(metadata: Any, key: str, legacy_key: str) -> Any:
+    """The value of `key` in A2A `metadata`, else of its pre-namespacing `legacy_key`."""
+    md: dict[str, Any] = json_format.MessageToDict(metadata) if metadata else {}
+    return md.get(key, md.get(legacy_key))
 
 
 def with_extension(card: AgentCard) -> AgentCard:
@@ -58,7 +71,7 @@ def with_extension(card: AgentCard) -> AgentCard:
         AgentExtension(
             uri=EXTENSION_URI,
             description=(
-                f"ant-ai events (tool calls and results, reasoning, answers, questions) in the `{EVENT_KEY}` metadata key of messages, status updates and artifacts, and compressed history in `{CHECKPOINT_KEY}`."
+                "ant-ai events (tool calls and results, reasoning, answers, questions) in the metadata of messages, status updates and artifacts, and compressed history, under keys prefixed with this URI."
             ),
             required=False,
         )
@@ -168,9 +181,8 @@ def _artifact_event(raw: TaskArtifactUpdateEvent) -> BaseEvent | None:
 
 
 def _metadata_event(metadata: Any, task_id: str, session_id: str) -> BaseEvent | None:
-    """The ant-ai event stored under the `event` key of A2A `metadata`, if any."""
-    md: dict[str, Any] = json_format.MessageToDict(metadata) if metadata else {}
-    event = md.get(EVENT_KEY)
+    """The ant-ai event stored in A2A `metadata` under the extension's event key, if any."""
+    event = metadata_value(metadata, EVENT_KEY, LEGACY_EVENT_KEY)
     if not event:
         return None
     event["task_id"] = task_id

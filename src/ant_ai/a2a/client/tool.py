@@ -2,9 +2,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from a2a.client.errors import A2AClientError
 from a2a.types import AgentCard
-from a2a.utils.errors import A2AError
 from pydantic import Field, PrivateAttr
 
 from ant_ai.a2a.client.client import A2AClient
@@ -109,7 +107,7 @@ class A2AAgentTool(Tool):
             # A failed request keeps the waiting task, so a retry still
             # continues it, unless the remote agent rejected the task
             # (gone, finished, other context): retrying it cannot work.
-            if pending and _rejected_by_agent(exc):
+            if pending and exc.rejected_by_agent:
                 self._pending_tasks.pop(session_id, None)
             raise
         if session_id:
@@ -163,13 +161,6 @@ class A2AAgentTool(Tool):
         self._pending_tasks[session_id] = task_id
         if len(self._pending_tasks) > _MAX_PENDING_TASKS:
             del self._pending_tasks[next(iter(self._pending_tasks))]
-
-
-def _rejected_by_agent(exc: AgentClientError) -> bool:
-    """Whether the remote agent answered with an A2A error, as opposed to the
-    request failing on the way (which the SDK reports as `A2AClientError`)."""
-    cause: BaseException | None = exc.__cause__
-    return isinstance(cause, A2AError) and not isinstance(cause, A2AClientError)
 
 
 def _describe(agent_card: AgentCard) -> str:

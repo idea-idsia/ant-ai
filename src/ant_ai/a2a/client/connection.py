@@ -4,14 +4,23 @@ import asyncio
 
 from a2a.client import A2ACardResolver, Client, ClientConfig, create_client
 from a2a.client.auth import AuthInterceptor, CredentialService
+from a2a.client.errors import A2AClientError
 from a2a.types import AgentCard
+from a2a.utils.errors import A2AError
 from httpx import AsyncClient
 
 from ant_ai.a2a.client.config import A2AConfig
 
 
 class AgentClientError(RuntimeError):
-    pass
+    """A request to a remote agent failed."""
+
+    @property
+    def rejected_by_agent(self) -> bool:
+        """Whether the remote agent answered with an A2A error, as opposed to the
+        request failing on the way (which the SDK reports as `A2AClientError`)."""
+        cause: BaseException | None = self.__cause__
+        return isinstance(cause, A2AError) and not isinstance(cause, A2AClientError)
 
 
 class A2AConnection:
