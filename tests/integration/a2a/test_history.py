@@ -275,9 +275,8 @@ async def test_message_count_grows_linearly(single_agent_hive, scripted_llm):
 async def test_history_is_in_chronological_order(single_agent_hive, scripted_llm):
     """Messages from earlier turns appear before messages from later turns.
 
-    The BFS in collect_all_referenced_tasks reverses the collected list to restore
-    chronological order. This test catches a regression where the reversal is wrong
-    or missing, causing the LLM to see history backwards.
+    Each turn references only the turn before it. This test catches a regression
+    that makes the LLM see history backwards.
     """
     seen_positions: dict[str, int] = {}
 
@@ -307,6 +306,41 @@ async def test_history_is_in_chronological_order(single_agent_hive, scripted_llm
     assert "TURN_TWO" in seen_positions, "TURN_TWO not seen in turn-3 messages"
     assert seen_positions["TURN_ONE"] < seen_positions["TURN_TWO"], (
         "TURN_ONE appeared after TURN_TWO — history is not in chronological order"
+    )
+
+
+@pytest.mark.integration
+@pytest.mark.a2a
+async def test_history_is_in_chronological_order_when_every_earlier_turn_is_referenced(
+    single_agent_hive, scripted_llm
+):
+    """A client may reference all of a conversation's earlier tasks, oldest first.
+
+    The last turn must still see them in the order they happened.
+    """
+    captured = _capturing_dispatch(scripted_llm)
+    ctx = str(uuid4())
+    client: A2AClient = _client(single_agent_hive["port"])
+
+    _, t1 = await _send_turn(client, "TURN_ONE content.", context_id=ctx)
+    _, t2 = await _send_turn(
+        client, "TURN_TWO content.", context_id=ctx, reference_task_ids=[t1]
+    )
+    _, t3 = await _send_turn(
+        client, "TURN_THREE content.", context_id=ctx, reference_task_ids=[t1, t2]
+    )
+    await _send_turn(
+        client, "TURN_FOUR content.", context_id=ctx, reference_task_ids=[t1, t2, t3]
+    )
+    await client.aclose()
+
+    assert len(captured) == 4
+    text = _all_text(captured[4])
+    positions = [
+        text.index(m) for m in ("TURN_ONE", "TURN_TWO", "TURN_THREE", "TURN_FOUR")
+    ]
+    assert positions == sorted(positions), (
+        f"Turns reached the last call out of order: {positions}"
     )
 
 
@@ -351,7 +385,7 @@ async def test_shared_ancestor_task_is_not_duplicated(single_agent_hive, scripte
     #   fetch task_b → history=[B_user, B_asst], refs=[task_a]
     #   fetch task_c → history=[C_user, C_asst], refs=[task_a]
     #   fetch task_a → history=[A_user, A_asst], refs=[]  (visited once)
-    # reversed order: task_a, task_b, task_c
+    # conversation order: task_a, task_b, task_c
     # history = A_user + A_asst + B_user + B_asst + C_user + C_asst + merge_q
     # + system = 8 messages
     assert counts[3] == 8, (

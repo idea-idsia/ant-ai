@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from typing import override
 
 from a2a.server.agent_execution import (
@@ -121,6 +121,7 @@ class HistoryRequestContextBuilder(RequestContextBuilder):
 
         Returns:
             A list of Task objects that are referenced by the initial task IDs, including the tasks corresponding to the initial IDs themselves.
+            Each task comes after the tasks it references; tasks that no reference orders keep the order of `initial_ids`.
         """
 
         visited: set[str] = set() if visited is None else visited
@@ -142,7 +143,7 @@ class HistoryRequestContextBuilder(RequestContextBuilder):
 
             queue: list[str] = [tid for tid in queue if tid not in visited]
 
-        return tasks[::-1]  # reverse to maintain original order
+        return _in_conversation_order(tasks, initial_ids)
 
 
 async def _fetch_tasks(
@@ -163,3 +164,32 @@ async def _fetch_tasks(
 
 def _referenced_ids(task: Task) -> list[str]:
     return [tid for msg in task.history or () for tid in msg.reference_task_ids or ()]
+
+
+def _in_conversation_order(tasks: list[Task], initial_ids: Sequence[str]) -> list[Task]:
+    """`tasks` ordered so that each one comes after every task it references.
+
+    A message can only reference a task that already exists, so this is the order of
+    the conversation, whether each turn references the turn before it or every
+    earlier turn. Iterative, so a long chain of turns cannot exhaust the stack.
+    """
+    by_id: dict[str, Task] = {task.id: task for task in tasks}
+    ordered: list[Task] = []
+    placed: set[str] = set()
+    for root in initial_ids:
+        if root in placed or root not in by_id:
+            continue
+        placed.add(root)
+        stack: list[tuple[str, Iterator[str]]] = [
+            (root, iter(_referenced_ids(by_id[root])))
+        ]
+        while stack:
+            task_id, references = stack[-1]
+            reference: str | None = next(references, None)
+            if reference is None:
+                stack.pop()
+                ordered.append(by_id[task_id])
+            elif reference not in placed and reference in by_id:
+                placed.add(reference)
+                stack.append((reference, iter(_referenced_ids(by_id[reference]))))
+    return ordered
