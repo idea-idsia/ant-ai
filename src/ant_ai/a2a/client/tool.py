@@ -44,8 +44,17 @@ class A2AAgentTool(Tool):
         name: str | None = None,
         description: str | None = None,
     ) -> A2AAgentTool:
-        """A tool calling the agent `agent_card` describes, reached through `config`,
-        named and described as the card does unless `name`/`description` are given."""
+        """Build a tool that calls the agent `agent_card` describes.
+
+        Args:
+            config: How to reach the remote agent.
+            agent_card: The remote agent's card.
+            name: The tool's name; the card's name by default.
+            description: The tool's description; built from the card by default.
+
+        Returns:
+            The tool.
+        """
         return cls._for(
             A2AClient(config, agent_card=agent_card), agent_card, name, description
         )
@@ -58,8 +67,19 @@ class A2AAgentTool(Tool):
         name: str | None = None,
         description: str | None = None,
     ) -> A2AAgentTool:
-        """A tool calling the agent at `config.endpoint`, whose card is fetched now;
-        `name`/`description` as in `from_card`."""
+        """Fetch the card of the agent at `config.endpoint` and build a tool calling it.
+
+        Args:
+            config: How to reach the remote agent.
+            name: The tool's name; the card's name by default.
+            description: The tool's description; built from the card by default.
+
+        Returns:
+            The tool.
+
+        Raises:
+            AgentClientError: The card could not be fetched.
+        """
         client = A2AClient(config)
         return cls._for(client, await client.get_agent_card(), name, description)
 

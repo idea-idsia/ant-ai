@@ -1,7 +1,12 @@
 from __future__ import annotations
 
 from a2a.utils.constants import AGENT_CARD_WELL_KNOWN_PATH
-from starlette.authentication import AuthenticationBackend, AuthenticationError
+from starlette.authentication import (
+    AuthCredentials,
+    AuthenticationBackend,
+    AuthenticationError,
+    UnauthenticatedUser,
+)
 from starlette.middleware import Middleware
 from starlette.middleware.authentication import AuthenticationMiddleware
 from starlette.requests import HTTPConnection
@@ -21,26 +26,39 @@ def auth_middleware(backend: AuthenticationBackend | None) -> list[Middleware]:
     if backend is None:
         return []
     return [
-        Middleware(AuthenticationMiddleware, backend=backend, on_error=_unauthorized),
-        Middleware(RequireAuthentication, public_paths={AGENT_CARD_WELL_KNOWN_PATH}),
+        Middleware(
+            RequireAuthentication,
+            backend=backend,
+            public_paths={AGENT_CARD_WELL_KNOWN_PATH},
+        )
     ]
 
 
 class RequireAuthentication:
-    """Answers 401 to requests the authentication middleware did not authenticate,
-    except those for `public_paths`."""
+    """Authenticates requests with `backend` and answers 401 to those it does not
+    authenticate. Requests for `public_paths` and CORS preflights skip the backend."""
 
-    def __init__(self, app: ASGIApp, public_paths: set[str]) -> None:
+    def __init__(
+        self, app: ASGIApp, backend: AuthenticationBackend, public_paths: set[str]
+    ) -> None:
         self.app: ASGIApp = app
         self.public_paths: frozenset[str] = frozenset(public_paths)
+        self.authenticated: ASGIApp = AuthenticationMiddleware(
+            self._require_user, backend=backend, on_error=_unauthorized
+        )
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if (
-            scope["type"] == "http"
-            and scope["method"] != "OPTIONS"
-            and get_route_path(scope) not in self.public_paths
-            and not scope["user"].is_authenticated
+        if scope["type"] == "http" and (
+            scope["method"] == "OPTIONS" or get_route_path(scope) in self.public_paths
         ):
+            scope["auth"] = AuthCredentials()
+            scope["user"] = UnauthenticatedUser()
+            await self.app(scope, receive, send)
+            return
+        await self.authenticated(scope, receive, send)
+
+    async def _require_user(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and not scope["user"].is_authenticated:
             await _unauthorized(HTTPConnection(scope), None)(scope, receive, send)
             return
         await self.app(scope, receive, send)

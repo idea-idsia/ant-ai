@@ -73,8 +73,8 @@ task_client.send_task(
 
 The [`A2AExecutor`][ant_ai.a2a.server.executor.A2AExecutor] forwards it into `InvocationContext` automatically.
 
-!!! warning "Without authentication, `user_id` is not verified"
-    The server trusts the `user_id` the client sends. Without authentication any client can call it and read or change another user's memories, which is intended for local development only. In production, [turn on authentication](../multi-agent/index.md#authentication) so that only your own clients and agents can call it.
+!!! warning "`user_id` is trusted, not verified"
+    The server trusts the `user_id` the client sends, with or without authentication: any caller can read or change any user's memories by sending their `user_id`. Without authentication anyone can call, which is intended for local development only. In production, [turn on authentication](../multi-agent/index.md#authentication) so that only your own clients and agents can call.
 
 ### Full example
 

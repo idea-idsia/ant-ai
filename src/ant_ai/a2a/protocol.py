@@ -22,6 +22,7 @@ from pydantic import (
     Field,
     SerializerFunctionWrapHandler,
     TypeAdapter,
+    ValidationError,
     model_serializer,
 )
 
@@ -42,6 +43,11 @@ CHECKPOINT_KEY = f"{EXTENSION_URI}compressionCheckpoint"
 # callers on those versions keep seeing events.
 LEGACY_EVENT_KEY = "event"
 LEGACY_CHECKPOINT_KEY = "compressionCheckpoint"
+
+AGENT_ONLY_KEYS: frozenset[str] = frozenset(
+    {EVENT_KEY, CHECKPOINT_KEY, LEGACY_EVENT_KEY, LEGACY_CHECKPOINT_KEY}
+)
+"""Metadata keys only the agent writes; the server drops them from callers' messages."""
 
 current_session_id: ContextVar[str] = ContextVar("current_session_id")
 """The session of the A2A request being served, for tools that call other agents."""
@@ -204,7 +210,10 @@ def _metadata_event(metadata: Any, task_id: str, session_id: str) -> BaseEvent |
         return None
     event["task_id"] = task_id
     event["session_id"] = session_id
-    return _any_event_adapter.validate_python(event)
+    try:
+        return _any_event_adapter.validate_python(event)
+    except ValidationError:
+        return None
 
 
 def _task_messages(task: Task) -> list[A2AMessage]:

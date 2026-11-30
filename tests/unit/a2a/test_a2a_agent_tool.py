@@ -485,11 +485,26 @@ def _resume_failing(calls: list[dict], error: Exception) -> Send:
     return send
 
 
+def _http_error(status: int) -> A2AClientError:
+    request = httpx.Request("POST", "http://remote/")
+    return _caused(
+        A2AClientError(f"HTTP Error {status}"),
+        httpx.HTTPStatusError(
+            "error", request=request, response=httpx.Response(status, request=request)
+        ),
+    )
+
+
 @pytest.mark.unit
 @pytest.mark.a2a
 @pytest.mark.parametrize(
     "error",
     [
+        _http_error(503),
+        _http_error(429),
+        A2AClientError(
+            "Invalid JSON-RPC response: it has neither 'result' nor 'error'"
+        ),
         httpx.ConnectError("connection refused"),
         # What the SDK's HTTP transports raise for the same failure.
         _caused(
@@ -526,6 +541,7 @@ async def test_failed_resume_keeps_the_pending_task(monkeypatch, config, error):
         TaskNotFoundError("Task t1 not found"),
         # An error code the SDK does not map, from the agent's JSON-RPC answer.
         A2AClientError("JSON-RPC Error -32099: task rejected"),
+        _http_error(403),
     ],
 )
 async def test_rejected_resume_drops_the_pending_task(monkeypatch, config, error):

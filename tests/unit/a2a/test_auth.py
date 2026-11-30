@@ -161,6 +161,17 @@ def test_a_backend_error_is_answered_with_401():
 
 
 @pytest.mark.unit
+def test_public_requests_skip_the_backend():
+    client = TestClient(_server().starlette_app())
+    malformed = {"Authorization": "malformed"}
+
+    assert (
+        client.get("/.well-known/agent-card.json", headers=malformed).status_code == 200
+    )
+    assert client.options("/", headers=malformed).status_code != 401
+
+
+@pytest.mark.unit
 async def test_client_sends_credentials_for_the_scheme_the_card_declares():
     seen: list[httpx.Request] = []
     task = Task(

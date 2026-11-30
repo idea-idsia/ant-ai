@@ -1,6 +1,9 @@
 from __future__ import annotations
 
-from a2a.server.events import QueueManager
+from collections.abc import AsyncGenerator
+
+from a2a.server.context import ServerCallContext
+from a2a.server.events import Event, QueueManager
 from a2a.server.request_handlers import DefaultRequestHandler
 from a2a.server.routes import (
     create_agent_card_routes,
@@ -13,7 +16,7 @@ from a2a.server.tasks import (
     PushNotificationSender,
     TaskStore,
 )
-from a2a.types import AgentCard
+from a2a.types import AgentCard, Message, SendMessageRequest, Task
 from fastapi import FastAPI
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -21,7 +24,7 @@ from starlette.applications import Starlette
 from starlette.authentication import AuthenticationBackend
 from starlette.routing import BaseRoute
 
-from ant_ai.a2a.protocol import with_extension
+from ant_ai.a2a.protocol import AGENT_ONLY_KEYS, with_extension
 from ant_ai.a2a.server.auth import auth_middleware
 from ant_ai.a2a.server.context_builder import HistoryRequestContextBuilder
 from ant_ai.a2a.server.executor import A2AExecutor
@@ -130,9 +133,33 @@ class A2AServer(BaseModel):
         run_uvicorn(app, self.host, self.port)
 
 
+class _RequestHandler(DefaultRequestHandler):
+    """The SDK handler, dropping the agent-only metadata from callers' messages
+    before they are stored, so a caller cannot forge events or checkpoints."""
+
+    async def on_message_send(
+        self, params: SendMessageRequest, context: ServerCallContext
+    ) -> Message | Task:
+        _strip_agent_only_keys(params)
+        return await super().on_message_send(params, context)
+
+    async def on_message_send_stream(
+        self, params: SendMessageRequest, context: ServerCallContext
+    ) -> AsyncGenerator[Event]:
+        _strip_agent_only_keys(params)
+        async for event in super().on_message_send_stream(params, context):
+            yield event
+
+
+def _strip_agent_only_keys(params: SendMessageRequest) -> None:
+    metadata = params.message.metadata
+    for key in AGENT_ONLY_KEYS & set(metadata.keys()):
+        del metadata[key]
+
+
 def _request_handler(server: A2AServer) -> DefaultRequestHandler:
     """The SDK handler that runs `server`'s agent for each request."""
-    return DefaultRequestHandler(
+    return _RequestHandler(
         agent_executor=A2AExecutor(
             agent=server.agent,
             workflow=server.workflow,

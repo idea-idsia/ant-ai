@@ -7,7 +7,7 @@ from a2a.client.auth import AuthInterceptor, CredentialService
 from a2a.client.errors import A2AClientError
 from a2a.types import AgentCard
 from a2a.utils.errors import A2AError
-from httpx import AsyncClient
+from httpx import AsyncClient, HTTPStatusError
 
 from ant_ai.a2a.client.config import A2AConfig
 
@@ -17,13 +17,19 @@ class AgentClientError(RuntimeError):
 
     @property
     def rejected_by_agent(self) -> bool:
-        """Whether the remote agent answered with an error, as opposed to the request
-        failing on the way, which the SDK reports as an `A2AClientError` caused by
-        the transport's exception."""
+        """Whether the remote agent refused the request, so retrying it cannot work:
+        an A2A error, a JSON-RPC error with a code the SDK does not map, or an HTTP
+        4xx other than 408 and 429. Network failures, timeouts, 5xx and responses
+        the SDK cannot parse are transient."""
         cause: BaseException | None = self.__cause__
-        if isinstance(cause, A2AClientError):
-            return cause.__cause__ is None
-        return isinstance(cause, A2AError)
+        if not isinstance(cause, A2AClientError):
+            return isinstance(cause, A2AError)
+        status_error = cause.__cause__
+        if isinstance(status_error, HTTPStatusError):
+            status: int = status_error.response.status_code
+            return 400 <= status < 500 and status not in (408, 429)
+        # The SDK's fallback for an unmapped JSON-RPC error code.
+        return cause.__cause__ is None and str(cause).startswith("JSON-RPC Error ")
 
 
 class A2AConnection:

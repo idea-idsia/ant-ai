@@ -90,6 +90,7 @@ Authentication is off unless you turn it on. To turn it on, give the server a st
 import os
 
 from a2a.client.auth import CredentialService
+from ant_ai.a2a import A2AConfig
 from a2a.types import HTTPAuthSecurityScheme, SecurityRequirement, SecurityScheme
 from starlette.authentication import AuthCredentials, AuthenticationBackend, SimpleUser
 
