@@ -14,10 +14,11 @@ from a2a.types import (
     TaskStatus,
     TaskStatusUpdateEvent,
 )
-from httpx import HTTPError
+from httpx import HTTPError, Timeout
 
 from ant_ai.a2a.client import A2AClient, AgentClientError
 from ant_ai.a2a.client.config import A2AConfig
+from ant_ai.a2a.client.tool import A2AAgentTool
 from ant_ai.a2a.server.types import A2AMetadata
 from ant_ai.core.events import FinalAnswerEvent, ToolResultEvent, UpdateEvent
 
@@ -149,3 +150,43 @@ async def test_an_ant_ai_task_without_an_answer_gets_no_made_up_one():
     )
     events = await _events(StreamResponse(task=task))
     assert [type(e) for e in events] == [ToolResultEvent]
+
+
+# -- configuration and connection failures -------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("timeout", "expected"),
+    [
+        (5, Timeout(5.0)),
+        (2.5, Timeout(2.5)),
+        ((1, 2, 3, 4), Timeout((1, 2, 3, 4))),
+        (
+            {"connect": 1, "read": None, "write": 2, "pool": 3},
+            Timeout(1, read=None, write=2, pool=3),
+        ),
+        (Timeout(7), Timeout(7)),
+    ],
+    ids=["int", "float", "tuple", "dict", "timeout"],
+)
+def test_config_accepts_every_timeout_form(timeout, expected):
+    assert A2AConfig(endpoint="http://x/", timeout=timeout).timeout == expected
+
+
+def test_config_refuses_an_unknown_timeout():
+    with pytest.raises(TypeError, match="Invalid timeout value: 'soon'"):
+        A2AConfig(endpoint="http://x/", timeout="soon")
+
+
+@pytest.mark.parametrize(
+    "connect",
+    [
+        lambda config: A2AClient(config=config).get_agent_card(),
+        lambda config: A2AAgentTool.from_config(config),
+    ],
+    ids=["client", "agent-tool"],
+)
+async def test_an_unreachable_agent_is_reported_as_a_client_error(connect):
+    config = A2AConfig(endpoint="http://127.0.0.1:1/", timeout=2)
+    with pytest.raises(AgentClientError, match="Failed to resolve AgentCard"):
+        await connect(config)
