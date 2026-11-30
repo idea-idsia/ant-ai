@@ -26,6 +26,7 @@ from starlette.responses import PlainTextResponse
 from starlette.routing import BaseRoute
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from ant_ai.a2a.protocol import with_extension
 from ant_ai.a2a.server.context_builder import HistoryRequestContextBuilder
 from ant_ai.a2a.server.executor import A2AExecutor
 from ant_ai.agent.agent import Agent
@@ -80,6 +81,7 @@ class A2AServer(BaseModel):
             raise ValueError(
                 "`auth` is set but the agent card declares no `security_requirements`, so clients cannot know how to authenticate."
             )
+        self.agent_card: AgentCard = with_extension(self.agent_card)
         self._request_handler: DefaultRequestHandler = _request_handler(self)
         return self
 

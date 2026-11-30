@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from httpx import Response
 from starlette.applications import Starlette
 
+from ant_ai.a2a.protocol import EXTENSION_URI
 from ant_ai.a2a.server import A2AServer
 from ant_ai.a2a.server.executor import A2AExecutor
 from ant_ai.agent.agent import Agent
@@ -107,8 +108,14 @@ def fastapi_client(fastapi_app: FastAPI) -> TestClient:
 def test_server_exposes_injected_agent_card(
     server: A2AServer, agent_card: AgentCard
 ) -> None:
-    assert server.agent_card is agent_card
-    assert isinstance(server.agent_card, AgentCard)
+    """The server serves the injected card, plus the ant-ai extension it declares."""
+    assert agent_card.capabilities.extensions == []
+    assert [e.uri for e in server.agent_card.capabilities.extensions] == [EXTENSION_URI]
+
+    served = AgentCard()
+    served.CopyFrom(server.agent_card)
+    del served.capabilities.extensions[:]
+    assert served == agent_card
 
 
 def test_request_handler_created_and_wired(server: A2AServer) -> None:

@@ -7,18 +7,22 @@ from a2a.types import Part, Task, TaskState
 from google.protobuf import json_format as _json_format
 from pydantic import TypeAdapter, ValidationError
 
-from ant_ai.core.message import AnyMessage
+from ant_ai.a2a.protocol import CHECKPOINT_KEY
+from ant_ai.core.message import (
+    AnyMessage,
+    Message,
+    ToolCallMessage,
+    ToolCallResultMessage,
+)
 from ant_ai.core.types import State
 from ant_ai.observer import obs
-
-_CHECKPOINT_KEY = "compressionCheckpoint"
 
 _any_message_adapter: TypeAdapter[AnyMessage] = TypeAdapter(AnyMessage)
 
 
 def _get_checkpoint_data(msg: Any) -> Any:
     md = _json_format.MessageToDict(msg.metadata) if msg.metadata else {}
-    return md.get(_CHECKPOINT_KEY)
+    return md.get(CHECKPOINT_KEY)
 
 
 async def find_compression_checkpoint(
@@ -37,7 +41,9 @@ async def find_compression_checkpoint(
             cp = _get_checkpoint_data(msg)
             if cp:
                 try:
-                    result = [_any_message_adapter.validate_python(m) for m in cp]
+                    result: list[Message | ToolCallMessage | ToolCallResultMessage] = [
+                        _any_message_adapter.validate_python(m) for m in cp
+                    ]
                     idx = i
                 except ValidationError as exc:
                     await obs.event(
@@ -64,5 +70,5 @@ async def persist_compression_checkpoint(state: State, updater: TaskUpdater) -> 
         return
     data = [m.model_dump(mode="json") for m in baseline]
     msg = updater.new_agent_message(parts=[Part(text="")])
-    msg.metadata.update({_CHECKPOINT_KEY: data})
+    msg.metadata.update({CHECKPOINT_KEY: data})
     await updater.update_status(state=TaskState.TASK_STATE_WORKING, message=msg)

@@ -7,6 +7,8 @@ from typing import Any
 
 from a2a.helpers import get_message_text, get_text_parts
 from a2a.types import (
+    AgentCard,
+    AgentExtension,
     Message as A2AMessage,
     Role,
     Task,
@@ -18,6 +20,15 @@ from pydantic import BaseModel, ConfigDict, TypeAdapter
 
 from ant_ai.core.events import AnyEvent, BaseEvent, ContentDeltaEvent, event_to_message
 from ant_ai.core.message import AnyMessage, Message
+
+EXTENSION_URI = "https://idea.idsia.ch/ant-ai/docs/multi-agent/a2a-extension/"
+"""The ant-ai A2A extension: the metadata keys below, documented at this URI."""
+
+EVENT_KEY = "event"
+"""Metadata key of the ant-ai event a message, status update or artifact carries."""
+
+CHECKPOINT_KEY = "compressionCheckpoint"
+"""Metadata key of the compressed history a synthetic agent message carries."""
 
 current_session_id: ContextVar[str] = ContextVar("current_session_id")
 """The session of the A2A request being served, for tools that call other agents."""
@@ -31,6 +42,28 @@ class A2AMetadata(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     event: AnyEvent | None = None
+
+
+def with_extension(card: AgentCard) -> AgentCard:
+    """`card`, declaring the ant-ai extension if it does not already.
+
+    The extension is optional (`required=False`): a peer that does not know it
+    ignores the metadata and still reads the text.
+    """
+    if any(ext.uri == EXTENSION_URI for ext in card.capabilities.extensions):
+        return card
+    declared = AgentCard()
+    declared.CopyFrom(card)
+    declared.capabilities.extensions.append(
+        AgentExtension(
+            uri=EXTENSION_URI,
+            description=(
+                f"ant-ai events (tool calls and results, reasoning, answers, questions) in the `{EVENT_KEY}` metadata key of messages, status updates and artifacts, and compressed history in `{CHECKPOINT_KEY}`."
+            ),
+            required=False,
+        )
+    )
+    return declared
 
 
 class A2AToEvent:
@@ -137,7 +170,7 @@ def _artifact_event(raw: TaskArtifactUpdateEvent) -> BaseEvent | None:
 def _metadata_event(metadata: Any, task_id: str, session_id: str) -> BaseEvent | None:
     """The ant-ai event stored under the `event` key of A2A `metadata`, if any."""
     md: dict[str, Any] = json_format.MessageToDict(metadata) if metadata else {}
-    event = md.get("event")
+    event = md.get(EVENT_KEY)
     if not event:
         return None
     event["task_id"] = task_id

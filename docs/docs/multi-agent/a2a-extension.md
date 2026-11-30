@@ -1,0 +1,39 @@
+---
+title: A2A extension
+---
+
+# A2A extension
+
+Every ant-ai A2A server declares this [A2A extension](https://a2a-protocol.org/latest/topics/extensions/) in its agent card:
+
+| Field | Value |
+|---|---|
+| `uri` | `https://idea.idsia.ch/ant-ai/docs/multi-agent/a2a-extension/` |
+| `required` | `false` |
+
+The extension adds structured data to standard A2A objects; it changes no method and no message flow. A peer that does not know it ignores the metadata and still reads the answer from the text parts, as with any A2A agent.
+
+## `event`
+
+Messages, task status updates and artifact updates carry the ant-ai event they were made from under the `event` metadata key. The event is a JSON object whose `kind` field says which event it is:
+
+| `kind` | Sent as | Meaning |
+|---|---|---|
+| `start` | status update (`working`) | The run started. |
+| `update` | status update (`working`) | A workflow node started or finished. |
+| `reasoning` | agent message | The model's reasoning, for models that expose it. |
+| `tool_calling` | agent message | The model called tools; `tool_calls` lists them. |
+| `tool_result` | agent message | A tool returned. |
+| `final_answer` | agent message | The answer. |
+| `input_required` | agent message, task `input-required` | The agent asks the caller a question; the answer continues the same task. |
+| `max_steps_reached` | status update (`working`) | The run hit its step limit. |
+| `content_delta` | artifact update | A streamed chunk of reasoning, answer or tool-call text. |
+| `completed` | status update (`completed`) | The run finished. |
+
+Every event also has `content`, `origin` (the workflow node, agent and step it came from), `metadata`, and, for streamed output, `stream_id`. The full schemas are the event classes in [`ant_ai.core.events`][ant_ai.core.events].
+
+Streamed artifacts are named `<stream_id>:content`, `<stream_id>:reasoning` or `<stream_id>:tool:<index>`, and are closed with an empty last chunk when the whole event is sent as a message.
+
+## `compressionCheckpoint`
+
+When history compression runs, the server stores the compressed conversation in a synthetic agent message with empty text, under the `compressionCheckpoint` metadata key: a list of ant-ai messages. The server reads it back to rebuild the history of later turns in the same context; peers can ignore it.
