@@ -42,7 +42,6 @@ def config() -> A2AConfig:
     return A2AConfig(endpoint="https://example.com", timeout=1)
 
 
-@pytest.mark.unit
 @pytest.mark.a2a
 async def test_ensure_initialized_populates_card_a2a_and_metadata(monkeypatch, config):
     agent_card = DummyAgentCard(
@@ -104,7 +103,6 @@ async def test_ensure_initialized_populates_card_a2a_and_metadata(monkeypatch, c
     assert callable(tool._func)
 
 
-@pytest.mark.unit
 @pytest.mark.a2a
 async def test_ensure_initialized_does_not_override_existing_name_or_description(
     monkeypatch, config
@@ -148,7 +146,6 @@ async def test_ensure_initialized_does_not_override_existing_name_or_description
     assert tool.description == "local-desc"
 
 
-@pytest.mark.unit
 @pytest.mark.a2a
 async def test_call_remote_returns_last_event_content_until_final(monkeypatch, config):
     """
@@ -183,7 +180,6 @@ async def test_call_remote_returns_last_event_content_until_final(monkeypatch, c
     assert result == "Hello world"
 
 
-@pytest.mark.unit
 @pytest.mark.a2a
 async def test_call_remote_ignores_content_delta_events(monkeypatch, config):
     """A remote agent streaming ContentDeltaEvent (stream_artifacts=True on its
@@ -218,7 +214,6 @@ async def test_call_remote_ignores_content_delta_events(monkeypatch, config):
     assert result == "Hello"
 
 
-@pytest.mark.unit
 @pytest.mark.a2a
 async def test_call_remote_no_events_returns_empty_string(monkeypatch, config):
     class FakeA2AClient:
@@ -247,7 +242,6 @@ async def test_call_remote_no_events_returns_empty_string(monkeypatch, config):
     assert result == ""
 
 
-@pytest.mark.unit
 @pytest.mark.a2a
 async def test_call_remote_exceptions_bubble(monkeypatch, config):
     class FakeA2AClient:
@@ -277,7 +271,6 @@ async def test_call_remote_exceptions_bubble(monkeypatch, config):
         await tool._func("hello")  # type: ignore[attr-defined]
 
 
-@pytest.mark.unit
 @pytest.mark.a2a
 async def test_from_config_without_agent_card_calls_ensure_initialized(
     monkeypatch, config
@@ -300,7 +293,6 @@ async def test_from_config_without_agent_card_calls_ensure_initialized(
     assert called["count"] == 1
 
 
-@pytest.mark.unit
 @pytest.mark.a2a
 def test_from_config_with_agent_card_is_sync_and_sets_metadata(config):
     agent_card = DummyAgentCard(
@@ -319,7 +311,6 @@ def test_from_config_with_agent_card_is_sync_and_sets_metadata(config):
     assert callable(tool._func)
 
 
-@pytest.mark.unit
 @pytest.mark.a2a
 async def test_create_agent_description_includes_all_skills(config):
     tool = A2AAgentTool(
@@ -339,7 +330,6 @@ async def test_create_agent_description_includes_all_skills(config):
     assert "skill_b" in description
 
 
-@pytest.mark.unit
 @pytest.mark.a2a
 async def test_a2a_agent_tool_model_dump_openai_compatible(monkeypatch, config):
     """
@@ -398,7 +388,6 @@ async def test_a2a_agent_tool_model_dump_openai_compatible(monkeypatch, config):
     assert params.get("required") == ["message"]
 
 
-@pytest.mark.unit
 @pytest.mark.a2a
 def test_a2a_agent_tool_is_not_namespace(config):
     tool = A2AAgentTool(
@@ -410,7 +399,6 @@ def test_a2a_agent_tool_is_not_namespace(config):
     assert tool.is_namespace is False
 
 
-@pytest.mark.unit
 @pytest.mark.a2a
 async def test_a2a_agent_tool_is_single_callable_and_ainvoke_works(monkeypatch, config):
     class FakeA2AClient:
@@ -468,7 +456,6 @@ class _TenantContext(InvocationContext):
     tags: list[str] | None = None
 
 
-@pytest.mark.unit
 @pytest.mark.a2a
 async def test_call_remote_forwards_nothing_to_an_untrusted_agent(monkeypatch, config):
     """An agent marked `trusted=False` (a third party) gets no metadata, however
@@ -486,7 +473,6 @@ async def test_call_remote_forwards_nothing_to_an_untrusted_agent(monkeypatch, c
     assert seen["metadata"] is None
 
 
-@pytest.mark.unit
 @pytest.mark.a2a
 async def test_call_remote_forwards_context_to_a_trusted_agent(monkeypatch, config):
     """For a trusted agent (the default), the caller's context crosses minus
@@ -509,7 +495,6 @@ async def test_call_remote_forwards_context_to_a_trusted_agent(monkeypatch, conf
     assert seen["metadata"] == {"user_id": "u-1", "tenant": "acme", "tags": ["x"]}
 
 
-@pytest.mark.unit
 @pytest.mark.a2a
 async def test_call_remote_without_context_sends_no_metadata(monkeypatch, config):
     seen: dict = {}
@@ -576,7 +561,6 @@ def _clarifying_client(calls: list[dict]):
     return FakeA2AClient
 
 
-@pytest.mark.unit
 @pytest.mark.a2a
 async def test_remote_clarification_is_a_tool_error_for_the_caller(monkeypatch, config):
     """A remote input-required fails the call with the question, as for a
@@ -589,7 +573,6 @@ async def test_remote_clarification_is_a_tool_error_for_the_caller(monkeypatch, 
         await tool.ainvoke(message="weather?", ctx=None)
 
 
-@pytest.mark.unit
 @pytest.mark.a2a
 async def test_answer_resumes_the_remote_task_once(monkeypatch, config):
     """The call after a clarification continues the task that asked (its
@@ -614,7 +597,6 @@ async def test_answer_resumes_the_remote_task_once(monkeypatch, config):
     assert {c["context_id"] for c in calls} == {"s1"}
 
 
-@pytest.mark.unit
 @pytest.mark.a2a
 async def test_pending_remote_task_is_kept_per_session(monkeypatch, config):
     """The tool is shared by every session: a question asked in one session
@@ -638,7 +620,6 @@ async def test_pending_remote_task_is_kept_per_session(monkeypatch, config):
     ]
 
 
-@pytest.mark.unit
 @pytest.mark.a2a
 async def test_pending_task_falls_back_to_the_ctx_session(monkeypatch, config):
     """Outside the A2A executor there is no ambient session: the caller's
@@ -662,7 +643,6 @@ async def test_pending_task_falls_back_to_the_ctx_session(monkeypatch, config):
     ]
 
 
-@pytest.mark.unit
 @pytest.mark.a2a
 async def test_no_session_keeps_no_pending_task(monkeypatch, config):
     """Without any session a waiting task could only be kept in one slot shared
@@ -708,7 +688,6 @@ def _resume_failing_client(calls: list[dict], error: Exception):
     return FakeA2AClient
 
 
-@pytest.mark.unit
 @pytest.mark.a2a
 async def test_failed_resume_keeps_the_pending_task(monkeypatch, config):
     """A resume that fails in transport keeps the waiting task, so the retry
@@ -732,7 +711,6 @@ async def test_failed_resume_keeps_the_pending_task(monkeypatch, config):
     assert [c["task_id"] for c in calls] == [None, "t1", "t1", None]
 
 
-@pytest.mark.unit
 @pytest.mark.a2a
 async def test_rejected_resume_drops_the_pending_task(monkeypatch, config):
     """When the remote agent rejects the waiting task (e.g. it no longer

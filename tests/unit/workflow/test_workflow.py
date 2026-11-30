@@ -20,7 +20,6 @@ async def collect_stream(workflow, agent, ctx, start_at=START, state=None):
     return events
 
 
-@pytest.mark.unit
 async def test_add_node_rejects_reserved_names():
     w = Workflow()
 
@@ -37,7 +36,6 @@ async def test_add_node_rejects_reserved_names():
         w.add_node("end", action)  # upper-cased to END is reserved
 
 
-@pytest.mark.unit
 async def test_add_node_rejects_duplicate():
     w = Workflow()
 
@@ -53,14 +51,12 @@ async def test_add_node_rejects_duplicate():
         w.add_node("A", action)
 
 
-@pytest.mark.unit
 async def test_add_node_rejects_non_callable():
     w = Workflow()
     with pytest.raises(TypeError, match="callable"):
         w.add_node("A", action=123)  # type: ignore[arg-type]
 
 
-@pytest.mark.unit
 async def test_add_edge_unknown_node_raises():
     w = Workflow()
 
@@ -79,7 +75,6 @@ async def test_add_edge_unknown_node_raises():
         w.add_edge("A", "B")
 
 
-@pytest.mark.unit
 async def test_add_edge_disallows_multiple_outgoing():
     w = Workflow()
 
@@ -97,7 +92,6 @@ async def test_add_edge_disallows_multiple_outgoing():
         w.add_edge("A", "C")
 
 
-@pytest.mark.unit
 async def test_cannot_mix_static_and_conditional_edges():
     w = Workflow()
 
@@ -124,7 +118,6 @@ async def test_cannot_mix_static_and_conditional_edges():
         w2.add_edge("A", "B")
 
 
-@pytest.mark.unit
 async def test_add_conditional_edge_rejects_non_callable_router():
     w = Workflow()
 
@@ -141,7 +134,6 @@ async def test_add_conditional_edge_rejects_non_callable_router():
         w.add_conditional_edge("A", router=123)  # type: ignore[arg-type]
 
 
-@pytest.mark.unit
 async def test_validate_graph_requires_start_outgoing(agent, seeded_state):
     w = Workflow()
 
@@ -160,7 +152,6 @@ async def test_validate_graph_requires_start_outgoing(agent, seeded_state):
         await w.ainvoke(agent, ctx=ctx, state=seeded_state("s0"))
 
 
-@pytest.mark.unit
 async def test_next_static_edge_ok(agent, seeded_state):
     w = Workflow()
 
@@ -183,7 +174,6 @@ async def test_next_static_edge_ok(agent, seeded_state):
     assert st.last_message.content == "s0"
 
 
-@pytest.mark.unit
 async def test_next_conditional_edge_validates_return_non_empty_str_and_known_node(
     agent, seeded_state
 ):
@@ -220,7 +210,6 @@ async def test_next_conditional_edge_validates_return_non_empty_str_and_known_no
         await w2.ainvoke(agent, ctx=ctx, state=seeded_state("s0"))
 
 
-@pytest.mark.unit
 async def test_next_no_outgoing_edge_raises(agent, seeded_state):
     w = Workflow()
 
@@ -240,7 +229,6 @@ async def test_next_no_outgoing_edge_raises(agent, seeded_state):
         await w.ainvoke(agent, ctx=ctx, state=seeded_state("s0"))
 
 
-@pytest.mark.unit
 async def test_run_node_updates_state_on_return(agent, seeded_state):
     w = Workflow()
 
@@ -262,7 +250,6 @@ async def test_run_node_updates_state_on_return(agent, seeded_state):
     assert final.last_message.content == "s1"
 
 
-@pytest.mark.unit
 async def test_run_node_yields_events_and_updates_state_from_async_iterator(
     agent, seeded_state
 ):
@@ -290,7 +277,6 @@ async def test_run_node_yields_events_and_updates_state_from_async_iterator(
     assert final.last_message.content == "s2"
 
 
-@pytest.mark.unit
 async def test_run_node_rejects_invalid_yield_type(agent, seeded_state):
     w = Workflow()
 
@@ -310,7 +296,6 @@ async def test_run_node_rejects_invalid_yield_type(agent, seeded_state):
         await w.ainvoke(agent, ctx=ctx, state=seeded_state("s0"))
 
 
-@pytest.mark.unit
 async def test_run_node_rejects_invalid_return_type(agent, seeded_state):
     w = Workflow()
 
@@ -327,7 +312,6 @@ async def test_run_node_rejects_invalid_return_type(agent, seeded_state):
         await w.ainvoke(agent, ctx=ctx, state=seeded_state("s0"))
 
 
-@pytest.mark.unit
 async def test_max_steps_exceeded_raises(agent, seeded_state):
     w = Workflow(max_steps=3)
 
@@ -348,7 +332,6 @@ async def test_max_steps_exceeded_raises(agent, seeded_state):
         await w.ainvoke(agent, ctx=ctx, state=seeded_state("s0"))
 
 
-@pytest.mark.unit
 async def test_custom_state_class_is_stored():
     class MyState(State):
         count: int = 0
@@ -357,12 +340,10 @@ async def test_custom_state_class_is_stored():
     assert w.state is MyState
 
 
-@pytest.mark.unit
 async def test_default_workflow_uses_base_state():
     assert Workflow().state is State
 
 
-@pytest.mark.unit
 async def test_ainvoke_returns_custom_state_instance(agent):
     class MyState(State):
         count: int = 0
@@ -383,7 +364,6 @@ async def test_ainvoke_returns_custom_state_instance(agent):
     assert isinstance(result, MyState)
 
 
-@pytest.mark.unit
 async def test_create_state_returns_custom_state_instance():
     class MyState(State):
         count: int = 0
@@ -393,7 +373,6 @@ async def test_create_state_returns_custom_state_instance():
     assert st.count == 0
 
 
-@pytest.mark.unit
 async def test_node_receives_custom_state_instance(agent):
     class MyState(State):
         count: int = 0
@@ -418,7 +397,6 @@ async def test_node_receives_custom_state_instance(agent):
     assert received == [MyState]
 
 
-@pytest.mark.unit
 async def test_custom_fields_mutated_in_node_are_returned(agent):
     class MyState(State):
         count: int = 0
@@ -439,7 +417,6 @@ async def test_custom_fields_mutated_in_node_are_returned(agent):
     assert result.count == 1
 
 
-@pytest.mark.unit
 async def test_custom_fields_persist_across_nodes(agent):
     class MyState(State):
         count: int = 0
@@ -468,7 +445,6 @@ async def test_custom_fields_persist_across_nodes(agent):
     assert result.count == 11
 
 
-@pytest.mark.unit
 async def test_router_receives_custom_state_instance(agent):
     class MyState(State):
         count: int = 0
@@ -495,7 +471,6 @@ async def test_router_receives_custom_state_instance(agent):
     assert received == [MyState]
 
 
-@pytest.mark.unit
 async def test_initial_custom_state_passed_to_ainvoke_is_used(agent):
     class MyState(State):
         count: int = 0
@@ -519,7 +494,6 @@ async def test_initial_custom_state_passed_to_ainvoke_is_used(agent):
     assert result.count == 42
 
 
-@pytest.mark.unit
 async def test_start_is_not_executed_as_node(agent, seeded_state):
     w = Workflow()
     called = {"count": 0}
@@ -551,7 +525,6 @@ async def _noop(a, state, ctx):
     return gen()
 
 
-@pytest.mark.unit
 def test_check_valid_graph_passes():
     w = Workflow()
     w.add_node("A", _noop)
@@ -560,7 +533,6 @@ def test_check_valid_graph_passes():
     w.check()  # must not raise
 
 
-@pytest.mark.unit
 def test_check_no_start_edge():
     w = Workflow()
     w.add_node("A", _noop)
@@ -569,7 +541,6 @@ def test_check_no_start_edge():
         w.check()
 
 
-@pytest.mark.unit
 def test_check_dead_end_node():
     w = Workflow()
     w.add_node("A", _noop)
@@ -581,7 +552,6 @@ def test_check_dead_end_node():
         w.check()
 
 
-@pytest.mark.unit
 def test_check_end_unreachable():
     w = Workflow()
     w.add_node("A", _noop)
@@ -591,7 +561,6 @@ def test_check_end_unreachable():
         w.check()
 
 
-@pytest.mark.unit
 def test_check_unreachable_node():
     w = Workflow()
     w.add_node("A", _noop)
@@ -603,7 +572,6 @@ def test_check_unreachable_node():
         w.check()
 
 
-@pytest.mark.unit
 def test_check_reports_all_errors_at_once():
     w = Workflow()
     w.add_node("A", _noop)
@@ -617,7 +585,6 @@ def test_check_reports_all_errors_at_once():
     assert "Node 'B' has no outgoing edge" in msg
 
 
-@pytest.mark.unit
 def test_check_conditional_edge_skips_end_reachability():
     w = Workflow()
     w.add_node("A", _noop)
@@ -626,7 +593,6 @@ def test_check_conditional_edge_skips_end_reachability():
     w.check()  # conditional edge can return END — must not raise
 
 
-@pytest.mark.unit
 def test_check_conditional_edge_makes_all_nodes_reachable():
     w = Workflow()
     w.add_node("A", _noop)
@@ -637,7 +603,6 @@ def test_check_conditional_edge_makes_all_nodes_reachable():
     w.check()  # B is reachable via A's conditional edge — must not raise
 
 
-@pytest.mark.unit
 async def test_workflow_runs_on_a_state_without_messages(agent):
     """The `Workflow` docstring example: the state carries no conversation."""
 
@@ -661,7 +626,6 @@ async def test_workflow_runs_on_a_state_without_messages(agent):
     assert result.messages == []
 
 
-@pytest.mark.unit
 async def test_coroutine_node_returning_a_state_replaces_the_run_state(agent):
     replacement = State(messages=[_msg("replaced")])
 
@@ -675,7 +639,6 @@ async def test_coroutine_node_returning_a_state_replaces_the_run_state(agent):
     assert result is replacement
 
 
-@pytest.mark.unit
 async def test_coroutine_node_returning_none_keeps_the_mutated_state(agent):
     async def node(agent, state: State, ctx) -> None:
         state.messages.append(_msg("added"))
@@ -687,7 +650,6 @@ async def test_coroutine_node_returning_none_keeps_the_mutated_state(agent):
     assert [m.content for m in result.messages] == ["seed", "added"]
 
 
-@pytest.mark.unit
 async def test_node_returning_something_else_is_rejected(agent):
     async def node(agent, state: State, ctx):
         return "not a state"
@@ -698,7 +660,6 @@ async def test_node_returning_something_else_is_rejected(agent):
         await wf.ainvoke(agent, state=State(messages=[_msg()]))
 
 
-@pytest.mark.unit
 async def test_stream_puts_the_session_id_of_the_ctx_on_every_event(
     agent, seeded_state
 ):

@@ -2,8 +2,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
-
 from ant_ai.tools.builtins.filesystem_tool import FilesystemTool
 from ant_ai.tools.builtins.shell_tool import ShellTool
 
@@ -71,7 +69,6 @@ def test_filesystem_tool_serializes_to_openai_format() -> None:
         assert dumped["function"]["parameters"]["type"] == "object"
 
 
-@pytest.mark.unit
 async def test_filesystem_tool_ainvoke_write_and_read(fs_tool: FilesystemTool) -> None:
     tools = {t.name: t for t in fs_tool._expand_namespace()}
 
@@ -84,7 +81,6 @@ async def test_filesystem_tool_ainvoke_write_and_read(fs_tool: FilesystemTool) -
     assert read_result == "integration test"
 
 
-@pytest.mark.unit
 async def test_filesystem_tool_ainvoke_list_dir(
     workspace: Path, fs_tool: FilesystemTool
 ) -> None:
@@ -124,7 +120,6 @@ def test_shell_tool_serializes_to_openai_format() -> None:
     assert "parameters" in dumped["function"]
 
 
-@pytest.mark.unit
 async def test_shell_tool_ainvoke_run(tmp_path: Path) -> None:
     tool = ShellTool(cwd=str(tmp_path))
     tools = {t.name: t for t in tool._expand_namespace()}
@@ -133,7 +128,6 @@ async def test_shell_tool_ainvoke_run(tmp_path: Path) -> None:
     assert result["returncode"] == 0
 
 
-@pytest.mark.unit
 async def test_shell_tool_ainvoke_blocked_command_returns_error(tmp_path: Path) -> None:
     tool = ShellTool(cwd=str(tmp_path), blocked_commands=[r"\bsudo\b"])
     tools = {t.name: t for t in tool._expand_namespace()}

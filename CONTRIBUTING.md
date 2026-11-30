@@ -186,7 +186,7 @@ uv run pytest -k "tool" -v
 
 - Every new feature or bug fix must include tests.
 - Aim for meaningful coverage — prefer testing behaviour over implementation.
-- Tag tests that require external services with `@pytest.mark.external` and vLLM-backed tests with `@pytest.mark.vllm`.
+- Put a test under `tests/unit/` or `tests/integration/`; the `unit` and `integration` markers follow from the directory. Tag tests that require external services with `@pytest.mark.external` and vLLM-backed tests with `@pytest.mark.vllm`.
 
 ---
 

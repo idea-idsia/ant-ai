@@ -41,7 +41,6 @@ def _state(content: str) -> State:
     return s
 
 
-@pytest.mark.integration
 async def test_agent_retries_then_succeeds_once_judge_approves():
     class SaysBannedThenCleanLLM(ChatLLM):
         def __init__(self):
@@ -74,7 +73,6 @@ async def test_agent_retries_then_succeeds_once_judge_approves():
     assert answer == "this is a clean answer"
 
 
-@pytest.mark.integration
 async def test_agent_exhausts_retries_when_judge_never_approves():
     class AlwaysBannedLLM(ChatLLM):
         async def ainvoke(
@@ -98,7 +96,6 @@ async def test_agent_exhausts_retries_when_judge_never_approves():
         await agent.ainvoke(_state("say something"))
 
 
-@pytest.mark.integration
 async def test_block_mode_raises_immediately_without_retry():
     from ant_ai.core.exceptions import HookBlockedError
 

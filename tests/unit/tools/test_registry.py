@@ -18,7 +18,6 @@ def _ping(host: str) -> str:
     return f"pong:{host}"
 
 
-@pytest.mark.unit
 def test_register_and_contains():
     registry = ToolRegistry()
     registry.register(_echo)
@@ -26,7 +25,6 @@ def test_register_and_contains():
     assert "nonexistent" not in registry
 
 
-@pytest.mark.unit
 def test_register_duplicate_raises():
     registry = ToolRegistry()
     registry.register(_echo)
@@ -34,7 +32,6 @@ def test_register_duplicate_raises():
         registry.register(_echo)
 
 
-@pytest.mark.unit
 def test_getitem_returns_tool():
     registry = ToolRegistry()
     registry.register(_echo)
@@ -42,14 +39,12 @@ def test_getitem_returns_tool():
     assert tool.name == "_echo"
 
 
-@pytest.mark.unit
 def test_getitem_missing_raises_key_error():
     registry = ToolRegistry()
     with pytest.raises(KeyError, match="not found in registry"):
         _ = registry["nonexistent"]
 
 
-@pytest.mark.unit
 def test_remove_removes_tool():
     registry = ToolRegistry()
     registry.register(_echo)
@@ -57,14 +52,12 @@ def test_remove_removes_tool():
     assert "_echo" not in registry
 
 
-@pytest.mark.unit
 def test_remove_nonexistent_raises_key_error():
     registry = ToolRegistry()
     with pytest.raises(KeyError, match="not registered"):
         registry.remove("nonexistent")
 
 
-@pytest.mark.unit
 def test_tools_property_lists_all_registered_tools():
     registry = ToolRegistry()
     registry.register(_echo)
@@ -75,7 +68,6 @@ def test_tools_property_lists_all_registered_tools():
     assert names == {"_echo", "_ping"}
 
 
-@pytest.mark.unit
 def test_to_serialized_returns_function_dicts():
     registry = ToolRegistry()
     registry.register(_echo)
@@ -86,7 +78,6 @@ def test_to_serialized_returns_function_dicts():
     assert serialized[0]["function"]["name"] == "_echo"
 
 
-@pytest.mark.unit
 def test_init_with_tools_list_auto_registers():
     registry = ToolRegistry(tools=[_echo, _ping])
     assert "_echo" in registry
@@ -112,7 +103,6 @@ class _Calc(Tool):
         return x * y
 
 
-@pytest.mark.unit
 def test_namespace_tool_is_expanded_on_register():
     """Registering a namespace tool must produce individual sub-tools, not the namespace itself."""
     registry = ToolRegistry()
@@ -123,7 +113,6 @@ def test_namespace_tool_is_expanded_on_register():
     assert "_Calc_mul" in registry
 
 
-@pytest.mark.unit
 def test_namespace_tool_expansion_count():
     """Each public method becomes exactly one registered tool."""
     registry = ToolRegistry()
@@ -132,7 +121,6 @@ def test_namespace_tool_expansion_count():
     assert len(registry.tools) == len(_Calc.__namespace_methods__)
 
 
-@pytest.mark.unit
 def test_namespace_sub_tools_are_invocable():
     """Expanded sub-tools must be callable without raising RuntimeError.
 
@@ -145,7 +133,6 @@ def test_namespace_sub_tools_are_invocable():
     assert registry["_Calc_mul"].invoke(x=3, y=4) == 12
 
 
-@pytest.mark.unit
 async def test_namespace_sub_tools_are_async_invocable():
     """Expanded sub-tools must also work via ainvoke (the path used by the agent loop)."""
     registry = ToolRegistry()

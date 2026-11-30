@@ -15,7 +15,6 @@ from ant_ai.core.events import (
 _any_event_adapter: TypeAdapter[AnyEvent] = TypeAdapter(AnyEvent)
 
 
-@pytest.mark.unit
 def test_content_delta_event_round_trips_through_any_event():
     event = ContentDeltaEvent(
         delta="tok",
@@ -31,7 +30,6 @@ def test_content_delta_event_round_trips_through_any_event():
     assert restored == event
 
 
-@pytest.mark.unit
 def test_event_origin_agent_defaults_to_none_and_round_trips():
     from ant_ai.core.events import EventOrigin, FinalAnswerEvent
 
@@ -44,7 +42,6 @@ def test_event_origin_agent_defaults_to_none_and_round_trips():
     assert restored.origin.agent == "coder"
 
 
-@pytest.mark.unit
 def test_event_from_a_peer_without_origin_agent_still_validates():
     """Events serialised by an older ant-ai (no `origin.agent`) must still load."""
     from ant_ai.core.events import FinalAnswerEvent
@@ -59,14 +56,12 @@ def test_event_from_a_peer_without_origin_agent_still_validates():
     "event",
     [Event(content="e"), StartEvent(), FinalAnswerEvent(content="done")],
 )
-@pytest.mark.unit
 def test_every_event_kind_round_trips_through_any_event(event: BaseEvent):
     restored = _any_event_adapter.validate_python(event.model_dump())
     assert type(restored) is type(event)
     assert restored == event
 
 
-@pytest.mark.unit
 def test_specific_events_share_the_base_not_the_generic_event():
     """Each concrete event owns its `kind`; only `BaseEvent` is shared."""
     event = FinalAnswerEvent(content="done")

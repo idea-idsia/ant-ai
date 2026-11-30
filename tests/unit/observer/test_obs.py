@@ -13,18 +13,15 @@ def fresh_obs() -> ObservabilitySingleton:
     return ObservabilitySingleton()
 
 
-@pytest.mark.unit
 async def test_event_noop_when_no_sink(fresh_obs: ObservabilitySingleton):
     # Must not raise even though no sink is set
     await fresh_obs.event("any.event", foo="bar")
 
 
-@pytest.mark.unit
 async def test_exception_noop_when_no_sink(fresh_obs: ObservabilitySingleton):
     await fresh_obs.exception("any.error", ValueError("oops"))
 
 
-@pytest.mark.unit
 async def test_span_returns_noop_context_manager_when_no_sink(
     fresh_obs: ObservabilitySingleton,
 ):
@@ -32,7 +29,6 @@ async def test_span_returns_noop_context_manager_when_no_sink(
         assert hasattr(s, "update")
 
 
-@pytest.mark.unit
 async def test_event_calls_sink_when_configured(fresh_obs: ObservabilitySingleton):
     sink = MagicMock()
     sink.event = AsyncMock(return_value=None)
@@ -43,7 +39,6 @@ async def test_event_calls_sink_when_configured(fresh_obs: ObservabilitySingleto
     sink.event.assert_called_once_with("my.event", x=1)
 
 
-@pytest.mark.unit
 async def test_event_suppresses_sink_exception(fresh_obs: ObservabilitySingleton):
     sink = MagicMock()
     sink.event = AsyncMock(side_effect=RuntimeError("sink broke"))
@@ -53,7 +48,6 @@ async def test_event_suppresses_sink_exception(fresh_obs: ObservabilitySingleton
     await fresh_obs.event("any.event")
 
 
-@pytest.mark.unit
 async def test_exception_suppresses_sink_exception(fresh_obs: ObservabilitySingleton):
     sink = MagicMock()
     sink.exception = AsyncMock(side_effect=RuntimeError("sink broke"))
@@ -62,7 +56,6 @@ async def test_exception_suppresses_sink_exception(fresh_obs: ObservabilitySingl
     await fresh_obs.exception("any.error", ValueError("oops"))
 
 
-@pytest.mark.unit
 async def test_bind_merges_fields_into_event(fresh_obs: ObservabilitySingleton):
     received: list[dict] = []
 
@@ -78,7 +71,6 @@ async def test_bind_merges_fields_into_event(fresh_obs: ObservabilitySingleton):
     assert received[0]["session_id"] == "s1"
 
 
-@pytest.mark.unit
 async def test_bind_restores_context_after_exit(fresh_obs: ObservabilitySingleton):
     with fresh_obs.bind(key="outer"):
         pass
@@ -86,7 +78,6 @@ async def test_bind_restores_context_after_exit(fresh_obs: ObservabilitySingleto
     assert fresh_obs._ctx.get() == {}
 
 
-@pytest.mark.unit
 async def test_bind_nesting_inner_values_do_not_persist_after_exit(
     fresh_obs: ObservabilitySingleton,
 ):
@@ -111,7 +102,6 @@ async def test_bind_nesting_inner_values_do_not_persist_after_exit(
     assert received[1].get("outer_key") == "outer"
 
 
-@pytest.mark.unit
 async def test_bind_tolerates_being_left_from_another_task(
     fresh_obs: ObservabilitySingleton,
 ):

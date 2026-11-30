@@ -92,7 +92,6 @@ class _AlwaysRetryHook(AgentHook):
         return PostModelRetry(reason="bad")
 
 
-@pytest.mark.unit
 async def test_stream_stops_on_clarification_needed():
     """When the tool step ends the run (a tool asked for human input) the loop
     exits without a FinalAnswerEvent."""
@@ -126,7 +125,6 @@ async def test_stream_stops_on_clarification_needed():
     assert not any(isinstance(e, MaxStepsReachedEvent) for e in events)
 
 
-@pytest.mark.unit
 async def test_stream_with_hooks_pass_buffers_and_yields_final_answer():
     """Non-empty hooks that PASS still produce a FinalAnswerEvent via the buffered path."""
     step_event = Event(origin=EventOrigin(layer="agent"), content="thinking")
@@ -142,7 +140,6 @@ async def test_stream_with_hooks_pass_buffers_and_yields_final_answer():
     assert events[-1].content == "the answer"
 
 
-@pytest.mark.unit
 async def test_apply_hooks_retry_then_pass():
     """RETRY on first check → re-run step → PASS on second check returns repaired result."""
     call_count = 0
@@ -180,7 +177,6 @@ async def test_apply_hooks_retry_then_pass():
     assert call_count == 2
 
 
-@pytest.mark.unit
 async def test_apply_hooks_post_model_fallback_return():
     """PostModelFallback returned directly from a hook replaces the result without retry."""
     fallback: StepResult = make_llm_result("safe fallback")
@@ -209,7 +205,6 @@ async def test_apply_hooks_post_model_fallback_return():
     assert final_result is fallback
 
 
-@pytest.mark.unit
 async def test_apply_hooks_max_retries_raises_error():
     """Exhausting all retries with a still-failing final check raises HookMaxRetriesError."""
 
@@ -237,7 +232,6 @@ async def test_apply_hooks_max_retries_raises_error():
         )
 
 
-@pytest.mark.unit
 async def test_apply_hooks_retry_once_then_pass():
     """Hook retries once then passes — both decisions happen inside the while loop."""
     call_count = 0
@@ -274,7 +268,6 @@ async def test_apply_hooks_retry_once_then_pass():
     assert call_count == 2  # once to trigger retry, once to accept repaired result
 
 
-@pytest.mark.unit
 async def test_retry_does_not_call_before_model():
     """_retry_with_critique must NOT call run_before_model.
     before_model is the caller's responsibility (fires once per outer loop step)."""
@@ -314,7 +307,6 @@ async def test_retry_does_not_call_before_model():
     assert before_model_calls == 0
 
 
-@pytest.mark.unit
 async def test_retry_accumulates_failed_responses_and_critiques():
     """Each retry appends the previous failed response + critique so the LLM
     sees the full correction history, not just the latest critique."""
@@ -363,7 +355,6 @@ async def test_retry_accumulates_failed_responses_and_critiques():
     assert "critique-2" in seen_states[1][-1].content
 
 
-@pytest.mark.unit
 async def test_observe_step_reraises_step_exception():
     """Exceptions raised inside a step generator propagate out of _observe_step."""
 
@@ -379,7 +370,6 @@ async def test_observe_step_reraises_step_exception():
             pass
 
 
-@pytest.mark.unit
 def test_classify_llm_result_tool_request_when_act_step_present():
     """CONTINUE transition + tool calls + act_step configured → ToolRequest."""
     tool_call = ToolCall(id="c1", function=ToolFunction(name="t", arguments="{}"))
@@ -391,7 +381,6 @@ def test_classify_llm_result_tool_request_when_act_step_present():
     assert isinstance(loop._classify_llm_result(result), ToolRequest)
 
 
-@pytest.mark.unit
 def test_classify_llm_result_invalid_step_when_no_act_step():
     """Tool calls present but no act_step configured → RuntimeError (not silent FinalResponse)."""
     tool_call = ToolCall(id="c1", function=ToolFunction(name="t", arguments="{}"))
@@ -403,7 +392,6 @@ def test_classify_llm_result_invalid_step_when_no_act_step():
         loop._classify_llm_result(result)
 
 
-@pytest.mark.unit
 def test_classify_llm_result_final_response_on_end_transition():
     """END transition → FinalResponse regardless of tool calls."""
     result = make_llm_result("done", action=TransitionAction.END)
@@ -411,7 +399,6 @@ def test_classify_llm_result_final_response_on_end_transition():
     assert isinstance(loop._classify_llm_result(result), FinalResponse)
 
 
-@pytest.mark.unit
 async def test_final_answer_is_added_to_state():
     """FinalResponse must append an assistant message to state so subsequent turns see the answer."""
     reason_step = FakeStep("llm", [make_llm_result("final answer text")])
@@ -429,7 +416,6 @@ async def test_final_answer_is_added_to_state():
     assert assistant_messages[0].content == "final answer text"
 
 
-@pytest.mark.unit
 async def test_final_answer_state_message_matches_yielded_event():
     """The content stored in state must be identical to the yielded FinalAnswerEvent content."""
     reason_step = FakeStep("llm", [make_llm_result("consistent content")])
@@ -443,7 +429,6 @@ async def test_final_answer_state_message_matches_yielded_event():
     assert final_event.content == assistant_msg.content
 
 
-@pytest.mark.unit
 async def test_max_steps_with_coerce_schema_forces_structured_final_answer():
     """When max_steps is exhausted with response_schema set and tools present, the last
     iteration strips tools and applies response_format so the LLM synthesizes a structured
@@ -502,7 +487,6 @@ async def test_max_steps_with_coerce_schema_forces_structured_final_answer():
     assert assistant_msgs[0].content == structured_json
 
 
-@pytest.mark.unit
 async def test_max_steps_without_coerce_schema_still_emits_max_steps_reached():
     """Without response_schema, exhausting max_steps still emits MaxStepsReachedEvent
     and does not add a spurious assistant message to state."""
@@ -539,7 +523,6 @@ async def test_max_steps_without_coerce_schema_still_emits_max_steps_reached():
     )
 
 
-@pytest.mark.unit
 async def test_streaming_active_forwards_content_deltas_live():
     """With no unsafe hooks, the loop calls .stream() (not .run()) by default,
     ContentDeltaEvents are forwarded, and the final answer content matches
@@ -582,7 +565,6 @@ async def test_streaming_active_forwards_content_deltas_live():
     assert final.stream_id == "s1"
 
 
-@pytest.mark.unit
 async def test_streaming_falls_back_to_buffered_when_hook_is_unsafe():
     """A hook overriding after_model makes is_stream_safe() False, so the loop
     must take the fully-buffered path even though streaming is otherwise
@@ -609,7 +591,6 @@ async def test_streaming_falls_back_to_buffered_when_hook_is_unsafe():
     assert [d.delta for d in deltas] == ["Hel"]
 
 
-@pytest.mark.unit
 async def test_coerce_schema_final_step_never_streams():
     """The structured-output coercion branch must always call .run(), never
     .stream(), even though streaming is otherwise always attempted, since
@@ -649,7 +630,6 @@ async def test_coerce_schema_final_step_never_streams():
     assert calls == ["run"]
 
 
-@pytest.mark.unit
 async def test_stream_wrapped_raises_if_hook_lies_about_stream_safety():
     """If a hook's after_model somehow returns a non-Pass decision on the
     streaming path, _stream_wrapped must raise loudly rather than silently
@@ -664,7 +644,6 @@ async def test_stream_wrapped_raises_if_hook_lies_about_stream_safety():
             pass
 
 
-@pytest.mark.unit
 async def test_tool_is_error_is_carried_into_state_messages():
     """The ToolCallResultMessage the loop appends to state keeps the `is_error`
     flag the tool step recorded."""
@@ -720,7 +699,6 @@ async def test_tool_is_error_is_carried_into_state_messages():
     assert results[0].is_error is True
 
 
-@pytest.mark.unit
 async def test_clarification_leaves_a_resumable_transcript():
     """When the loop stops on a clarification, state already holds the tool result
     for the clarified call, so appending the user's answer yields a well-formed

@@ -12,8 +12,8 @@ filterwarnings = [
 ]
 
 markers = [
-    "integration: integration tests that require vLLM service",
-    "unit: unit tests that do not require any external services",
+    "integration: tests under tests/integration (applied automatically)",
+    "unit: tests under tests/unit (applied automatically)",
     "vllm: tests that require vLLM service",
     "a2a: tests for anything related to A2A, both remote Agent as tool, and A2A server",
     "external: tests that require access to any external services",

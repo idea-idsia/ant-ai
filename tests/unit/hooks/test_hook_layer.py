@@ -42,7 +42,6 @@ class _BlockHook(AgentHook):
         return PostModelBlock(reason="blocked")
 
 
-@pytest.mark.unit
 async def test_merges_reasons_from_all_failing_hooks():
     layer = HookLayer(
         hooks=[
@@ -56,7 +55,6 @@ async def test_merges_reasons_from_all_failing_hooks():
     assert "reason-beta" in decision.reason
 
 
-@pytest.mark.unit
 async def test_block_wins_over_retry():
     layer = HookLayer(
         hooks=[
@@ -68,7 +66,6 @@ async def test_block_wins_over_retry():
     assert isinstance(decision, PostModelBlock)
 
 
-@pytest.mark.unit
 async def test_empty_layer_always_passes():
     layer = HookLayer()
     result = _llm_result("anything")
@@ -76,7 +73,6 @@ async def test_empty_layer_always_passes():
     assert isinstance(decision, PostModelPass)
 
 
-@pytest.mark.unit
 async def test_block_verdict_raises_immediately_without_retry():
     call_count = 0
 
@@ -113,7 +109,6 @@ async def test_block_verdict_raises_immediately_without_retry():
     assert call_count == 1  # no retry
 
 
-@pytest.mark.unit
 async def test_wrap_model_call_chain_is_outermost_first():
     order: list[str] = []
 
@@ -144,12 +139,10 @@ async def test_wrap_model_call_chain_is_outermost_first():
     assert order == ["A:enter", "B:enter", "B:exit", "A:exit"]
 
 
-@pytest.mark.unit
 def test_is_stream_safe_true_for_empty_layer():
     assert HookLayer().is_stream_safe() is True
 
 
-@pytest.mark.unit
 def test_is_stream_safe_true_for_hook_overriding_unrelated_method():
     class BeforeAgentHook(AgentHook):
         async def before_agent(self, state, ctx):
@@ -158,12 +151,10 @@ def test_is_stream_safe_true_for_hook_overriding_unrelated_method():
     assert HookLayer(hooks=[BeforeAgentHook()]).is_stream_safe() is True
 
 
-@pytest.mark.unit
 def test_is_stream_safe_false_for_hook_overriding_after_model():
     assert HookLayer(hooks=[_RetryHook("x")]).is_stream_safe() is False
 
 
-@pytest.mark.unit
 def test_is_stream_safe_false_for_hook_overriding_wrap_model_call():
     class WrapHook(AgentHook):
         async def wrap_model_call(self, call_next, state, ctx):

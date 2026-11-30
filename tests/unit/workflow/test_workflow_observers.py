@@ -41,7 +41,6 @@ def spy_sink():
     obs.configure(None)
 
 
-@pytest.mark.unit
 async def test_no_sink_runs_without_error(agent, seeded_state, noop_workflow):
     obs.configure(None)
     w = noop_workflow
@@ -49,7 +48,6 @@ async def test_no_sink_runs_without_error(agent, seeded_state, noop_workflow):
     await w.ainvoke(agent, ctx=ctx, state=seeded_state())
 
 
-@pytest.mark.unit
 async def test_event_order_single_node(
     spy_sink: SpySink, agent, seeded_state, noop_workflow
 ):
@@ -67,7 +65,6 @@ async def test_event_order_single_node(
     assert names.index("node.start") < names.index("node.end")
 
 
-@pytest.mark.unit
 async def test_correct_node_in_event_fields(
     spy_sink: SpySink, agent, seeded_state, noop_workflow
 ):
@@ -81,7 +78,6 @@ async def test_correct_node_in_event_fields(
     assert node_starts[0][1]["node"] == "A"
 
 
-@pytest.mark.unit
 async def test_node_error_exception_emitted(spy_sink: SpySink, agent, seeded_state):
     w = Workflow()
 
@@ -107,7 +103,6 @@ async def test_node_error_exception_emitted(spy_sink: SpySink, agent, seeded_sta
     assert node_errors[0][2]["node"] == "B"
 
 
-@pytest.mark.unit
 async def test_router_edge_event(spy_sink: SpySink, agent, seeded_state):
     w = Workflow()
 
@@ -135,7 +130,6 @@ async def test_router_edge_event(spy_sink: SpySink, agent, seeded_state):
     assert router_events[0][1]["dst"] == END
 
 
-@pytest.mark.unit
 async def test_router_emits_node_start_and_end(spy_sink: SpySink, agent, seeded_state):
     w = Workflow()
 
@@ -172,7 +166,6 @@ async def test_router_emits_node_start_and_end(spy_sink: SpySink, agent, seeded_
     assert router_ends[0][1]["output"] == END
 
 
-@pytest.mark.unit
 async def test_workflow_start_fields(
     spy_sink: SpySink, agent, seeded_state, noop_workflow
 ):
@@ -188,7 +181,6 @@ async def test_workflow_start_fields(
     assert "max_steps" in fields
 
 
-@pytest.mark.unit
 async def test_max_steps_event_emitted(spy_sink: SpySink, agent, seeded_state):
     w = Workflow(max_steps=3)
 
@@ -211,7 +203,6 @@ async def test_max_steps_event_emitted(spy_sink: SpySink, agent, seeded_state):
     assert "workflow.max_steps" in spy_sink.event_names()
 
 
-@pytest.mark.unit
 def test_structlog_sink_instantiates():
     sink = StructlogSink()
     assert hasattr(sink, "event")
@@ -219,7 +210,6 @@ def test_structlog_sink_instantiates():
     assert hasattr(sink, "span")
 
 
-@pytest.mark.unit
 def test_otel_sink_instantiates():
     from unittest.mock import MagicMock
 
@@ -229,7 +219,6 @@ def test_otel_sink_instantiates():
     assert hasattr(sink, "span")
 
 
-@pytest.mark.unit
 async def test_workflow_start_carries_user_id(
     spy_sink: SpySink, agent, seeded_state, noop_workflow
 ):
@@ -245,7 +234,6 @@ async def test_workflow_start_carries_user_id(
     assert starts[0]["user_id"] == "u-42"
 
 
-@pytest.mark.unit
 async def test_workflow_start_without_ctx_sends_none_session(
     spy_sink: SpySink, agent, seeded_state, noop_workflow
 ):
@@ -256,7 +244,6 @@ async def test_workflow_start_without_ctx_sends_none_session(
     assert "user_id" not in starts[0]
 
 
-@pytest.mark.unit
 async def test_custom_context_trace_attributes_reach_workflow_start(
     spy_sink: SpySink, agent, seeded_state, noop_workflow
 ):

@@ -22,7 +22,6 @@ class _NoOverridesLLM(ChatLLM):
     """Implements none of invoke/ainvoke/stream."""
 
 
-@pytest.mark.unit
 async def test_stream_default_falls_back_to_ainvoke_as_one_chunk():
     """A backend with no incremental API still supports .stream() via the
     Protocol default, just without live token granularity."""
@@ -41,7 +40,6 @@ async def test_stream_default_falls_back_to_ainvoke_as_one_chunk():
     assert chunks[0].tool_calls is None
 
 
-@pytest.mark.unit
 async def test_stream_default_emits_one_chunk_per_tool_call():
     response = ChatLLMResponse(
         message=Message(role="assistant", content=""),
@@ -63,7 +61,6 @@ async def test_stream_default_emits_one_chunk_per_tool_call():
     assert [c.tool_calls["arguments"] for c in chunks] == ['{"x": 1}', '{"x": 2}']
 
 
-@pytest.mark.unit
 async def test_invoke_and_ainvoke_have_no_default_implementation():
     """Pins the asymmetry that makes ChatLLM.stream()'s default safe:
     stream() wraps ainvoke(), but invoke()/ainvoke() must NOT get a
@@ -80,7 +77,6 @@ async def test_invoke_and_ainvoke_have_no_default_implementation():
         llm.invoke([])
 
 
-@pytest.mark.unit
 async def test_stream_default_surfaces_notimplementederror_without_recursing():
     """End-to-end version of the invariant above: calling .stream() on a
     backend that implements nothing must fail fast via ainvoke()'s

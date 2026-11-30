@@ -9,7 +9,6 @@ from ant_ai.core.events import FinalAnswerEvent
 RESPONDER_SYS = "You are a responder"
 
 
-@pytest.mark.integration
 @pytest.mark.multi_agent
 async def test_responder_returns_final_answer(two_agent_hive, scripted_llm):
     """Responder receives a message and emits a FinalAnswerEvent with no A2A hop."""
@@ -29,7 +28,6 @@ async def test_responder_returns_final_answer(two_agent_hive, scripted_llm):
     assert "42" in final_events[-1].content
 
 
-@pytest.mark.integration
 @pytest.mark.multi_agent
 async def test_caller_answers_without_delegation(two_agent_hive, scripted_llm):
     """Caller returns a direct answer (no tool call); responder is never reached."""

@@ -83,7 +83,6 @@ class DummyResponse:
         self.tool_calls = tool_calls or []
 
 
-@pytest.mark.unit
 async def test_tool_registry_is_built_on_init():
     class DummyLLM(ChatLLM):
         async def ainvoke(
@@ -106,7 +105,6 @@ async def test_tool_registry_is_built_on_init():
     assert agent._loop.reason_step.serialized_tools == []
 
 
-@pytest.mark.unit
 async def test_llm_step_calls_llm_with_system_plus_state_messages_and_tools():
     """LLMStep prepends the system message and passes serialized tools to the LLM."""
     calls: dict[str, Any] = {}
@@ -137,7 +135,6 @@ async def test_llm_step_calls_llm_with_system_plus_state_messages_and_tools():
     assert result.output.raw == "hello"
 
 
-@pytest.mark.unit
 async def test_llm_step_sets_continue_transition_when_tool_calls_present():
     tool_call = make_tool_call()
 
@@ -161,7 +158,6 @@ async def test_llm_step_sets_continue_transition_when_tool_calls_present():
     assert result.transition.next_step == "tool"
 
 
-@pytest.mark.unit
 async def test_llm_step_sets_end_transition_when_no_tool_calls():
     class FinalLLM(ChatLLM):
         async def ainvoke(
@@ -182,7 +178,6 @@ async def test_llm_step_sets_end_transition_when_no_tool_calls():
     assert result.transition.action == TransitionAction.END
 
 
-@pytest.mark.unit
 async def test_tool_step_executes_tool_and_returns_result():
     dummy = DummyTool(result="42")
     registry = ToolRegistry()
@@ -205,7 +200,6 @@ async def test_tool_step_executes_tool_and_returns_result():
     assert dummy.called_with == {"x": 1}
 
 
-@pytest.mark.unit
 async def test_tool_step_returns_error_content_for_missing_tool():
     registry = ToolRegistry()
     step = ToolStep(registry=registry)
@@ -221,7 +215,6 @@ async def test_tool_step_returns_error_content_for_missing_tool():
     assert "ERROR" in r["content"]
 
 
-@pytest.mark.unit
 async def test_tool_step_serializes_pydantic_result_as_json():
     from pydantic import BaseModel
 
@@ -240,7 +233,6 @@ async def test_tool_step_serializes_pydantic_result_as_json():
     assert result.output.results[0]["content"] == '{"value":99}'
 
 
-@pytest.mark.unit
 async def test_tool_step_executes_multiple_tools_concurrently(monkeypatch):
     """All tool calls are launched as concurrent tasks; results arrive in completion order."""
     from ant_ai.steps.tool_step import ToolStep as _ToolStep
@@ -284,7 +276,6 @@ async def test_tool_step_executes_multiple_tools_concurrently(monkeypatch):
     assert dt < 0.09, f"expected concurrent execution; took {dt:.3f}s"
 
 
-@pytest.mark.unit
 async def test_stream_without_tools_yields_final_answer():
     class NoToolLLM(ChatLLM):
         async def ainvoke(
@@ -304,7 +295,6 @@ async def test_stream_without_tools_yields_final_answer():
     assert events[-1].content == "final answer"
 
 
-@pytest.mark.unit
 async def test_stream_with_tool_calls_then_final_answer():
     """
     Two-step interaction: first LLM call requests a tool, second produces final answer.
@@ -356,7 +346,6 @@ async def test_stream_with_tool_calls_then_final_answer():
     assert any(isinstance(m, ToolCallResultMessage) for m in original_state.messages)
 
 
-@pytest.mark.unit
 async def test_stream_max_steps_reached():
     """When max_steps is exhausted the executor emits MAX_STEPS_REACHED as the last event."""
 
@@ -383,17 +372,14 @@ async def test_stream_max_steps_reached():
     assert isinstance(events[-1], MaxStepsReachedEvent)
 
 
-@pytest.mark.unit
 def test_tool_step_parse_args_json():
     assert parse_args('{"a": 1, "b": true}', "t") == {"a": 1, "b": True}
 
 
-@pytest.mark.unit
 def test_tool_step_parse_args_empty():
     assert parse_args("", "t") == {}
 
 
-@pytest.mark.unit
 def test_tool_step_parse_args_invalid_raises():
     with pytest.raises(ValueError, match="Could not parse"):
         parse_args("not json at all !!!", "t")
@@ -421,7 +407,6 @@ def _make_tool_shim(tool_name: str, impl: DummyTool):
     return _Shim(name=tool_name)
 
 
-@pytest.mark.unit
 async def test_agent_hook_retry_retries_llm_and_returns_clean_answer():
     """RETRY verdict triggers a retry; final answer comes from the retried LLM call."""
 
@@ -465,7 +450,6 @@ async def test_agent_hook_retry_retries_llm_and_returns_clean_answer():
     assert answer == "clean answer"
 
 
-@pytest.mark.unit
 async def test_agent_hook_max_retries_raises_error():
     """Hook always failing exhausts retries and raises HookMaxRetriesError."""
 
@@ -503,7 +487,6 @@ async def test_agent_hook_max_retries_raises_error():
     assert llm.call_count == 2  # original + one retry
 
 
-@pytest.mark.unit
 async def test_agent_hook_fallback_signal_returns_safe_answer():
     """PostModelFallback returns the pre-configured text without retrying the LLM."""
 
@@ -544,7 +527,6 @@ async def test_agent_hook_fallback_signal_returns_safe_answer():
     assert llm.call_count == 1  # no retry — fallback bypasses LLM
 
 
-@pytest.mark.unit
 async def test_agent_hook_fires_on_reasoning_step_while_tools_work_normally():
     """Hook repairs a bad text response while tool execution proceeds unaffected."""
 
@@ -600,7 +582,6 @@ async def test_agent_hook_fires_on_reasoning_step_while_tools_work_normally():
     assert any(isinstance(e, ToolResultEvent) for e in events)
 
 
-@pytest.mark.unit
 async def test_agent_hook_critique_message_is_injected_into_retry_state():
     """The hook's reason string is injected into the LLM messages on retry."""
     CRITIQUE_MARKER = "SPECIFIC_CRITIQUE_MARKER_XYZ"
@@ -659,7 +640,6 @@ class RecordingMemory(Memory):
         return "Saved."
 
 
-@pytest.mark.unit
 async def test_agent_with_memory_registers_search_and_save_tools():
     class DummyLLM(ChatLLM):
         async def ainvoke(
@@ -678,7 +658,6 @@ async def test_agent_with_memory_registers_search_and_save_tools():
     assert tool_names == {"RecordingMemory_search", "RecordingMemory_add"}
 
 
-@pytest.mark.unit
 async def test_agent_without_memory_has_no_memory_tools():
     class DummyLLM(ChatLLM):
         async def ainvoke(
@@ -691,7 +670,6 @@ async def test_agent_without_memory_has_no_memory_tools():
     assert agent.registry.to_serialized() == []
 
 
-@pytest.mark.unit
 def test_agent_memory_field_rejects_a_tool_that_is_not_a_memory():
     """`Agent.memory` takes a `Memory`; other tools go in `tools`."""
 
@@ -715,7 +693,6 @@ def test_agent_memory_field_rejects_a_tool_that_is_not_a_memory():
         )
 
 
-@pytest.mark.unit
 async def test_stream_with_memory_tool_call_injects_ctx_end_to_end():
     """Full loop: the LLM calls the memory search tool, and the real
     InvocationContext passed to agent.stream() reaches the memory backend —
@@ -772,7 +749,6 @@ async def test_stream_with_memory_tool_call_injects_ctx_end_to_end():
     assert isinstance(events[-1], FinalAnswerEvent)
 
 
-@pytest.mark.unit
 async def test_stream_names_the_agent_in_every_event_origin():
     class NoToolLLM(ChatLLM):
         async def ainvoke(
@@ -792,7 +768,6 @@ async def test_stream_names_the_agent_in_every_event_origin():
     assert all(e.origin.agent == "namer" for e in events)
 
 
-@pytest.mark.unit
 async def test_stream_puts_the_session_id_of_the_ctx_on_every_event():
     class NoToolLLM(ChatLLM):
         async def ainvoke(

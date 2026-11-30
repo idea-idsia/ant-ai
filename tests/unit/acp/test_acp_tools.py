@@ -62,7 +62,6 @@ def _reset(*tokens):
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_fs_read_file_calls_client():
     client = MagicMock()
     client.read_text_file = AsyncMock(
@@ -79,7 +78,6 @@ async def test_fs_read_file_calls_client():
         _reset(*tokens)
 
 
-@pytest.mark.asyncio
 async def test_fs_read_file_raises_when_cap_missing():
     client = MagicMock()
     caps = _make_caps(read=False)
@@ -91,7 +89,6 @@ async def test_fs_read_file_raises_when_cap_missing():
         _reset(*tokens)
 
 
-@pytest.mark.asyncio
 async def test_fs_write_file_calls_client():
     client = MagicMock()
     client.write_text_file = AsyncMock(return_value=None)
@@ -105,7 +102,6 @@ async def test_fs_write_file_calls_client():
         _reset(*tokens)
 
 
-@pytest.mark.asyncio
 async def test_fs_write_file_raises_when_cap_missing():
     client = MagicMock()
     caps = _make_caps(write=False)
@@ -117,7 +113,6 @@ async def test_fs_write_file_raises_when_cap_missing():
         _reset(*tokens)
 
 
-@pytest.mark.asyncio
 async def test_fs_tools_raise_outside_prompt_turn():
     with pytest.raises(RuntimeError, match="Not running inside an ACP prompt turn"):
         await acp_fs_read_file("/tmp/foo.txt")
@@ -128,7 +123,6 @@ async def test_fs_tools_raise_outside_prompt_turn():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_terminal_run_full_lifecycle():
     client = MagicMock()
     client.create_terminal = AsyncMock(return_value=MagicMock(terminal_id="term-1"))
@@ -158,7 +152,6 @@ async def test_terminal_run_full_lifecycle():
         _reset(*tokens)
 
 
-@pytest.mark.asyncio
 async def test_terminal_run_kills_on_timeout():
     import asyncio
 
@@ -185,7 +178,6 @@ async def test_terminal_run_kills_on_timeout():
         _reset(*tokens)
 
 
-@pytest.mark.asyncio
 async def test_terminal_run_raises_when_cap_missing():
     client = MagicMock()
     caps = _make_caps(terminal=False)
@@ -197,7 +189,6 @@ async def test_terminal_run_raises_when_cap_missing():
         _reset(*tokens)
 
 
-@pytest.mark.asyncio
 async def test_terminal_tools_raise_outside_prompt_turn():
     with pytest.raises(RuntimeError, match="Not running inside an ACP prompt turn"):
         await acp_terminal_run("ls")
@@ -208,7 +199,6 @@ async def test_terminal_tools_raise_outside_prompt_turn():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_send_plan_sends_update():
     from acp.schema import AgentPlanUpdate
 
@@ -231,7 +221,6 @@ async def test_send_plan_sends_update():
         _reset(*tokens)
 
 
-@pytest.mark.asyncio
 async def test_send_plan_raises_outside_prompt_turn():
     with pytest.raises(RuntimeError, match="Not running inside an ACP prompt turn"):
         await acp_send_plan([{"content": "x", "priority": "low", "status": "pending"}])
@@ -294,7 +283,6 @@ def test_resolve_path_relative_cwd_is_itself_relative():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_get_cwd_returns_contextvar_value():
     """acp_get_cwd() must return exactly what the adapter stored."""
     client = MagicMock()
@@ -306,7 +294,6 @@ async def test_get_cwd_returns_contextvar_value():
         _reset(*tokens)
 
 
-@pytest.mark.asyncio
 async def test_get_cwd_raises_outside_prompt_turn():
     with pytest.raises(RuntimeError, match="Not running inside an ACP prompt turn"):
         await acp_get_cwd()
@@ -321,7 +308,6 @@ async def test_get_cwd_raises_outside_prompt_turn():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_fs_read_file_absolute_path_sent_unchanged():
     """An absolute path is forwarded to the client verbatim."""
     client = MagicMock()
@@ -336,7 +322,6 @@ async def test_fs_read_file_absolute_path_sent_unchanged():
         _reset(*tokens)
 
 
-@pytest.mark.asyncio
 async def test_fs_read_file_relative_path_resolved_against_cwd():
     """The client receives the resolved absolute path, not the bare filename."""
     client = MagicMock()
@@ -358,7 +343,6 @@ async def test_fs_read_file_relative_path_resolved_against_cwd():
         _reset(*tokens)
 
 
-@pytest.mark.asyncio
 async def test_fs_read_file_nested_relative_path():
     """Nested relative paths (e.g. 'src/main.py') are resolved correctly."""
     client = MagicMock()
@@ -376,7 +360,6 @@ async def test_fs_read_file_nested_relative_path():
         _reset(*tokens)
 
 
-@pytest.mark.asyncio
 async def test_fs_read_file_relative_cwd_produces_relative_result():
     """If the user set a relative cwd (e.g. 'IDeA'), the resolved path is
     still relative. This is the scenario that fails in acp-ui — the test
@@ -396,7 +379,6 @@ async def test_fs_read_file_relative_cwd_produces_relative_result():
         _reset(*tokens)
 
 
-@pytest.mark.asyncio
 async def test_fs_read_file_with_line_and_limit():
     """line and limit are forwarded unchanged to the client."""
     client = MagicMock()
@@ -418,7 +400,6 @@ async def test_fs_read_file_with_line_and_limit():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_fs_write_file_relative_path_resolved_against_cwd():
     """Write path is resolved the same way as read path."""
     client = MagicMock()
@@ -440,7 +421,6 @@ async def test_fs_write_file_relative_path_resolved_against_cwd():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_list_directory_defaults_to_cwd(tmp_path):
     (tmp_path / "README.md").write_text("hello")
     (tmp_path / "src").mkdir()
@@ -455,7 +435,6 @@ async def test_list_directory_defaults_to_cwd(tmp_path):
         _acp_cwd.reset(t)
 
 
-@pytest.mark.asyncio
 async def test_list_directory_absolute_path(tmp_path):
     (tmp_path / "a.txt").write_text("")
     (tmp_path / "b.txt").write_text("")
@@ -468,7 +447,6 @@ async def test_list_directory_absolute_path(tmp_path):
         _acp_cwd.reset(t)
 
 
-@pytest.mark.asyncio
 async def test_list_directory_relative_path_resolved_against_cwd(tmp_path):
     sub = tmp_path / "sub"
     sub.mkdir()
@@ -481,7 +459,6 @@ async def test_list_directory_relative_path_resolved_against_cwd(tmp_path):
         _acp_cwd.reset(t)
 
 
-@pytest.mark.asyncio
 async def test_list_directory_marks_subdirs_with_slash(tmp_path):
     (tmp_path / "file.txt").write_text("")
     (tmp_path / "subdir").mkdir()
@@ -495,7 +472,6 @@ async def test_list_directory_marks_subdirs_with_slash(tmp_path):
         _acp_cwd.reset(t)
 
 
-@pytest.mark.asyncio
 async def test_list_directory_empty_dir(tmp_path):
     t = _acp_cwd.set(str(tmp_path))
     try:
@@ -505,7 +481,6 @@ async def test_list_directory_empty_dir(tmp_path):
         _acp_cwd.reset(t)
 
 
-@pytest.mark.asyncio
 async def test_list_directory_raises_on_missing_path(tmp_path):
     t = _acp_cwd.set(str(tmp_path))
     try:
@@ -515,7 +490,6 @@ async def test_list_directory_raises_on_missing_path(tmp_path):
         _acp_cwd.reset(t)
 
 
-@pytest.mark.asyncio
 async def test_list_directory_raises_on_file_path(tmp_path):
     (tmp_path / "file.txt").write_text("")
     t = _acp_cwd.set(str(tmp_path))
@@ -526,7 +500,6 @@ async def test_list_directory_raises_on_file_path(tmp_path):
         _acp_cwd.reset(t)
 
 
-@pytest.mark.asyncio
 async def test_fs_read_file_propagates_client_error():
     client = MagicMock()
     client.read_text_file = AsyncMock(side_effect=RuntimeError("file is gone"))
@@ -538,7 +511,6 @@ async def test_fs_read_file_propagates_client_error():
         _reset(*tokens)
 
 
-@pytest.mark.asyncio
 async def test_fs_write_file_propagates_client_error():
     client = MagicMock()
     client.write_text_file = AsyncMock(side_effect=PermissionError("read-only"))
@@ -563,7 +535,6 @@ def _permission_client(outcome) -> MagicMock:
     return client
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "option_id", ["allow_once", "allow_always", "reject_once", "reject_always"]
 )
@@ -588,7 +559,6 @@ async def test_request_permission_returns_the_chosen_option(option_id):
     }
 
 
-@pytest.mark.asyncio
 async def test_request_permission_cancelled_is_a_refusal():
     client = _permission_client(DeniedOutcome(outcome="cancelled"))
     tokens = _inject(client)
@@ -600,13 +570,11 @@ async def test_request_permission_cancelled_is_a_refusal():
     assert choice == "cancelled"
 
 
-@pytest.mark.asyncio
 async def test_request_permission_outside_a_turn_raises():
     with pytest.raises(RuntimeError, match="Not running inside an ACP prompt turn"):
         await request_permission("edit a.py")
 
 
-@pytest.mark.asyncio
 async def test_request_permission_unknown_option_is_a_rejection():
     client = _permission_client(AllowedOutcome(outcome="selected", option_id="maybe"))
     tokens = _inject(client)
@@ -624,7 +592,6 @@ def _calling(name: str = "run_shell", call_id: str = "tc-7"):
     )
 
 
-@pytest.mark.asyncio
 async def test_request_permission_is_shown_on_the_tool_call_that_asks():
     client = _permission_client(
         AllowedOutcome(outcome="selected", option_id="allow_once")
@@ -640,7 +607,6 @@ async def test_request_permission_is_shown_on_the_tool_call_that_asks():
     assert sent.status is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("answer", ["allow_always", "reject_always"])
 async def test_an_always_answer_holds_for_that_exact_action(answer):
     client = _permission_client(AllowedOutcome(outcome="selected", option_id=answer))
@@ -656,7 +622,6 @@ async def test_an_always_answer_holds_for_that_exact_action(answer):
     assert client.request_permission.await_count == 2
 
 
-@pytest.mark.asyncio
 async def test_a_wider_key_covers_every_action_under_it():
     client = _permission_client(
         AllowedOutcome(outcome="selected", option_id="allow_always")
@@ -671,7 +636,6 @@ async def test_a_wider_key_covers_every_action_under_it():
     assert client.request_permission.await_count == 1
 
 
-@pytest.mark.asyncio
 async def test_a_once_answer_is_not_kept():
     client = _permission_client(
         AllowedOutcome(outcome="selected", option_id="allow_once")
@@ -686,7 +650,6 @@ async def test_a_once_answer_is_not_kept():
     assert client.request_permission.await_count == 2
 
 
-@pytest.mark.asyncio
 async def test_tool_step_tells_the_tool_its_own_call():
     seen: list[str | None] = []
 
@@ -715,7 +678,6 @@ async def test_tool_step_tells_the_tool_its_own_call():
     assert current_tool_call.get() is None
 
 
-@pytest.mark.asyncio
 async def test_tool_step_resets_the_call_when_the_tool_returns():
     @tool
     async def act() -> str:
@@ -730,7 +692,6 @@ async def test_tool_step_resets_the_call_when_the_tool_returns():
     assert current_tool_call.get() is None
 
 
-@pytest.mark.asyncio
 async def test_the_always_options_name_what_they_cover():
     client = _permission_client(
         AllowedOutcome(outcome="selected", option_id="allow_once")

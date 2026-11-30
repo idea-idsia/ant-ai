@@ -11,7 +11,6 @@ def _tracer():
     return TracerProvider().get_tracer("test")
 
 
-@pytest.mark.unit
 async def test_span_yields_handle_with_update():
     """`llm_step`/`tool_step` call `update()`; a raw OTel span has no such method."""
     sink = OTelSink(_tracer())
@@ -25,7 +24,6 @@ async def test_span_yields_handle_with_update():
     assert attrs["output"] == "hello"
 
 
-@pytest.mark.unit
 async def test_update_skips_none_values():
     sink = OTelSink(_tracer())
 
@@ -36,7 +34,6 @@ async def test_update_skips_none_values():
     assert span.span.attributes["output"] == "hi"
 
 
-@pytest.mark.unit
 async def test_update_with_error_level_sets_span_status():
     sink = OTelSink(_tracer())
 
@@ -47,7 +44,6 @@ async def test_update_with_error_level_sets_span_status():
     assert span.span.status.description == "tool blew up"
 
 
-@pytest.mark.unit
 async def test_update_never_raises_into_the_run():
     """A telemetry sink that throws would turn a traced run into a failed one."""
 
@@ -60,7 +56,6 @@ async def test_update_never_raises_into_the_run():
     _OTelSpan(_Exploding()).update(output="x")  # must not raise
 
 
-@pytest.mark.unit
 async def test_span_records_exception_and_reraises():
     sink = OTelSink(_tracer())
 

@@ -2,8 +2,6 @@ from __future__ import annotations
 
 import json
 
-import pytest
-
 from ant_ai.agent import Agent, SubagentTool
 from ant_ai.core.events import FinalAnswerEvent, ToolResultEvent
 from ant_ai.core.message import Message, ToolCall, ToolFunction
@@ -76,7 +74,6 @@ def results(events: list) -> list[tuple[str, str, bool]]:
     ]
 
 
-@pytest.mark.unit
 async def test_the_model_creates_a_subagent_with_some_of_its_tools():
     llm = ScriptedLLM(
         call("subagent", spawn()),
@@ -102,7 +99,6 @@ async def test_the_model_creates_a_subagent_with_some_of_its_tools():
     assert [m.content for m in sub_messages[1:]] == ["find k"]
 
 
-@pytest.mark.unit
 async def test_the_subagent_gets_the_default_or_the_given_system_prompt():
     llm = ScriptedLLM(call("subagent", spawn()), answer("k"), answer("done"))
     default = Agent(
@@ -117,7 +113,6 @@ async def test_the_subagent_gets_the_default_or_the_given_system_prompt():
     assert llm.requests[1][0][0].content == "Answer in one line."
 
 
-@pytest.mark.unit
 async def test_a_tool_the_agent_does_not_have_is_refused():
     llm = ScriptedLLM(call("subagent", spawn(tools=["lookup", "rm"])), answer("ok"))
     lead = Agent(name="a", system_prompt="a", llm=llm, tools=[lookup, SubagentTool()])
@@ -130,7 +125,6 @@ async def test_a_tool_the_agent_does_not_have_is_refused():
     assert len(llm.requests) == 2
 
 
-@pytest.mark.unit
 async def test_a_subagent_cannot_create_subagents_or_keep_a_plan():
     llm = ScriptedLLM(
         call("subagent", spawn(tools=["subagent"])),
@@ -149,7 +143,6 @@ async def test_a_subagent_cannot_create_subagents_or_keep_a_plan():
     ]
 
 
-@pytest.mark.unit
 async def test_the_subagent_runs_with_its_name_and_the_callers_context():
     seen = []
 
@@ -173,7 +166,6 @@ async def test_the_subagent_runs_with_its_name_and_the_callers_context():
     assert seen == [ctx]
 
 
-@pytest.mark.unit
 async def test_a_tool_added_later_can_be_given_to_a_subagent():
     llm = ScriptedLLM(call("subagent", spawn()), answer("k"), answer("done"))
     lead = Agent(name="a", system_prompt="a", llm=llm)
@@ -186,7 +178,6 @@ async def test_a_tool_added_later_can_be_given_to_a_subagent():
     assert llm.requests[1][1] == ["lookup"]
 
 
-@pytest.mark.unit
 def test_a_planning_tool_given_explicitly_is_not_delegable():
     given = Agent(
         name="a",
@@ -203,7 +194,6 @@ def test_a_planning_tool_given_explicitly_is_not_delegable():
         assert list(lead._delegable_tools()) == ["lookup"]
 
 
-@pytest.mark.unit
 def test_a_name_freed_by_a_subagent_tool_can_be_delegated_again():
     lead = Agent(
         name="a",
@@ -217,7 +207,6 @@ def test_a_name_freed_by_a_subagent_tool_can_be_delegated_again():
     assert list(lead._delegable_tools()) == ["lookup"]
 
 
-@pytest.mark.unit
 def test_the_model_sees_name_task_and_tools():
     lead = Agent(name="a", system_prompt="a", llm=ScriptedLLM(), tools=[SubagentTool()])
     params = lead.registry["subagent"].parameters
@@ -225,7 +214,6 @@ def test_the_model_sees_name_task_and_tools():
     assert params["required"] == ["name", "task", "tools"]
 
 
-@pytest.mark.unit
 def test_name_and_steps_can_be_changed():
     lead = Agent(
         name="a",

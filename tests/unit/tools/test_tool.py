@@ -20,7 +20,6 @@ from ant_ai.tools.tool import (
 _tool_module = importlib.import_module("ant_ai.tools.tool")
 
 
-@pytest.mark.unit
 def test_inline_simple_refs_in_schema_inlines_defs_ref():
     schema = {
         "type": "object",
@@ -39,14 +38,12 @@ def test_inline_simple_refs_in_schema_inlines_defs_ref():
     assert out["properties"]["x"] == {"type": "integer"}
 
 
-@pytest.mark.unit
 def test_inline_simple_refs_in_schema_noop_when_missing_defs_or_props():
     assert _inline_simple_refs_in_schema({"type": "object"}) == {"type": "object"}
     assert _inline_simple_refs_in_schema({"properties": {}}) == {"properties": {}}
     assert _inline_simple_refs_in_schema({"$defs": {}}) == {"$defs": {}}
 
 
-@pytest.mark.unit
 def test_inline_simple_refs_in_schema_noop_when_not_a_defs_ref():
     schema = {
         "type": "object",
@@ -57,7 +54,6 @@ def test_inline_simple_refs_in_schema_noop_when_not_a_defs_ref():
     assert out["properties"]["color"]["$ref"] == "#/components/schemas/Color"
 
 
-@pytest.mark.unit
 def test_build_args_model_from_signature_includes_defaults_and_types():
     def f(x: int, y: str = "hi", *, z: float = 1.5) -> None:
         """doc"""
@@ -75,7 +71,6 @@ def test_build_args_model_from_signature_includes_defaults_and_types():
     assert schema["required"] == ["x"]
 
 
-@pytest.mark.unit
 def test_build_args_model_from_signature_skips_self_cls_and_varargs_kwargs():
     class C:
         def m(self, x: int, *args: Any, y: int = 3, **kwargs: Any) -> None:
@@ -86,7 +81,6 @@ def test_build_args_model_from_signature_skips_self_cls_and_varargs_kwargs():
     assert set(schema["properties"].keys()) == {"x", "y"}
 
 
-@pytest.mark.unit
 def test_from_function_wants_context_true_when_ctx_param_present():
     def f(query: str, ctx: Any | None = None) -> str:
         return query
@@ -96,7 +90,6 @@ def test_from_function_wants_context_true_when_ctx_param_present():
     assert "ctx" not in t.parameters["properties"]
 
 
-@pytest.mark.unit
 def test_from_function_wants_context_false_when_no_ctx_param():
     def f(query: str) -> str:
         return query
@@ -105,7 +98,6 @@ def test_from_function_wants_context_false_when_no_ctx_param():
     assert t.wants_context is False
 
 
-@pytest.mark.unit
 def test_namespace_method_wants_context_excludes_ctx_from_schema():
     class NS(Tool):
         def search(self, query: str, ctx: Any | None = None) -> str:
@@ -125,7 +117,6 @@ def test_namespace_method_wants_context_excludes_ctx_from_schema():
     assert plain_tool.wants_context is False
 
 
-@pytest.mark.unit
 def test_namespace_methods_inherited_from_intermediate_tool_subclass():
     """A concrete subclass that only implements a non-Tool mixin's abstract
     protocol method still inherits a Tool-subclass ancestor's own namespace
@@ -154,7 +145,6 @@ def test_namespace_methods_inherited_from_intermediate_tool_subclass():
     assert tools[0].invoke(x=5) == 15
 
 
-@pytest.mark.unit
 def test_tool_defaults_set_on_init():
     class MyTools(Tool):
         """My tool namespace docs."""
@@ -172,7 +162,6 @@ def test_tool_defaults_set_on_init():
     assert "add" in t.__class__.__namespace_methods__
 
 
-@pytest.mark.unit
 def test_namespace_expand_builds_method_tools_with_names_and_docs():
     class Math(Tool):
         """Math tools."""
@@ -198,7 +187,6 @@ def test_namespace_expand_builds_method_tools_with_names_and_docs():
     assert mul_tool.invoke(x=3, y=4) == 12
 
 
-@pytest.mark.unit
 def test_namespace_tool_cannot_be_invoked_directly():
     class NS(Tool):
         def hello(self) -> str:
@@ -209,7 +197,6 @@ def test_namespace_tool_cannot_be_invoked_directly():
         ns.invoke()
 
 
-@pytest.mark.unit
 def test_tool_from_function_and_call_and_serializer():
     def ping(host: str, n: int = 1) -> str:
         """Ping something."""
@@ -233,7 +220,6 @@ def test_tool_from_function_and_call_and_serializer():
     assert dumped["function"]["parameters"]["type"] == "object"
 
 
-@pytest.mark.unit
 def test_tool_decorator_returns_tool_instance():
     @tool_decorator
     def hello(name: str) -> str:
@@ -243,7 +229,6 @@ def test_tool_decorator_returns_tool_instance():
     assert hello.invoke(name="Ada") == "hi Ada"
 
 
-@pytest.mark.unit
 def test_tool_decorator_custom_name_description_and_args_model():
     class Args(BaseModel):
         x: int
@@ -258,7 +243,6 @@ def test_tool_decorator_custom_name_description_and_args_model():
     assert fn.parameters["properties"]["x"]["type"] == "integer"
 
 
-@pytest.mark.unit
 async def test_ainvoke_awaits_async_callable():
     async def af(x: int) -> int:
         await asyncio.sleep(0)
@@ -268,7 +252,6 @@ async def test_ainvoke_awaits_async_callable():
     assert await t.ainvoke(x=4) == 5
 
 
-@pytest.mark.unit
 async def test_ainvoke_runs_sync_callable_in_executor(monkeypatch):
     # make run_in_executor deterministic by intercepting it
     class DummyLoop:
@@ -292,7 +275,6 @@ async def test_ainvoke_runs_sync_callable_in_executor(monkeypatch):
     assert dummy_loop.called is True
 
 
-@pytest.mark.unit
 async def test_invoke_returns_coroutine_for_async_tool():
     async def af(x: int) -> int:
         return x + 1
@@ -303,7 +285,6 @@ async def test_invoke_returns_coroutine_for_async_tool():
     await res
 
 
-@pytest.mark.unit
 async def test_from_mcp_descriptor_unwraps_structured_content(monkeypatch):
     # fake objects to mimic mcp tool + result
     class FakeMcpTool:
@@ -355,7 +336,6 @@ async def test_from_mcp_descriptor_unwraps_structured_content(monkeypatch):
     assert out == {"ok": True}
 
 
-@pytest.mark.unit
 async def test_mcp_tools_from_url_builds_tools_list(monkeypatch):
     class FakeMcpTool:
         def __init__(self, name: str):

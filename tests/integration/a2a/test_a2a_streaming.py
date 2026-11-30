@@ -37,7 +37,6 @@ def _install_streaming_dispatch(scripted_llm, parts: list[str]) -> None:
     scripted_llm.install(dispatch)
 
 
-@pytest.mark.integration
 @pytest.mark.a2a
 async def test_streamed_deltas_concatenate_to_terminal_event_content(
     streaming_agent_hive, scripted_llm
@@ -63,7 +62,6 @@ async def test_streamed_deltas_concatenate_to_terminal_event_content(
     assert final.content == "Hello world"
 
 
-@pytest.mark.integration
 @pytest.mark.a2a
 async def test_non_streaming_client_unaffected_by_stream_artifacts(
     single_agent_hive, scripted_llm

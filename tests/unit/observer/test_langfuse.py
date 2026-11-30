@@ -48,7 +48,6 @@ def reset_obs():
     obs.configure(None)
 
 
-@pytest.mark.unit
 async def test_workflow_start_creates_agent_observation():
     root = make_observation("root")
     lf = make_langfuse_mock(root)
@@ -74,7 +73,6 @@ async def test_workflow_start_creates_agent_observation():
     assert sink.last_trace_id == "trace-root"
 
 
-@pytest.mark.unit
 async def test_node_start_creates_child_span():
     root = make_observation("root")
     node = make_observation("node")
@@ -92,7 +90,6 @@ async def test_node_start_creates_child_span():
     assert kwargs["metadata"]["run_step"] == 1
 
 
-@pytest.mark.unit
 async def test_node_end_ends_matching_node():
     root = make_observation("root")
     node = make_observation("node")
@@ -107,7 +104,6 @@ async def test_node_end_ends_matching_node():
     node.end.assert_called_once()
 
 
-@pytest.mark.unit
 async def test_node_error_updates_node_and_closes_workflow():
     root = make_observation("root")
     node = make_observation("node")
@@ -137,7 +133,6 @@ async def test_node_error_updates_node_and_closes_workflow():
     lf.flush.assert_called_once()
 
 
-@pytest.mark.unit
 async def test_workflow_end_updates_root_output_ends_root_and_flushes():
     root = make_observation("root")
     lf = make_langfuse_mock(root)
@@ -154,7 +149,6 @@ async def test_workflow_end_updates_root_output_ends_root_and_flushes():
     lf.flush.assert_called_once()
 
 
-@pytest.mark.unit
 async def test_workflow_end_closes_open_node_then_root():
     root = make_observation("root")
     node = make_observation("node")
@@ -172,7 +166,6 @@ async def test_workflow_end_closes_open_node_then_root():
     lf.flush.assert_called_once()
 
 
-@pytest.mark.unit
 async def test_workflow_end_without_output_does_not_write_output():
     root = make_observation("root")
     lf = make_langfuse_mock(root)
@@ -187,7 +180,6 @@ async def test_workflow_end_without_output_does_not_write_output():
     lf.flush.assert_called_once()
 
 
-@pytest.mark.unit
 async def test_node_edge_event_does_not_mutate_root_or_current_observation():
     root = make_observation("root")
     node = make_observation("node")
@@ -204,7 +196,6 @@ async def test_node_edge_event_does_not_mutate_root_or_current_observation():
     node.update.assert_not_called()
 
 
-@pytest.mark.unit
 async def test_span_llm_creates_generation_on_current_parent():
     root = make_observation("root")
     gen = make_observation("generation")
@@ -227,7 +218,6 @@ async def test_span_llm_creates_generation_on_current_parent():
     gen.end.assert_called_once()
 
 
-@pytest.mark.unit
 async def test_span_tool_creates_tool_observation():
     root = make_observation("root")
     tool = make_observation("tool")
@@ -249,7 +239,6 @@ async def test_span_tool_creates_tool_observation():
     tool.end.assert_called_once()
 
 
-@pytest.mark.unit
 async def test_span_without_parent_uses_client_start_observation():
     leaf = make_observation("leaf")
     lf = make_langfuse_mock(leaf)
@@ -268,7 +257,6 @@ async def test_span_without_parent_uses_client_start_observation():
     leaf.end.assert_called_once()
 
 
-@pytest.mark.unit
 async def test_span_error_updates_level_and_ends():
     root = make_observation("root")
     gen = make_observation("generation")
@@ -286,7 +274,6 @@ async def test_span_error_updates_level_and_ends():
     gen.end.assert_called_once()
 
 
-@pytest.mark.unit
 async def test_generic_exception_updates_current_observation_only():
     root = make_observation("root")
     node = make_observation("node")
@@ -309,7 +296,6 @@ async def test_generic_exception_updates_current_observation_only():
     root.end.assert_not_called()
 
 
-@pytest.mark.unit
 async def test_router_node_creates_span_with_input_and_output():
     root = make_observation("root")
     node = make_observation("node")
@@ -333,7 +319,6 @@ async def test_router_node_creates_span_with_input_and_output():
     router_obs.end.assert_called_once()
 
 
-@pytest.mark.unit
 def test_langfuse_sink_instantiates():
     lf = MagicMock()
     sink = LangfuseSink(langfuse=lf)

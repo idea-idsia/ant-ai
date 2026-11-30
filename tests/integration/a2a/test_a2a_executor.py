@@ -23,7 +23,6 @@ class ErrorAgent:
         raise RuntimeError("Underlying agent failure")
 
 
-@pytest.mark.integration
 @pytest.mark.a2a
 async def test_execute_integration_happy_path(
     request_context: RequestContext,
@@ -34,7 +33,6 @@ async def test_execute_integration_happy_path(
     await executor.execute(request_context, event_queue)
 
 
-@pytest.mark.integration
 @pytest.mark.a2a
 async def test_execute_integration_wraps_workflow_errors(
     request_context: RequestContext,

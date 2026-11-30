@@ -40,7 +40,6 @@ def translator() -> HVEventToACP:
     return HVEventToACP()
 
 
-@pytest.mark.asyncio
 async def test_final_answer_sends_agent_message(translator):
     client = _make_client()
     await translator.apply(FinalAnswerEvent(content="Hello!"), client, SESSION)
@@ -51,7 +50,6 @@ async def test_final_answer_sends_agent_message(translator):
     assert update.content.text == "Hello!"
 
 
-@pytest.mark.asyncio
 async def test_clarification_sends_agent_message(translator):
     client = _make_client()
     await translator.apply(
@@ -63,7 +61,6 @@ async def test_clarification_sends_agent_message(translator):
     assert update.content.text == "Which one?"
 
 
-@pytest.mark.asyncio
 async def test_reasoning_sends_thought_chunk(translator):
     client = _make_client()
     await translator.apply(ReasoningEvent(content="Thinking..."), client, SESSION)
@@ -73,7 +70,6 @@ async def test_reasoning_sends_thought_chunk(translator):
     assert update.content.text == "Thinking..."
 
 
-@pytest.mark.asyncio
 async def test_content_delta_streams_message_chunk(translator):
     client = _make_client()
     await translator.apply(
@@ -85,7 +81,6 @@ async def test_content_delta_streams_message_chunk(translator):
     assert update.content.text == "Hel"
 
 
-@pytest.mark.asyncio
 async def test_content_delta_reasoning_streams_thought_chunk(translator):
     client = _make_client()
     await translator.apply(
@@ -99,7 +94,6 @@ async def test_content_delta_reasoning_streams_thought_chunk(translator):
     assert update.content.text == "hmm"
 
 
-@pytest.mark.asyncio
 async def test_content_delta_tool_calling_is_noop(translator):
     client = _make_client()
     await translator.apply(
@@ -110,7 +104,6 @@ async def test_content_delta_tool_calling_is_noop(translator):
     client.session_update.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_streamed_final_answer_not_resent(translator):
     """A FinalAnswerEvent carrying a stream_id was already streamed as deltas."""
     client = _make_client()
@@ -120,7 +113,6 @@ async def test_streamed_final_answer_not_resent(translator):
     client.session_update.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_tool_calling_sends_tool_call_start_per_tool(translator):
     client = _make_client()
     tool_calls = (
@@ -142,7 +134,6 @@ async def test_tool_calling_sends_tool_call_start_per_tool(translator):
     assert updates[2].title == "read"
 
 
-@pytest.mark.asyncio
 async def test_tool_result_sends_tool_call_progress(translator):
     client = _make_client()
     await translator.apply(
@@ -158,7 +149,6 @@ async def test_tool_result_sends_tool_call_progress(translator):
     assert update.raw_output == "results"
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "event",
     [
@@ -174,7 +164,6 @@ async def test_lifecycle_events_are_noop(translator, event):
     client.session_update.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_unknown_event_raises(translator):
     from ant_ai.core.events import Event
 
@@ -183,7 +172,6 @@ async def test_unknown_event_raises(translator):
         await translator.apply(Event(), client, SESSION)
 
 
-@pytest.mark.asyncio
 async def test_reasoning_with_stream_id_is_not_resent(translator):
     """Its text already reached the client as deltas."""
     client = _make_client()
@@ -193,14 +181,12 @@ async def test_reasoning_with_stream_id_is_not_resent(translator):
     client.session_update.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_empty_content_delta_is_skipped(translator):
     client = _make_client()
     await translator.apply(ContentDeltaEvent(delta="", stream_id="s1"), client, SESSION)
     client.session_update.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_tool_calling_sends_the_reason_and_the_arguments(translator):
     client = _make_client()
     call = ToolCall(
@@ -217,7 +203,6 @@ async def test_tool_calling_sends_the_reason_and_the_arguments(translator):
     assert updates[1].raw_input == {"path": "a.py"}
 
 
-@pytest.mark.asyncio
 async def test_streamed_tool_calling_reason_is_not_resent(translator):
     client = _make_client()
     call = ToolCall(id="tc1", function=ToolFunction(name="search", arguments="{}"))
@@ -231,7 +216,6 @@ async def test_streamed_tool_calling_reason_is_not_resent(translator):
     assert first.content.text == ""
 
 
-@pytest.mark.asyncio
 async def test_tool_calling_keeps_arguments_that_are_not_json(translator):
     client = _make_client()
     call = ToolCall(id="tc1", function=ToolFunction(name="search", arguments="{oops"))
@@ -241,7 +225,6 @@ async def test_tool_calling_keeps_arguments_that_are_not_json(translator):
     assert start.raw_input == "{oops"
 
 
-@pytest.mark.asyncio
 async def test_failed_tool_result_is_reported_as_failed(translator):
     client = _make_client()
     await translator.apply(

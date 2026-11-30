@@ -6,13 +6,11 @@ from ant_ai.core.response import ChatLLMResponse, ChatLLMStreamChunk
 from ant_ai.llm.integrations.openai_llm import OpenAIChat
 
 
-@pytest.mark.unit
 def test_to_openai_messages(sample_messages, expected_dict_messages):
     result = OpenAIChat._to_openai_messages(sample_messages)
     assert result == expected_dict_messages
 
 
-@pytest.mark.unit
 def test_to_openai_messages_accepts_tools_param(sample_messages):
     tools = [{"type": "function", "function": {"name": "x", "parameters": {}}}]
     result = OpenAIChat._to_openai_messages(sample_messages, tools=tools)
@@ -20,7 +18,6 @@ def test_to_openai_messages_accepts_tools_param(sample_messages):
     assert result[0]["role"] == "system"
 
 
-@pytest.mark.unit
 def test_invoke_uses_client_and_returns_message(
     monkeypatch,
     sample_messages,
@@ -50,7 +47,6 @@ def test_invoke_uses_client_and_returns_message(
     assert captured["messages"][0]["role"] == "system"
 
 
-@pytest.mark.unit
 async def test_ainvoke_uses_async_client_and_returns_message(
     monkeypatch,
     sample_messages,
@@ -79,7 +75,6 @@ async def test_ainvoke_uses_async_client_and_returns_message(
     assert captured["model"] == "async-model"
 
 
-@pytest.mark.unit
 async def test_stream_yields_message_chunks_and_skips_none(
     monkeypatch,
     sample_messages,
@@ -112,7 +107,6 @@ async def test_stream_yields_message_chunks_and_skips_none(
         assert c.delta.delta  # never empty due to skip logic
 
 
-@pytest.mark.unit
 async def test_stream_with_all_empty_produces_no_chunks(
     monkeypatch,
     sample_messages,
@@ -139,7 +133,6 @@ async def test_stream_with_all_empty_produces_no_chunks(
     assert combined == ""
 
 
-@pytest.mark.unit
 async def test_stream_yields_tool_call_fragments_in_order(
     monkeypatch,
     sample_messages,
@@ -191,7 +184,6 @@ def _bad_request(code: str | None):
     )
 
 
-@pytest.mark.unit
 async def test_context_length_exceeded_raises_the_library_exception(
     monkeypatch, sample_messages
 ):
@@ -224,7 +216,6 @@ async def test_context_length_exceeded_raises_the_library_exception(
             pass
 
 
-@pytest.mark.unit
 def test_other_bad_requests_pass_through_untouched(monkeypatch, sample_messages):
     """Only the context-window code is translated; a different 400 is still the
     provider's error, since we cannot say anything truer about it."""
@@ -241,7 +232,6 @@ def test_other_bad_requests_pass_through_untouched(monkeypatch, sample_messages)
         chat.invoke(sample_messages)
 
 
-@pytest.mark.unit
 def test_constructor_credentials_override_environment(monkeypatch):
     """`api_key`/`api_base` given to the constructor win over the OPENAI_* env
     vars, so a deployment can keep its secret under its own name."""
@@ -257,7 +247,6 @@ def test_constructor_credentials_override_environment(monkeypatch):
         assert str(client.base_url) == "http://ctor:2/v1/"
 
 
-@pytest.mark.unit
 def test_credentials_fall_back_to_environment(monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "env-key")
     monkeypatch.setenv("OPENAI_BASE_URL", "http://env:1/v1")
@@ -271,7 +260,6 @@ def test_credentials_fall_back_to_environment(monkeypatch):
         assert str(client.base_url) == "http://env:1/v1/"
 
 
-@pytest.mark.unit
 def test_api_base_none_uses_the_sdk_default(monkeypatch):
     monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
 
@@ -315,7 +303,6 @@ def _tool_call_completion():
     )
 
 
-@pytest.mark.unit
 async def test_invoke_and_ainvoke_return_tool_calls_and_usage(
     monkeypatch, sample_messages
 ):
@@ -337,7 +324,6 @@ async def test_invoke_and_ainvoke_return_tool_calls_and_usage(
         assert result.message.content == ""
 
 
-@pytest.mark.unit
 async def test_pydantic_response_format_is_sent_as_json_schema(
     monkeypatch, sample_messages, openai_sync_response, make_async_stream
 ):

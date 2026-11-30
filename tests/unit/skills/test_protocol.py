@@ -18,86 +18,71 @@ def _make_skill(**overrides) -> AgentSkill:
     return AgentSkill(**(defaults | overrides))
 
 
-@pytest.mark.unit
 def test_valid_name_accepted():
     assert _make_skill(name="my-skill").name == "my-skill"
 
 
-@pytest.mark.unit
 def test_single_char_name_accepted():
     assert _make_skill(name="a").name == "a"
 
 
-@pytest.mark.unit
 def test_name_with_numbers_accepted():
     assert _make_skill(name="skill123").name == "skill123"
 
 
-@pytest.mark.unit
 def test_uppercase_name_rejected():
     with pytest.raises(ValidationError):
         _make_skill(name="My-Skill")
 
 
-@pytest.mark.unit
 def test_leading_hyphen_rejected():
     with pytest.raises(ValidationError):
         _make_skill(name="-bad")
 
 
-@pytest.mark.unit
 def test_trailing_hyphen_rejected():
     with pytest.raises(ValidationError):
         _make_skill(name="bad-")
 
 
-@pytest.mark.unit
 def test_consecutive_hyphens_rejected():
     with pytest.raises(ValidationError):
         _make_skill(name="bad--name")
 
 
-@pytest.mark.unit
 def test_name_too_long_rejected():
     with pytest.raises(ValidationError):
         _make_skill(name="a" * 65)
 
 
-@pytest.mark.unit
 def test_name_max_length_accepted():
     assert len(_make_skill(name="a" * 64).name) == 64
 
 
-@pytest.mark.unit
 def test_empty_description_rejected():
     with pytest.raises(ValidationError):
         _make_skill(description="")
 
 
-@pytest.mark.unit
 def test_description_too_long_rejected():
     with pytest.raises(ValidationError):
         _make_skill(description="x" * 1025)
 
 
-@pytest.mark.unit
 def test_description_max_length_accepted():
     assert len(_make_skill(description="x" * 1024).description) == 1024
 
 
-@pytest.mark.unit
 def test_compatibility_too_long_rejected():
     with pytest.raises(ValidationError):
         _make_skill(compatibility="x" * 501)
 
 
-@pytest.mark.unit
 def test_compatibility_max_length_accepted():
     skill = _make_skill(compatibility="x" * 500)
     assert skill.compatibility is not None and len(skill.compatibility) == 500
 
 
-@pytest.mark.unit
 def test_optional_fields_default_to_none_or_empty():
     skill = _make_skill()
     assert skill.license is None
@@ -107,7 +92,6 @@ def test_optional_fields_default_to_none_or_empty():
     assert skill.scripts == []
 
 
-@pytest.mark.unit
 def test_all_optional_fields_set():
     skill = _make_skill(
         license="MIT",

@@ -2,8 +2,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
-
 from ant_ai.skills.loader import SkillLoader
 
 DATA_DIR = Path(__file__).parent / "data" / "skills"
@@ -18,24 +16,20 @@ def _minimal_skill_md(name: str = "my-skill", description: str = "A skill.") -> 
     return f"---\nname: {name}\ndescription: {description}\n---\n\nDo something."
 
 
-@pytest.mark.unit
 def test_load_returns_empty_for_missing_dir(tmp_path):
     assert SkillLoader(tmp_path / "nonexistent").load() == []
 
 
-@pytest.mark.unit
 def test_load_skips_top_level_files(tmp_path):
     (tmp_path / "not-a-dir.md").write_text("hello")
     assert SkillLoader(tmp_path).load() == []
 
 
-@pytest.mark.unit
 def test_load_skips_folder_without_skill_md(tmp_path):
     (tmp_path / "some-skill").mkdir()
     assert SkillLoader(tmp_path).load() == []
 
 
-@pytest.mark.unit
 def test_load_parses_name_description_instructions(tmp_path):
     _write_skill_md(tmp_path / "my-skill", _minimal_skill_md())
     skills = SkillLoader(tmp_path).load()
@@ -45,19 +39,16 @@ def test_load_parses_name_description_instructions(tmp_path):
     assert skills[0].instructions == "Do something."
 
 
-@pytest.mark.unit
 def test_load_skips_skill_md_without_frontmatter(tmp_path):
     _write_skill_md(tmp_path / "no-fm", "Just instructions, no frontmatter.")
     assert SkillLoader(tmp_path).load() == []
 
 
-@pytest.mark.unit
 def test_load_skips_skill_md_with_invalid_yaml(tmp_path):
     _write_skill_md(tmp_path / "bad-yaml", "---\n: :\n---\n\nInstructions.")
     assert SkillLoader(tmp_path).load() == []
 
 
-@pytest.mark.unit
 def test_load_skips_skill_md_missing_name(tmp_path):
     _write_skill_md(
         tmp_path / "no-name", "---\ndescription: A skill.\n---\n\nInstructions."
@@ -65,13 +56,11 @@ def test_load_skips_skill_md_missing_name(tmp_path):
     assert SkillLoader(tmp_path).load() == []
 
 
-@pytest.mark.unit
 def test_load_skips_skill_md_missing_description(tmp_path):
     _write_skill_md(tmp_path / "no-desc", "---\nname: no-desc\n---\n\nInstructions.")
     assert SkillLoader(tmp_path).load() == []
 
 
-@pytest.mark.unit
 def test_load_skips_skill_with_invalid_name(tmp_path):
     _write_skill_md(
         tmp_path / "bad-name-skill",
@@ -80,7 +69,6 @@ def test_load_skips_skill_with_invalid_name(tmp_path):
     assert SkillLoader(tmp_path).load() == []
 
 
-@pytest.mark.unit
 def test_load_skips_skill_when_name_does_not_match_directory(tmp_path):
     _write_skill_md(
         tmp_path / "actual-dir",
@@ -89,7 +77,6 @@ def test_load_skips_skill_when_name_does_not_match_directory(tmp_path):
     assert SkillLoader(tmp_path).load() == []
 
 
-@pytest.mark.unit
 def test_load_skips_skill_with_description_too_long(tmp_path):
     _write_skill_md(
         tmp_path / "long-desc",
@@ -98,7 +85,6 @@ def test_load_skips_skill_with_description_too_long(tmp_path):
     assert SkillLoader(tmp_path).load() == []
 
 
-@pytest.mark.unit
 def test_load_collects_scripts_from_scripts_subdir(tmp_path):
     skill_dir = tmp_path / "scripted"
     _write_skill_md(skill_dir, _minimal_skill_md(name="scripted"))
@@ -112,13 +98,11 @@ def test_load_collects_scripts_from_scripts_subdir(tmp_path):
     assert {p.name for p in skills[0].scripts} == {"run.py", "helper.sh"}
 
 
-@pytest.mark.unit
 def test_load_scripts_empty_when_no_scripts_dir(tmp_path):
     _write_skill_md(tmp_path / "no-scripts", _minimal_skill_md(name="no-scripts"))
     assert SkillLoader(tmp_path).load()[0].scripts == []
 
 
-@pytest.mark.unit
 def test_load_multiple_skills_sorted_by_folder_name(tmp_path):
     for name in ["zebra-skill", "alpha-skill", "middle-skill"]:
         _write_skill_md(tmp_path / name, _minimal_skill_md(name=name))
@@ -126,13 +110,11 @@ def test_load_multiple_skills_sorted_by_folder_name(tmp_path):
     assert [s.name for s in skills] == ["alpha-skill", "middle-skill", "zebra-skill"]
 
 
-@pytest.mark.unit
 def test_load_skill_dir_is_absolute(tmp_path):
     _write_skill_md(tmp_path / "my-skill", _minimal_skill_md())
     assert SkillLoader(tmp_path).load()[0].skill_dir.is_absolute()
 
 
-@pytest.mark.unit
 def test_load_parses_optional_fields(tmp_path):
     content = (
         "---\n"
@@ -155,7 +137,6 @@ def test_load_parses_optional_fields(tmp_path):
     assert s.allowed_tools == ["Bash", "Read"]
 
 
-@pytest.mark.unit
 def test_load_allowed_tools_space_separated(tmp_path):
     content = (
         "---\nname: my-skill\ndescription: A skill.\n"
@@ -169,7 +150,6 @@ def test_load_allowed_tools_space_separated(tmp_path):
     ]
 
 
-@pytest.mark.unit
 def test_load_list_of_paths_merges_skills(tmp_path):
     dir_a = tmp_path / "a"
     dir_b = tmp_path / "b"
@@ -179,7 +159,6 @@ def test_load_list_of_paths_merges_skills(tmp_path):
     assert [s.name for s in skills] == ["alpha-skill", "beta-skill"]
 
 
-@pytest.mark.unit
 def test_load_accepts_a_direct_skill_folder(tmp_path):
     """A path that is itself a skill folder (SKILL.md inside) loads as that skill."""
     skill_dir = tmp_path / "greet"
@@ -189,7 +168,6 @@ def test_load_accepts_a_direct_skill_folder(tmp_path):
     assert skills[0].skill_dir == skill_dir.resolve()
 
 
-@pytest.mark.unit
 def test_load_list_of_direct_skill_folders_merges(tmp_path):
     _write_skill_md(tmp_path / "greet", _minimal_skill_md(name="greet"))
     _write_skill_md(tmp_path / "farewell", _minimal_skill_md(name="farewell"))
@@ -197,7 +175,6 @@ def test_load_list_of_direct_skill_folders_merges(tmp_path):
     assert sorted(s.name for s in skills) == ["farewell", "greet"]
 
 
-@pytest.mark.unit
 def test_load_direct_skill_folder_that_fails_validation_is_empty(tmp_path):
     skill_dir = tmp_path / "actual-dir"
     _write_skill_md(
@@ -207,7 +184,6 @@ def test_load_direct_skill_folder_that_fails_validation_is_empty(tmp_path):
     assert SkillLoader(skill_dir).load() == []
 
 
-@pytest.mark.unit
 def test_fixture_skill_loads_with_scripts():
     """End-to-end: load the csv-to-markdown fixture from disk and verify scripts are collected."""
     skills = SkillLoader(DATA_DIR).load()

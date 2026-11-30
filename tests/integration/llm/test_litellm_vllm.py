@@ -7,7 +7,6 @@ from ant_ai.tools.tool import Tool
 
 
 @pytest.mark.vllm
-@pytest.mark.integration
 @pytest.mark.external
 def test_vllm_integration():
     llm = LiteLLMChat(model="hosted_vllm/Qwen/Qwen2.5-0.5B-Instruct")
@@ -21,7 +20,6 @@ def test_vllm_integration():
 
 
 @pytest.mark.vllm
-@pytest.mark.integration
 @pytest.mark.external
 def test_vllm_tool_call_integration():
     class CalculatorTool(Tool):

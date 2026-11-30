@@ -42,7 +42,6 @@ def _make_state(*tool_calls: ToolCall) -> State:
     return state
 
 
-@pytest.mark.unit
 def test_serialize_result_base_model():
     from pydantic import BaseModel
 
@@ -52,39 +51,32 @@ def test_serialize_result_base_model():
     assert serialize_result(M(x=1)) == '{"x":1}'
 
 
-@pytest.mark.unit
 def test_serialize_result_dict():
     assert serialize_result({"a": 1}) == '{"a": 1}'
 
 
-@pytest.mark.unit
 def test_serialize_result_list():
     assert serialize_result([1, 2, 3]) == "[1, 2, 3]"
 
 
-@pytest.mark.unit
 def test_serialize_result_other():
     assert serialize_result(42) == "42"
     assert serialize_result("hello") == "hello"
 
 
-@pytest.mark.unit
 def test_parse_args_empty_returns_empty_dict():
     assert parse_args("", "mytool") == {}
 
 
-@pytest.mark.unit
 def test_parse_args_valid_json():
     assert parse_args('{"x": 1}', "mytool") == {"x": 1}
 
 
-@pytest.mark.unit
 def test_parse_args_invalid_raises_value_error():
     with pytest.raises(ValueError, match="Could not parse arguments"):
         parse_args("not json at all!!!", "mytool")
 
 
-@pytest.mark.unit
 async def test_run_happy_path_yields_tool_result_event_and_step_result():
     @tool_decorator
     def greet(name: str) -> str:
@@ -110,7 +102,6 @@ async def test_run_happy_path_yields_tool_result_event_and_step_result():
     assert result.output.results[0]["content"] == "hello world"
 
 
-@pytest.mark.unit
 async def test_run_multiple_tool_calls_all_included_in_output():
     @tool_decorator
     def add(x: int, y: int) -> int:
@@ -133,7 +124,6 @@ async def test_run_multiple_tool_calls_all_included_in_output():
     assert {"3", "7"} == contents
 
 
-@pytest.mark.unit
 async def test_run_tool_not_found_returns_error_in_content():
     registry = ToolRegistry()  # empty
     step = ToolStep(registry=registry)
@@ -147,7 +137,6 @@ async def test_run_tool_not_found_returns_error_in_content():
     assert "not found in registry" in output.results[0]["content"]
 
 
-@pytest.mark.unit
 async def test_run_bad_args_returns_error_in_content():
     @tool_decorator
     def noop(x: int) -> int:
@@ -166,7 +155,6 @@ async def test_run_bad_args_returns_error_in_content():
     assert "Could not parse" in output.results[0]["content"]
 
 
-@pytest.mark.unit
 async def test_run_tool_exception_returns_error_in_content():
     @tool_decorator
     def boom() -> str:
@@ -185,7 +173,6 @@ async def test_run_tool_exception_returns_error_in_content():
     assert "kaboom" in output.results[0]["content"]
 
 
-@pytest.mark.unit
 async def test_run_clarification_request_yields_clarification_events_and_ends():
     async def _needs_clarification(**_: Any) -> ClarificationNeededOutput:
         return ClarificationNeededOutput(question="Which file?")
@@ -212,7 +199,6 @@ async def test_run_clarification_request_yields_clarification_events_and_ends():
     assert result.transition.action == TransitionAction.END
 
 
-@pytest.mark.unit
 async def test_run_injects_ctx_for_tool_that_wants_it():
     received: dict[str, Any] = {}
 
@@ -231,7 +217,6 @@ async def test_run_injects_ctx_for_tool_that_wants_it():
     assert received["ctx"] is ctx
 
 
-@pytest.mark.unit
 async def test_run_does_not_pass_ctx_to_tool_that_does_not_want_it():
     received: dict[str, Any] = {"called": False}
 
@@ -253,7 +238,6 @@ async def test_run_does_not_pass_ctx_to_tool_that_does_not_want_it():
     assert "ERROR" not in output.results[0]["content"]
 
 
-@pytest.mark.unit
 async def test_run_ctx_excluded_from_observability_span_input(monkeypatch):
     captured_inputs: list[Any] = []
 
@@ -288,7 +272,6 @@ async def test_run_ctx_excluded_from_observability_span_input(monkeypatch):
     assert captured_inputs == [{"query": "hi"}]
 
 
-@pytest.mark.unit
 async def test_cancelling_the_step_cancels_in_flight_tools():
     """Cancelling the run (what `tasks/cancel` does over A2A) must stop the
     tools it started, not wait for them to finish on their own."""
@@ -320,7 +303,6 @@ async def test_cancelling_the_step_cancels_in_flight_tools():
     assert outcome == {"cancelled": True, "finished": False}
 
 
-@pytest.mark.unit
 async def test_plain_return_is_not_an_error():
     """A tool that returns is a success, on both the event and the result dict
     the loop rebuilds the message from -- content is not inspected."""
@@ -338,7 +320,6 @@ async def test_plain_return_is_not_an_error():
     assert output.results[0]["is_error"] is False
 
 
-@pytest.mark.unit
 async def test_tool_error_marks_result_as_error():
     from ant_ai.tools import ToolError
 
@@ -356,7 +337,6 @@ async def test_tool_error_marks_result_as_error():
     assert output.results[0]["is_error"] is True
 
 
-@pytest.mark.unit
 async def test_unexpected_exception_marks_result_as_error():
     @tool_decorator
     def boom() -> str:
@@ -369,7 +349,6 @@ async def test_unexpected_exception_marks_result_as_error():
     assert event.is_error is True
 
 
-@pytest.mark.unit
 async def test_missing_tool_and_invalid_args_are_errors():
     @tool_decorator
     def add(a: int) -> int:
@@ -397,7 +376,6 @@ def _clarify_tool(name: str = "clarify_tool", question: str = "Which file?"):
     return Tool._from_function(_needs_clarification, name=name)
 
 
-@pytest.mark.unit
 async def test_clarified_call_is_answered_with_its_question():
     """A clarification ends the step, but the clarified tool call still gets a
     result -- the question -- so the transcript is not left with a dangling
@@ -424,7 +402,6 @@ async def test_clarified_call_is_answered_with_its_question():
     )
 
 
-@pytest.mark.unit
 async def test_every_call_in_a_clarifying_step_gets_a_result():
     """Two tools asking at once beside a normal one: all three calls are answered
     and an event is emitted per question."""

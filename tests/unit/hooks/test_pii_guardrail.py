@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import pytest
-
 from ant_ai.core.message import ToolCall, ToolFunction
 from ant_ai.core.result import (
     LLMOutput,
@@ -30,14 +28,12 @@ def _tool_result() -> StepResult:
     )
 
 
-@pytest.mark.unit
 async def test_pass_when_no_pii_detected():
     hook = PIIGuardrailHook()
     decision = await hook.after_model(_llm_result("Nothing sensitive here."), ctx=None)
     assert isinstance(decision, PostModelPass)
 
 
-@pytest.mark.unit
 async def test_retry_when_email_detected():
     hook = PIIGuardrailHook()
     decision = await hook.after_model(
@@ -47,7 +43,6 @@ async def test_retry_when_email_detected():
     assert decision.reason == "PII detected: EMAIL"
 
 
-@pytest.mark.unit
 async def test_reason_lists_multiple_entity_types_without_leaking_values():
     hook = PIIGuardrailHook()
     decision = await hook.after_model(
@@ -59,7 +54,6 @@ async def test_reason_lists_multiple_entity_types_without_leaking_values():
     assert "555-123-4567" not in decision.reason
 
 
-@pytest.mark.unit
 async def test_block_mode_returns_post_model_block():
     hook = PIIGuardrailHook(on_detect="block")
     decision = await hook.after_model(
@@ -69,7 +63,6 @@ async def test_block_mode_returns_post_model_block():
     assert decision.reason == "PII detected: EMAIL"
 
 
-@pytest.mark.unit
 async def test_entity_types_filter_restricts_detection():
     hook = PIIGuardrailHook(entity_types=["PHONE"])
     decision = await hook.after_model(
@@ -78,7 +71,6 @@ async def test_entity_types_filter_restricts_detection():
     assert isinstance(decision, PostModelPass)
 
 
-@pytest.mark.unit
 async def test_allowlist_exempts_exact_value():
     hook = PIIGuardrailHook(allowlist=["support@example.com"])
     decision = await hook.after_model(
@@ -87,7 +79,6 @@ async def test_allowlist_exempts_exact_value():
     assert isinstance(decision, PostModelPass)
 
 
-@pytest.mark.unit
 async def test_allowlist_patterns_exempts_matching_regex():
     hook = PIIGuardrailHook(allowlist_patterns=[r".*@example\.com"])
     decision = await hook.after_model(
@@ -97,7 +88,6 @@ async def test_allowlist_patterns_exempts_matching_regex():
     assert decision.reason == "PII detected: EMAIL"
 
 
-@pytest.mark.unit
 async def test_allowlist_patterns_does_not_exempt_non_matching_text():
     hook = PIIGuardrailHook(allowlist_patterns=[r".*@example\.com"])
     decision = await hook.after_model(_llm_result("Contact foo@bar.com"), ctx=None)
@@ -105,7 +95,6 @@ async def test_allowlist_patterns_does_not_exempt_non_matching_text():
     assert decision.reason == "PII detected: EMAIL"
 
 
-@pytest.mark.unit
 async def test_locales_enables_locale_specific_entity_detection():
     hook = PIIGuardrailHook()
     text = "Steuer-ID: 12 345 678 901"
@@ -119,7 +108,6 @@ async def test_locales_enables_locale_specific_entity_detection():
     assert decision_with_locale.reason == "PII detected: DE_TAX_ID"
 
 
-@pytest.mark.unit
 async def test_skips_empty_raw_with_no_tool_calls():
     hook = PIIGuardrailHook()
     result = StepResult(
@@ -130,7 +118,6 @@ async def test_skips_empty_raw_with_no_tool_calls():
     assert isinstance(decision, PostModelPass)
 
 
-@pytest.mark.unit
 async def test_scans_all_joined_tool_call_arguments_not_just_the_first():
     tc1 = ToolCall(
         id="c1",
@@ -151,7 +138,6 @@ async def test_scans_all_joined_tool_call_arguments_not_just_the_first():
     assert decision.reason == "PII detected: EMAIL"
 
 
-@pytest.mark.unit
 async def test_scans_tool_call_arguments_when_raw_empty():
     hook = PIIGuardrailHook()
     tc = ToolCall(
@@ -170,14 +156,12 @@ async def test_scans_tool_call_arguments_when_raw_empty():
     assert decision.reason == "PII detected: EMAIL"
 
 
-@pytest.mark.unit
 async def test_skips_non_llm_output():
     hook = PIIGuardrailHook()
     decision = await hook.after_model(_tool_result(), ctx=None)
     assert isinstance(decision, PostModelPass)
 
 
-@pytest.mark.unit
 async def test_retry_when_scan_raises(monkeypatch):
     hook = PIIGuardrailHook()
 

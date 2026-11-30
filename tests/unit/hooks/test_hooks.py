@@ -51,7 +51,6 @@ class SimpleLLM(ChatLLM):
 # ── wrap_model_call tests (replaces old middleware tests) ────────────────────
 
 
-@pytest.mark.unit
 async def test_passthrough_hook_does_not_affect_output():
     class PassthroughHook(AgentHook):
         async def wrap_model_call(self, call_next, state, ctx):
@@ -65,7 +64,6 @@ async def test_passthrough_hook_does_not_affect_output():
     assert events[-1].content == "hello"
 
 
-@pytest.mark.unit
 async def test_before_model_hook_can_inject_state():
     received_contents: list[str] = []
 
@@ -86,7 +84,6 @@ async def test_before_model_hook_can_inject_state():
     assert "[injected context]" in received_contents
 
 
-@pytest.mark.unit
 async def test_before_agent_hook_can_truncate_history():
     class SlidingWindowHook(AgentHook):
         def __init__(self, max_messages: int):
@@ -115,7 +112,6 @@ async def test_before_agent_hook_can_truncate_history():
     assert received_counts[0] == 3
 
 
-@pytest.mark.unit
 async def test_wrap_model_call_stacking_order_is_outer_to_inner():
     log: list[str] = []
 
@@ -145,7 +141,6 @@ async def test_wrap_model_call_stacking_order_is_outer_to_inner():
     assert log == ["A:before", "B:before", "llm", "B:after", "A:after"]
 
 
-@pytest.mark.unit
 async def test_wrap_model_call_can_short_circuit_llm():
     """A hook that yields a StepResult directly prevents the LLM from being called."""
     llm_called = False
@@ -175,7 +170,6 @@ async def test_wrap_model_call_can_short_circuit_llm():
     assert events[-1].content == "cached response"
 
 
-@pytest.mark.unit
 async def test_after_model_pass_returns_result():
     class PassHook(AgentHook):
         async def after_model(self, result, ctx):
@@ -186,7 +180,6 @@ async def test_after_model_pass_returns_result():
     assert answer == "fine"
 
 
-@pytest.mark.unit
 async def test_after_model_block_raises_hook_blocked_error():
     from ant_ai.core.exceptions import HookBlockedError
 
@@ -201,7 +194,6 @@ async def test_after_model_block_raises_hook_blocked_error():
         await agent.ainvoke(s)
 
 
-@pytest.mark.unit
 async def test_after_model_retry_injects_critique_and_retries():
     CRITIQUE = "CRITIQUE_MARKER"
     received_on_retry: list[str] = []
@@ -234,7 +226,6 @@ async def test_after_model_retry_injects_critique_and_retries():
     assert any(CRITIQUE in c for c in received_on_retry)
 
 
-@pytest.mark.unit
 async def test_post_model_fallback_returns_safe_answer():
     """PostModelFallback returned from after_model returns the pre-built result without retrying."""
     fallback = StepResult(
@@ -265,7 +256,6 @@ async def test_post_model_fallback_returns_safe_answer():
 # ── lifecycle ordering tests ─────────────────────────────────────────────────
 
 
-@pytest.mark.unit
 async def test_before_after_agent_fire_exactly_once():
     log: list[str] = []
 
@@ -283,7 +273,6 @@ async def test_before_after_agent_fire_exactly_once():
     assert log.count("after_agent") == 1
 
 
-@pytest.mark.unit
 async def test_before_model_fires_per_loop_iteration(monkeypatch):
     """before_model fires once per LLM call (outer loop iteration)."""
     before_model_calls = 0
@@ -340,7 +329,6 @@ async def test_before_model_fires_per_loop_iteration(monkeypatch):
     assert before_model_calls == 2
 
 
-@pytest.mark.unit
 async def test_before_model_not_called_on_retry():
     """before_model fires exactly once per outer loop step; a retry does not trigger it again."""
     before_model_calls = 0

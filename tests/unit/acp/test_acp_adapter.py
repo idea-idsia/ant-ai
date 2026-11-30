@@ -48,7 +48,6 @@ def _make_adapter(commands=None) -> ACPAdapter:
     return ACPAdapter(agent=agent, workflow=workflow, commands=commands)
 
 
-@pytest.mark.asyncio
 async def test_initialize_returns_agent_name():
     adapter = _make_adapter()
     result = await adapter.initialize(protocol_version=1)
@@ -57,7 +56,6 @@ async def test_initialize_returns_agent_name():
     assert result.agent_capabilities.load_session is True
 
 
-@pytest.mark.asyncio
 async def test_new_session_returns_unique_ids():
     adapter = _make_adapter()
     r1 = await adapter.new_session(cwd="/tmp")
@@ -67,14 +65,12 @@ async def test_new_session_returns_unique_ids():
     assert r2.session_id in adapter._sessions.histories
 
 
-@pytest.mark.asyncio
 async def test_load_session_returns_none_for_unknown():
     adapter = _make_adapter()
     result = await adapter.load_session(cwd="/tmp", session_id="nonexistent")
     assert result is None
 
 
-@pytest.mark.asyncio
 async def test_load_session_returns_response_for_known():
     adapter = _make_adapter()
     resp = await adapter.new_session(cwd="/tmp")
@@ -82,7 +78,6 @@ async def test_load_session_returns_response_for_known():
     assert result is not None
 
 
-@pytest.mark.asyncio
 async def test_list_sessions_reflects_created_sessions():
     adapter = _make_adapter()
     r1 = await adapter.new_session(cwd="/tmp")
@@ -93,7 +88,6 @@ async def test_list_sessions_reflects_created_sessions():
     assert r2.session_id in ids
 
 
-@pytest.mark.asyncio
 async def test_prompt_streams_updates_and_returns_end_turn():
     adapter = _make_adapter()
     session = await adapter.new_session(cwd="/tmp")
@@ -120,7 +114,6 @@ async def test_prompt_streams_updates_and_returns_end_turn():
     assert call_kwargs["session_id"] == session.session_id
 
 
-@pytest.mark.asyncio
 async def test_prompt_appends_history():
     adapter = _make_adapter()
     session = await adapter.new_session(cwd="/tmp")
@@ -162,7 +155,6 @@ async def _prompt(adapter: ACPAdapter, session_id: str, text: str, events) -> No
     )
 
 
-@pytest.mark.asyncio
 async def test_prompt_keeps_tool_calls_and_results_in_history():
     adapter = _make_adapter()
     sid = (await adapter.new_session(cwd="/tmp")).session_id
@@ -190,7 +182,6 @@ async def test_prompt_keeps_tool_calls_and_results_in_history():
     assert history[3].role == "assistant" and history[3].content == "It is 42."
 
 
-@pytest.mark.asyncio
 async def test_clarification_question_survives_into_the_next_prompt():
     """A turn that stops on a clarification has no final answer; its question
     must still be in history when the user's reply arrives as the next prompt."""
@@ -235,7 +226,6 @@ async def test_clarification_question_survives_into_the_next_prompt():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_initialize_stores_client_capabilities():
     adapter = _make_adapter()
     caps = ClientCapabilities(fs=FileSystemCapabilities(read_text_file=True))
@@ -243,7 +233,6 @@ async def test_initialize_stores_client_capabilities():
     assert adapter._client_capabilities is caps
 
 
-@pytest.mark.asyncio
 async def test_initialize_advertises_mcp_http_and_sse():
     adapter = _make_adapter()
     result = await adapter.initialize(protocol_version=1)
@@ -253,7 +242,6 @@ async def test_initialize_advertises_mcp_http_and_sse():
     assert mcp.sse is True
 
 
-@pytest.mark.asyncio
 async def test_initialize_advertises_session_delete():
     result = await _make_adapter().initialize(protocol_version=1)
     sessions = result.agent_capabilities.session_capabilities
@@ -266,7 +254,6 @@ async def test_initialize_advertises_session_delete():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_prompt_includes_embedded_resource_text():
     adapter = _make_adapter()
     session = await adapter.new_session(cwd="/tmp")
@@ -311,7 +298,6 @@ async def test_prompt_includes_embedded_resource_text():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_slash_commands_sent_on_first_prompt_only():
     cmd = ACPCommand(name="test-cmd", description="A test command")
     adapter = _make_adapter(commands=[cmd])
@@ -354,7 +340,6 @@ async def test_slash_commands_sent_on_first_prompt_only():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_close_session_cleans_up_state():
     cmd = ACPCommand(name="cmd", description="desc")
     adapter = _make_adapter(commands=[cmd])
@@ -388,7 +373,6 @@ async def test_close_session_cleans_up_state():
     assert sid not in adapter._commands.sent
 
 
-@pytest.mark.asyncio
 async def test_delete_session_cleans_up_state():
     adapter = _make_adapter()
     session = await adapter.new_session(cwd="/project")
@@ -402,12 +386,10 @@ async def test_delete_session_cleans_up_state():
     assert sid not in adapter._sessions.cwds
 
 
-@pytest.mark.asyncio
 async def test_logout_succeeds_without_auth():
     assert isinstance(await _make_adapter().logout(), LogoutResponse)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("call", "method"),
     [
@@ -432,7 +414,6 @@ async def test_unadvertised_requests_are_refused(call, method):
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_new_session_with_http_mcp_server_extends_agent_tools():
     from ant_ai.tools.tool import Tool
 
@@ -476,7 +457,6 @@ async def _one_event_stream(**_):
     yield FinalAnswerEvent(content="ok")
 
 
-@pytest.mark.asyncio
 async def test_code_command_runs_handler_without_model_turn():
     seen: dict = {}
 
@@ -509,7 +489,6 @@ async def test_code_command_runs_handler_without_model_turn():
     assert chunks and chunks[-1].content.text == "did the thing"
 
 
-@pytest.mark.asyncio
 async def test_code_command_handler_can_mutate_history():
     async def _handler(ctx: ACPCommandContext) -> str:
         ctx.history[:] = [Message(role="user", content="compacted")]
@@ -533,7 +512,6 @@ async def test_code_command_handler_can_mutate_history():
     assert [m.content for m in adapter._sessions.histories[sid]] == ["compacted"]
 
 
-@pytest.mark.asyncio
 async def test_code_command_handler_can_replace_agent():
     replacement = MagicMock()
 
@@ -557,7 +535,6 @@ async def test_code_command_handler_can_replace_agent():
     assert adapter._sessions.agents[session.session_id] is replacement
 
 
-@pytest.mark.asyncio
 async def test_code_command_handler_exception_reported_generically():
     async def _handler(ctx: ACPCommandContext) -> str:
         raise RuntimeError("secret path /etc/foo")
@@ -581,7 +558,6 @@ async def test_code_command_handler_exception_reported_generically():
     assert "secret" not in text
 
 
-@pytest.mark.asyncio
 async def test_prompt_command_expands_template_and_runs_workflow():
     captured: list[str] = []
 
@@ -609,7 +585,6 @@ async def test_prompt_command_expands_template_and_runs_workflow():
     assert captured == ["PLAN:\nship the feature"]
 
 
-@pytest.mark.asyncio
 async def test_unknown_slash_command_passes_through_to_workflow():
     captured: list[str] = []
 
@@ -631,7 +606,6 @@ async def test_unknown_slash_command_passes_through_to_workflow():
     assert captured == ["/unknown do stuff"]
 
 
-@pytest.mark.asyncio
 async def test_new_session_with_sse_mcp_server_forwards_headers(monkeypatch):
     import ant_ai.acp.server.sessions as adapter_mod
     from ant_ai.tools.tool import Tool
@@ -658,7 +632,6 @@ async def test_new_session_with_sse_mcp_server_forwards_headers(monkeypatch):
     assert adapter._sessions.agents[resp.session_id] is not adapter._agent
 
 
-@pytest.mark.asyncio
 async def test_new_session_mcp_tools_reach_registry_and_llm(monkeypatch):
     import ant_ai.acp.server.sessions as adapter_mod
     from ant_ai.agent.agent import Agent
@@ -691,7 +664,6 @@ async def test_new_session_mcp_tools_reach_registry_and_llm(monkeypatch):
     assert session_agent.registry["base_tool"].invoke(x="ok") == "ok"
 
 
-@pytest.mark.asyncio
 async def test_new_session_keeps_tools_added_to_the_base_agent(monkeypatch):
     """`add_tool` only updates the registry, so `agent.tools` does not list them."""
     import ant_ai.acp.server.sessions as adapter_mod
@@ -727,7 +699,6 @@ async def test_new_session_keeps_tools_added_to_the_base_agent(monkeypatch):
     assert [t.name for t in agent.registry.tools] == ["runtime_tool"]
 
 
-@pytest.mark.asyncio
 async def test_new_session_ignores_stdio_mcp_servers(monkeypatch):
     import ant_ai.acp.server.sessions as adapter_mod
 
@@ -742,7 +713,6 @@ async def test_new_session_ignores_stdio_mcp_servers(monkeypatch):
     assert adapter._sessions.agents[resp.session_id] is adapter._agent
 
 
-@pytest.mark.asyncio
 async def test_fork_session_copies_history_without_aliasing_it():
     adapter = _make_adapter()
     parent = (await adapter.new_session(cwd="/tmp")).session_id
@@ -758,14 +728,12 @@ async def test_fork_session_copies_history_without_aliasing_it():
     assert len(adapter._sessions.histories[parent]) == 1
 
 
-@pytest.mark.asyncio
 async def test_resume_session_returns_response():
     adapter = _make_adapter()
     session = await adapter.new_session(cwd="/tmp")
     assert await adapter.resume_session(session_id=session.session_id, cwd="/tmp")
 
 
-@pytest.mark.asyncio
 async def test_optional_protocol_methods_are_noops():
     adapter = _make_adapter()
     assert await adapter.authenticate(method_id="none") is None
@@ -779,7 +747,6 @@ async def test_optional_protocol_methods_are_noops():
     assert await adapter.ext_notification("custom/notify", {}) is None
 
 
-@pytest.mark.asyncio
 async def test_permission_answers_are_kept_per_session_and_copied_on_fork():
     adapter = _make_adapter()
     parent = (await adapter.new_session(cwd="/tmp")).session_id
@@ -834,7 +801,6 @@ async def test_cancel_stops_the_running_prompt():
     assert result.stop_reason == "cancelled"
 
 
-@pytest.mark.asyncio
 async def test_cancel_without_a_running_prompt_does_nothing():
     adapter = _make_adapter()
     session = await adapter.new_session(cwd="/tmp")
@@ -842,7 +808,6 @@ async def test_cancel_without_a_running_prompt_does_nothing():
     await adapter.cancel(session_id=session.session_id)
 
 
-@pytest.mark.asyncio
 async def test_cancelling_the_prompt_itself_is_not_swallowed():
     adapter = _make_adapter()
     session = await adapter.new_session(cwd="/tmp")
@@ -871,7 +836,6 @@ async def test_cancelling_the_prompt_itself_is_not_swallowed():
         await turn
 
 
-@pytest.mark.asyncio
 async def test_a_finished_prompt_does_not_unregister_a_later_one():
     adapter = _make_adapter()
     session = await adapter.new_session(cwd="/tmp")

@@ -41,7 +41,6 @@ def _tool_call(call_id: str = "id-1", name: str = "my_tool") -> ToolCall:
     return tc
 
 
-@pytest.mark.unit
 def test_convert_history_passes_through_non_none():
     """HistoryBuilder.convert returns whatever to_history_message produces, filtering None."""
     executor = _make_executor()
@@ -61,7 +60,6 @@ def test_convert_history_passes_through_non_none():
     assert result == messages
 
 
-@pytest.mark.unit
 def test_convert_history_filters_none():
     """None values from to_history_message are excluded from the result."""
     executor = _make_executor()
@@ -76,7 +74,6 @@ def test_convert_history_filters_none():
     assert result == [kept]
 
 
-@pytest.mark.unit
 def test_convert_history_agent_message_no_metadata_fallback():
     """Agent messages with no event metadata fall back to plain assistant Message."""
     executor = _make_executor()
@@ -94,7 +91,6 @@ def test_convert_history_agent_message_no_metadata_fallback():
     assert result[0].content == "fallback text"
 
 
-@pytest.mark.unit
 def test_convert_history_agent_message_no_metadata_empty_text_skipped():
     """Agent fallback messages with no text content are not added."""
     executor = _make_executor()
@@ -108,7 +104,6 @@ def test_convert_history_agent_message_no_metadata_empty_text_skipped():
     assert result == []
 
 
-@pytest.mark.unit
 def test_convert_history_user_message():
     """User-role messages always become user Messages."""
     executor = _make_executor()
@@ -126,7 +121,6 @@ def test_convert_history_user_message():
     assert result[0].content == "user input"
 
 
-@pytest.mark.unit
 def test_convert_history_mixed_sequence():
     """Full tool round-trip sequence reconstructs correctly."""
     executor = _make_executor()
@@ -150,13 +144,11 @@ def test_convert_history_mixed_sequence():
     assert result[2].role == "assistant"
 
 
-@pytest.mark.unit
 def test_stream_artifacts_defaults_to_disabled_on_translator():
     executor = _make_executor()
     assert executor._translator._stream_artifacts is False
 
 
-@pytest.mark.unit
 def test_stream_artifacts_flag_threaded_into_translator():
     executor = _make_executor(stream_artifacts=True)
     assert executor._translator._stream_artifacts is True
@@ -180,7 +172,6 @@ def _request_context(metadata: dict) -> MagicMock:
     return context
 
 
-@pytest.mark.unit
 async def test_execute_builds_default_context_from_metadata():
     """Base fields (`user_id`, `llm_settings`, ...) are filled from the A2A request
     metadata by name; unknown keys are ignored."""
@@ -206,7 +197,6 @@ async def test_execute_builds_default_context_from_metadata():
     assert ctx.llm_settings == {"temperature": 0}
 
 
-@pytest.mark.unit
 async def test_execute_builds_custom_context_class_from_metadata():
     """`context_class` picks the InvocationContext subclass; its extra fields are
     filled from metadata the same way."""
@@ -237,7 +227,6 @@ async def test_execute_builds_custom_context_class_from_metadata():
     assert ctx.tenant == "acme"
 
 
-@pytest.mark.unit
 async def test_cancel_publishes_canceled_status():
     """`cancel` publishes the canceled status the SDK's `on_cancel_task` needs
     (it refuses any other final state) instead of raising."""
@@ -258,7 +247,6 @@ async def test_cancel_publishes_canceled_status():
     assert raw.status.state == TaskState.TASK_STATE_CANCELED
 
 
-@pytest.mark.unit
 async def test_cancel_without_task_raises():
     context = MagicMock()
     context.current_task = None
@@ -266,7 +254,6 @@ async def test_cancel_without_task_raises():
         await _make_executor().cancel(context, MagicMock())
 
 
-@pytest.mark.unit
 async def test_execute_reraises_cancelled_error_without_wrapping():
     """A cancel is not a crash: `CancelledError` propagates as-is so the event
     loop sees the task stop, rather than being wrapped in `InternalError`."""
@@ -296,7 +283,6 @@ async def test_execute_reraises_cancelled_error_without_wrapping():
         await executor.execute(context, EventQueueLegacy())
 
 
-@pytest.mark.unit
 def test_convert_history_tool_result_keeps_is_error():
     """A tool result rebuilt from A2A history keeps the `is_error` flag the
     event recorded, so a resumed conversation does not lose it."""
@@ -313,7 +299,6 @@ def test_convert_history_tool_result_keeps_is_error():
     assert result.is_error is True
 
 
-@pytest.mark.unit
 def test_history_after_cancel_mid_tool_call_is_resumable():
     """A task cancelled while its tools ran ends on the assistant's `tool_calls`
     turn. Replaying it answers each unanswered call with an error result, so
@@ -349,7 +334,6 @@ def test_history_after_cancel_mid_tool_call_is_resumable():
     )
 
 
-@pytest.mark.unit
 def test_dangling_tool_call_is_answered_before_the_next_message():
     """The synthetic result goes right after the `tool_calls` turn it answers,
     not at the end of the history."""
@@ -369,7 +353,6 @@ def test_dangling_tool_call_is_answered_before_the_next_message():
     assert result[1].tool_call_id == "c1" and result[1].is_error
 
 
-@pytest.mark.unit
 def test_history_after_clarification_is_resumable():
     """A task that ended on a clarification rebuilds as tool_calls -> tool result
     (the question); the ClarificationNeededEvent itself adds nothing, so the
@@ -426,7 +409,6 @@ def _request_context_with_message() -> MagicMock:
     return context
 
 
-@pytest.mark.unit
 async def test_a2a_error_raised_inside_the_run_reaches_the_caller_unchanged():
     """Something that knew what the caller should hear raised a protocol error
     with a message; the executor must not flatten it to a bare InternalError."""
@@ -446,7 +428,6 @@ async def test_a2a_error_raised_inside_the_run_reaches_the_caller_unchanged():
     assert info.value.message == "bad tenant"
 
 
-@pytest.mark.unit
 async def test_other_exceptions_are_hidden_behind_a_bare_internal_error():
     from a2a.server.events import EventQueueLegacy
     from a2a.types import InternalError
@@ -459,7 +440,6 @@ async def test_other_exceptions_are_hidden_behind_a_bare_internal_error():
     assert isinstance(info.value.__cause__, RuntimeError)
 
 
-@pytest.mark.unit
 async def test_context_window_overflow_reaches_the_caller_with_its_message():
     """The one non-A2A exception the executor names: the message is the
     library's own, so it is safe to put on the wire."""

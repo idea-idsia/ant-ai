@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from unittest.mock import AsyncMock
 
-import pytest
 from a2a.types import Artifact, Part, TaskArtifactUpdateEvent
 
 from ant_ai.a2a.server.translator import A2AToHVEvent, HVEventToA2A
@@ -37,7 +36,6 @@ def _artifact_event(
     )
 
 
-@pytest.mark.unit
 def test_artifact_with_event_metadata_reconstructs_any_event():
     raw = _artifact_event(
         event_metadata={"kind": "final_answer", "content": "hi there"},
@@ -49,7 +47,6 @@ def test_artifact_with_event_metadata_reconstructs_any_event():
     assert event.session_id == "ctx-1"
 
 
-@pytest.mark.unit
 def test_artifact_without_metadata_reconstructs_content_delta():
     raw = _artifact_event(artifact_id="stream-42", text="tok")
     event = A2AToHVEvent().translate(raw)
@@ -60,7 +57,6 @@ def test_artifact_without_metadata_reconstructs_content_delta():
     assert event.session_id == "ctx-1"
 
 
-@pytest.mark.unit
 def test_empty_artifact_returns_none():
     raw = _artifact_event(text="")
     event = A2AToHVEvent().translate(raw)
@@ -73,7 +69,6 @@ def _mock_updater() -> AsyncMock:
     return updater
 
 
-@pytest.mark.unit
 async def test_content_delta_dropped_when_stream_artifacts_disabled():
     updater = _mock_updater()
     translator = HVEventToA2A(stream_artifacts=False)
@@ -84,7 +79,6 @@ async def test_content_delta_dropped_when_stream_artifacts_disabled():
     updater.add_artifact.assert_not_called()
 
 
-@pytest.mark.unit
 async def test_content_delta_calls_add_artifact_with_append_and_artifact_id():
     updater = _mock_updater()
     translator = HVEventToA2A(stream_artifacts=True)
@@ -102,7 +96,6 @@ async def test_content_delta_calls_add_artifact_with_append_and_artifact_id():
     assert second_call.kwargs["append"] is True
 
 
-@pytest.mark.unit
 async def test_content_delta_for_tool_call_uses_composite_artifact_id():
     updater = _mock_updater()
     translator = HVEventToA2A(stream_artifacts=True)
@@ -119,7 +112,6 @@ async def test_content_delta_for_tool_call_uses_composite_artifact_id():
     assert updater.add_artifact.call_args.kwargs["artifact_id"] == "s1:tool:0"
 
 
-@pytest.mark.unit
 async def test_content_delta_for_reasoning_uses_distinct_artifact_id():
     """Reasoning and content deltas from the same generation must not share
     an artifact id, or a peer reading raw artifact text would see them
@@ -135,7 +127,6 @@ async def test_content_delta_for_reasoning_uses_distinct_artifact_id():
     assert updater.add_artifact.call_args.kwargs["artifact_id"] == "s1:reasoning"
 
 
-@pytest.mark.unit
 async def test_agent_message_closes_artifact_when_stream_id_and_streaming_enabled():
     updater = _mock_updater()
     translator = HVEventToA2A(stream_artifacts=True)
@@ -149,7 +140,6 @@ async def test_agent_message_closes_artifact_when_stream_id_and_streaming_enable
     updater.update_status.assert_called_once()
 
 
-@pytest.mark.unit
 async def test_agent_message_closes_reasoning_artifact_separately():
     updater = _mock_updater()
     translator = HVEventToA2A(stream_artifacts=True)
@@ -162,7 +152,6 @@ async def test_agent_message_closes_reasoning_artifact_separately():
     )
 
 
-@pytest.mark.unit
 async def test_agent_message_closes_content_and_each_tool_artifact():
     """A ToolCallingEvent whose model also narrated text before calling
     tools must close both the content artifact and one artifact per tool
@@ -184,7 +173,6 @@ async def test_agent_message_closes_content_and_each_tool_artifact():
     assert closed_ids == {"s1:content", "s1:tool:0", "s1:tool:1"}
 
 
-@pytest.mark.unit
 async def test_agent_message_skips_content_artifact_when_no_narration():
     """A ToolCallingEvent with no narration text (pure tool call, no
     preceding content deltas) must not attempt to close a content artifact
@@ -206,7 +194,6 @@ async def test_agent_message_skips_content_artifact_when_no_narration():
     )
 
 
-@pytest.mark.unit
 async def test_agent_message_skips_artifact_close_without_stream_id():
     updater = _mock_updater()
     translator = HVEventToA2A(stream_artifacts=True)
@@ -218,7 +205,6 @@ async def test_agent_message_skips_artifact_close_without_stream_id():
     updater.update_status.assert_called_once()
 
 
-@pytest.mark.unit
 async def test_clarification_survives_a2a_round_trip():
     """A ClarificationNeededEvent goes out as an input-required status update
     carrying the event in its metadata, and translates back on the far side

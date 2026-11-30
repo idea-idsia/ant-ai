@@ -162,7 +162,6 @@ def reset_obs_after():
     obs.configure(None)
 
 
-@pytest.mark.integration
 @pytest.mark.external
 @pytest.mark.langfuse
 async def test_single_node_workflow_creates_trace():
@@ -187,7 +186,6 @@ async def test_single_node_workflow_creates_trace():
     assert trace.output == "hello world"
 
 
-@pytest.mark.integration
 @pytest.mark.external
 @pytest.mark.langfuse
 async def test_single_node_workflow_has_node_span():
@@ -209,7 +207,6 @@ async def test_single_node_workflow_has_node_span():
     assert "node_a" in obs_names, f"Expected 'node_a' span, got {obs_names}"
 
 
-@pytest.mark.integration
 @pytest.mark.external
 @pytest.mark.langfuse
 async def test_two_node_workflow_has_both_spans():
@@ -232,7 +229,6 @@ async def test_two_node_workflow_has_both_spans():
     assert "node_b" in obs_names, f"Expected 'node_b', got {obs_names}"
 
 
-@pytest.mark.integration
 @pytest.mark.external
 @pytest.mark.langfuse
 async def test_workflow_trace_and_observations_have_session_id():
@@ -262,7 +258,6 @@ async def test_workflow_trace_and_observations_have_session_id():
     )
 
 
-@pytest.mark.integration
 @pytest.mark.external
 @pytest.mark.langfuse
 async def test_failing_node_span_has_error_level():
@@ -287,7 +282,6 @@ async def test_failing_node_span_has_error_level():
     assert any("intentional failure" in (o.status_message or "") for o in error_obs)
 
 
-@pytest.mark.integration
 @pytest.mark.external
 @pytest.mark.langfuse
 async def test_llm_span_input_is_stored():
@@ -326,7 +320,6 @@ async def test_llm_span_input_is_stored():
     assert str(trace.output) == "4"
 
 
-@pytest.mark.integration
 @pytest.mark.external
 @pytest.mark.langfuse
 async def test_tool_span_input_is_stored():
@@ -370,7 +363,6 @@ async def test_tool_span_input_is_stored():
     assert trace.output == tool_output
 
 
-@pytest.mark.integration
 @pytest.mark.external
 @pytest.mark.langfuse
 async def test_conditional_router_appears_as_span():
@@ -403,7 +395,6 @@ async def test_conditional_router_appears_as_span():
     )
 
 
-@pytest.mark.integration
 @pytest.mark.external
 @pytest.mark.langfuse
 async def test_span_error_marks_observation_as_error():

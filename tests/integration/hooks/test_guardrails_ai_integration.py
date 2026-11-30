@@ -43,7 +43,6 @@ def _llm_result(raw: str) -> StepResult:
     )
 
 
-@pytest.mark.integration
 @pytest.mark.guardrailsai
 async def test_failure_reason_is_present_in_retry():
     """Real Guard + real validator — no mocks, no external LLM.
@@ -67,7 +66,6 @@ async def test_failure_reason_is_present_in_retry():
     assert decision.reason == "AlwaysFails: forbidden content detected"
 
 
-@pytest.mark.integration
 @pytest.mark.guardrailsai
 async def test_failure_reason_multiple_validators():
     """Two real validators — reason must join both with ``'; '``."""
@@ -93,7 +91,6 @@ async def test_failure_reason_multiple_validators():
     assert decision.reason == "CheckA: issue A; CheckB: issue B"
 
 
-@pytest.mark.integration
 @pytest.mark.guardrailsai
 async def test_failure_reason_present_with_on_fail_noop():
     """on_fail='noop' — validation_passed is correctly False and summaries are
@@ -113,7 +110,6 @@ async def test_failure_reason_present_with_on_fail_noop():
     assert decision.reason == "AlwaysFailsNoop: noop failure reason"
 
 
-@pytest.mark.integration
 @pytest.mark.guardrailsai
 async def test_failure_reason_falls_back_to_history_when_summaries_empty():
     """Validators that return FailResult(error_message='') are filtered out by
@@ -136,7 +132,6 @@ async def test_failure_reason_falls_back_to_history_when_summaries_empty():
     assert decision.reason != "validation failed"
 
 
-@pytest.mark.integration
 @pytest.mark.guardrailsai
 async def test_failure_reason_present_with_on_fail_reask():
     """on_fail='reask' causes guardrails to set validation_passed=True when
@@ -157,7 +152,6 @@ async def test_failure_reason_present_with_on_fail_reask():
     assert decision.reason == "AlwaysFailsReask: reask failure reason"
 
 
-@pytest.mark.integration
 @pytest.mark.guardrailsai
 @pytest.mark.skipif(
     not _DETECT_PII_AVAILABLE, reason="DetectPII hub validator not installed"
@@ -179,7 +173,6 @@ async def test_detect_pii_reason_noop():
     assert decision.reason != "validation failed"
 
 
-@pytest.mark.integration
 @pytest.mark.guardrailsai
 @pytest.mark.skipif(
     not _DETECT_PII_AVAILABLE, reason="DetectPII hub validator not installed"

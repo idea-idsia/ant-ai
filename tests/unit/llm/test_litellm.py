@@ -14,7 +14,6 @@ from ant_ai.core.response import ChatLLMResponse, ChatLLMStreamChunk
 from ant_ai.llm.integrations.lite_llm import LiteLLMChat, to_chatllm_response
 
 
-@pytest.mark.unit
 def test_to_litellm_messages(sample_messages):
     result: list[dict[str, str]] = LiteLLMChat._to_litellm_messages(sample_messages)
     assert result == [
@@ -22,7 +21,6 @@ def test_to_litellm_messages(sample_messages):
     ]
 
 
-@pytest.mark.unit
 def test_invoke_calls_completion_and_returns_message(
     monkeypatch,
     sample_messages,
@@ -50,7 +48,6 @@ def test_invoke_calls_completion_and_returns_message(
     assert result.message.content == "LiteLLM sync response!"
 
 
-@pytest.mark.unit
 def test_invoke_passes_tools_through(monkeypatch, sample_messages, litellm_response):
     import ant_ai.llm.integrations.lite_llm as wrapper_module
 
@@ -68,7 +65,6 @@ def test_invoke_passes_tools_through(monkeypatch, sample_messages, litellm_respo
     _: ChatLLMResponse = chat.invoke(sample_messages, tools=tools)
 
 
-@pytest.mark.unit
 async def test_ainvoke_calls_acompletion_and_returns_message(
     monkeypatch,
     sample_messages,
@@ -93,7 +89,6 @@ async def test_ainvoke_calls_acompletion_and_returns_message(
     assert result.message.content == "LiteLLM async response!"
 
 
-@pytest.mark.unit
 async def test_stream_yields_message_chunks_and_skips_empty_deltas(
     monkeypatch,
     sample_messages,
@@ -121,7 +116,6 @@ async def test_stream_yields_message_chunks_and_skips_empty_deltas(
     assert combined.replace(" ", "") == "LiteLLMstream"
 
 
-@pytest.mark.unit
 async def test_stream_yields_reasoning_delta(
     monkeypatch,
     sample_messages,
@@ -149,7 +143,6 @@ async def test_stream_yields_reasoning_delta(
     assert chunks[1].delta.delta == "answer"
 
 
-@pytest.mark.unit
 async def test_stream_yields_tool_call_fragments(
     monkeypatch,
     sample_messages,
@@ -180,7 +173,6 @@ async def test_stream_yields_tool_call_fragments(
     }
 
 
-@pytest.mark.unit
 def test_to_chatllm_response_maps_tool_calls(litellm_response, dummy_tool_call):
     """Validates the tool call mapping in to_chatllm_response()."""
     tool_calls = [
@@ -204,7 +196,6 @@ def test_to_chatllm_response_maps_tool_calls(litellm_response, dummy_tool_call):
     assert out.tool_calls[1].function.arguments == ""
 
 
-@pytest.mark.unit
 def test_to_chatllm_response_drops_custom_tool_calls(litellm_response, dummy_tool_call):
     """A custom (free-form) call has no function tool to run, so it is dropped
     instead of being passed off as a function call with non-JSON arguments."""
@@ -221,7 +212,6 @@ def test_to_chatllm_response_drops_custom_tool_calls(litellm_response, dummy_too
     assert [tc.id for tc in out.tool_calls] == ["call_f"]
 
 
-@pytest.mark.unit
 async def test_stream_drops_custom_tool_call_fragments(
     monkeypatch, sample_messages, litellm_tool_call_chunk, make_async_stream
 ):
@@ -255,7 +245,6 @@ async def test_stream_drops_custom_tool_call_fragments(
     assert [c.tool_calls["id"] for c in chunks if c.tool_calls] == ["call_f"]
 
 
-@pytest.mark.unit
 def test_constructor_credentials_override_environment(monkeypatch, sample_messages):
     """`api_key`/`api_base` given to the constructor win over the LITELLM_* env
     vars, so a deployment can keep its secret under its own name."""
@@ -269,7 +258,6 @@ def test_constructor_credentials_override_environment(monkeypatch, sample_messag
     assert kwargs["api_base"] == "http://ctor:2/v1"
 
 
-@pytest.mark.unit
 def test_credentials_fall_back_to_environment(monkeypatch, sample_messages):
     monkeypatch.setenv("LITELLM_API_KEY", "env-key")
     monkeypatch.setenv("LITELLM_API_BASE", "http://env:1/v1")
@@ -280,7 +268,6 @@ def test_credentials_fall_back_to_environment(monkeypatch, sample_messages):
     assert kwargs["api_base"] == "http://env:1/v1"
 
 
-@pytest.mark.unit
 def test_credentials_none_when_neither_given(monkeypatch, sample_messages):
     monkeypatch.delenv("LITELLM_API_KEY", raising=False)
     monkeypatch.delenv("LITELLM_API_BASE", raising=False)
@@ -291,7 +278,6 @@ def test_credentials_none_when_neither_given(monkeypatch, sample_messages):
     assert kwargs["api_base"] is None
 
 
-@pytest.mark.unit
 async def test_context_window_overflow_raises_the_library_exception(
     monkeypatch, sample_messages
 ):
@@ -330,7 +316,6 @@ async def test_context_window_overflow_raises_the_library_exception(
             pass
 
 
-@pytest.mark.unit
 def test_other_litellm_errors_pass_through_untouched(monkeypatch, sample_messages):
     import litellm
 

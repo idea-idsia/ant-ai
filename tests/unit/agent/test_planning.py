@@ -82,7 +82,6 @@ def agent_with(llm: ChatLLM, *hooks) -> Agent:
 STORE = PlanStore()
 
 
-@pytest.mark.unit
 def test_write_todos_saves_the_plan_in_the_file_of_the_conversation(in_tmp: Path):
     text = PlanningTool(agent="a").write_todos(PLAN, ctx=CTX)
 
@@ -92,7 +91,6 @@ def test_write_todos_saves_the_plan_in_the_file_of_the_conversation(in_tmp: Path
     assert [p.name for p in (in_tmp / ".plans" / "a").iterdir()] == ["s1.md"]
 
 
-@pytest.mark.unit
 def test_each_conversation_has_its_own_plan():
     planning = PlanningTool(agent="a")
     planning.write_todos(PLAN, ctx=CTX)
@@ -105,7 +103,6 @@ def test_each_conversation_has_its_own_plan():
     assert STORE.read("a", "s3") is None
 
 
-@pytest.mark.unit
 def test_two_agents_of_the_same_conversation_keep_their_own_plan():
     # Over A2A the called agent receives the session_id of the caller.
     PlanningTool(agent="caller").write_todos(PLAN, ctx=CTX)
@@ -117,7 +114,6 @@ def test_two_agents_of_the_same_conversation_keep_their_own_plan():
     assert STORE.read("called", "s1") == "- [ ] search the sources"
 
 
-@pytest.mark.unit
 @pytest.mark.parametrize(
     ("name", "start"),
     [
@@ -137,7 +133,6 @@ def test_a_changed_name_stays_readable_and_gets_a_short_hash(name: str, start: s
     assert by_agent.parent.parent == Path(".plans")
 
 
-@pytest.mark.unit
 def test_a_plain_name_is_kept_and_two_names_never_share_a_file():
     assert STORE.path("a", "3f2a9c1e-7b4d") == Path(".plans", "a", "3f2a9c1e-7b4d.md")
     assert STORE.path("a", "a b") != STORE.path("a", "a_b")
@@ -146,7 +141,6 @@ def test_a_plain_name_is_kept_and_two_names_never_share_a_file():
     assert STORE.path("a", changed.stem) != changed
 
 
-@pytest.mark.unit
 def test_a_long_session_id_is_cut_and_its_plan_is_kept():
     long_id = "s" * 300
     path = STORE.path("a", long_id)
@@ -158,7 +152,6 @@ def test_a_long_session_id_is_cut_and_its_plan_is_kept():
     assert "fix the bug" in STORE.read("a", long_id)
 
 
-@pytest.mark.unit
 def test_without_a_context_the_plan_is_not_saved(in_tmp: Path):
     assert PlanningTool(agent="a").write_todos(PLAN) == (
         "- [x] read the code\n- [~] fix the bug"
@@ -166,7 +159,6 @@ def test_without_a_context_the_plan_is_not_saved(in_tmp: Path):
     assert not (in_tmp / ".plans").exists()
 
 
-@pytest.mark.unit
 def test_two_items_in_progress_are_refused_and_the_plan_is_kept():
     planning = PlanningTool(agent="a")
     planning.write_todos(PLAN, ctx=CTX)
@@ -181,7 +173,6 @@ def test_two_items_in_progress_are_refused_and_the_plan_is_kept():
     assert "read the code" in STORE.read("a", "s1")
 
 
-@pytest.mark.unit
 def test_an_empty_plan_removes_the_file():
     planning = PlanningTool(agent="a")
     planning.write_todos(PLAN, ctx=CTX)
@@ -189,7 +180,6 @@ def test_an_empty_plan_removes_the_file():
     assert STORE.read("a", "s1") is None
 
 
-@pytest.mark.unit
 def test_a_plan_with_every_item_completed_is_cleared():
     planning = PlanningTool(agent="a")
     planning.write_todos(PLAN, ctx=CTX)
@@ -198,7 +188,6 @@ def test_a_plan_with_every_item_completed_is_cleared():
     assert STORE.read("a", "s1") is None
 
 
-@pytest.mark.unit
 def test_the_model_sees_the_todos_but_not_the_context():
     registry = ToolRegistry([PlanningTool(agent="a")])
     assert [t.name for t in registry.tools] == [WRITE]
@@ -214,7 +203,6 @@ def has_plan(messages) -> bool:
     return any("[Current plan]" in (m.content or "") for m in messages)
 
 
-@pytest.mark.unit
 async def test_during_the_run_the_plan_is_only_in_the_write_todos_result():
     llm = ScriptedLLM(
         write("c1", PLAN),
@@ -231,7 +219,6 @@ async def test_during_the_run_the_plan_is_only_in_the_write_todos_result():
     assert llm.seen[2][: len(llm.seen[1])] == llm.seen[1]
 
 
-@pytest.mark.unit
 async def test_on_the_next_message_the_plan_is_added_at_the_end():
     await agent_with(ScriptedLLM(write("c1", PLAN), answer("started"))).ainvoke(
         State(messages=[Message(role="user", content="fix it")]), ctx=CTX
@@ -249,7 +236,6 @@ async def test_on_the_next_message_the_plan_is_added_at_the_end():
     assert not has_plan(state.messages)
 
 
-@pytest.mark.unit
 async def test_two_runs_without_a_context_do_not_share_a_plan():
     await agent_with(ScriptedLLM(write("c1", PLAN), answer("done"))).ainvoke(
         State(messages=[Message(role="user", content="task one")])
@@ -261,7 +247,6 @@ async def test_two_runs_without_a_context_do_not_share_a_plan():
     assert not has_plan(llm.seen[0])
 
 
-@pytest.mark.unit
 async def test_the_plan_is_back_after_history_compression():
     class Summariser:
         async def ainvoke(self, messages, **_):
@@ -281,12 +266,10 @@ async def test_the_plan_is_back_after_history_compression():
     )
 
 
-@pytest.mark.unit
 def test_planning_hook_keeps_live_streaming():
     assert HookLayer(hooks=[PlanningHook(agent="a", store=STORE)]).is_stream_safe()
 
 
-@pytest.mark.unit
 async def test_planning_true_writes_to_the_folder_of_the_agent(in_tmp: Path):
     llm = ScriptedLLM(write("c1", PLAN), answer("done"))
     agent = Agent(name="worker", system_prompt="sys", llm=llm, planning=True)
@@ -296,7 +279,6 @@ async def test_planning_true_writes_to_the_folder_of_the_agent(in_tmp: Path):
     assert (in_tmp / ".plans" / "worker" / "s1.md").is_file()
 
 
-@pytest.mark.unit
 def test_planning_true_with_a_planning_tool_in_tools_is_refused():
     with pytest.raises(ValueError, match="already registered"):
         Agent(
@@ -308,7 +290,6 @@ def test_planning_true_with_a_planning_tool_in_tools_is_refused():
         )
 
 
-@pytest.mark.unit
 def test_an_agent_rebuilt_from_its_fields_keeps_one_planning_tool():
     # The ACP adapter rebuilds the agent of a session this way to add MCP tools.
     agent = Agent(name="worker", system_prompt="sys", llm=ScriptedLLM(), planning=True)
@@ -316,7 +297,6 @@ def test_an_agent_rebuilt_from_its_fields_keeps_one_planning_tool():
     assert [t.name for t in rebuilt.registry.tools] == [WRITE]
 
 
-@pytest.mark.unit
 def test_planning_is_turned_on_only_with_planning_true():
     import ant_ai.hooks.builtins as hooks
     import ant_ai.tools.builtins as tools

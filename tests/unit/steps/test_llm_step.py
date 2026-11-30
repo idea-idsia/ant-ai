@@ -3,8 +3,6 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from typing import Any
 
-import pytest
-
 from ant_ai.core.events import ContentDeltaEvent, FinalAnswerEvent, ToolCallingEvent
 from ant_ai.core.message import Message, MessageChunk
 from ant_ai.core.response import ChatLLMResponse, ChatLLMStreamChunk
@@ -44,7 +42,6 @@ async def _collect(gen) -> list[Any]:
     return [item async for item in gen]
 
 
-@pytest.mark.unit
 async def test_streaming_accumulates_to_same_content_as_buffered():
     chunks = [
         ChatLLMStreamChunk(delta=MessageChunk(role="assistant", delta="Hel")),
@@ -68,7 +65,6 @@ async def test_streaming_accumulates_to_same_content_as_buffered():
     assert streamed_result.output.raw == buffered_result.output.raw == "Hello world"
 
 
-@pytest.mark.unit
 async def test_streaming_yields_content_deltas_in_order_before_terminal_event():
     chunks = [
         ChatLLMStreamChunk(delta=MessageChunk(role="assistant", delta="Hel")),
@@ -92,7 +88,6 @@ async def test_streaming_yields_content_deltas_in_order_before_terminal_event():
     assert items.index(deltas[-1]) < items.index(final)
 
 
-@pytest.mark.unit
 async def test_streaming_reassembles_tool_call_from_argument_fragments():
     chunks = [
         ChatLLMStreamChunk(
@@ -130,7 +125,6 @@ async def test_streaming_reassembles_tool_call_from_argument_fragments():
     assert call.function.arguments == '{"a": 1}'
 
 
-@pytest.mark.unit
 async def test_streaming_disambiguates_interleaved_tool_calls_by_index():
     chunks = [
         ChatLLMStreamChunk(

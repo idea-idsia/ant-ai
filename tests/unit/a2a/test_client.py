@@ -26,7 +26,6 @@ def _client() -> A2AClient:
     return A2AClient(config=A2AConfig(endpoint="http://127.0.0.1:1/"))
 
 
-@pytest.mark.unit
 async def test_cancel_task_sends_request_and_returns_task():
     canceled = Task(
         id="task-1",
@@ -45,7 +44,6 @@ async def test_cancel_task_sends_request_and_returns_task():
     assert request.id == "task-1"
 
 
-@pytest.mark.unit
 async def test_cancel_task_wraps_transport_errors():
     """Same error contract as `send_message`: transport failures become
     `AgentClientError`."""
@@ -102,7 +100,6 @@ async def _events(*chunks: StreamResponse) -> list:
         return [ev async for ev in _client().send_message("100 EUR?")]
 
 
-@pytest.mark.unit
 async def test_a_finished_task_answers_with_its_agent_messages():
     events = await _events(StreamResponse(task=_finished_task()))
     assert [type(e) for e in events] == [ToolResultEvent, FinalAnswerEvent]
@@ -110,7 +107,6 @@ async def test_a_finished_task_answers_with_its_agent_messages():
     assert (events[-1].task_id, events[-1].session_id) == ("task-1", "ctx-1")
 
 
-@pytest.mark.unit
 async def test_a_task_after_streamed_messages_does_not_repeat_them():
     streamed = TaskStatusUpdateEvent(
         task_id="task-1",
@@ -129,7 +125,6 @@ async def test_a_task_after_streamed_messages_does_not_repeat_them():
     assert [type(e) for e in events] == [FinalAnswerEvent, ToolResultEvent]
 
 
-@pytest.mark.unit
 async def test_a_peer_without_event_metadata_still_gives_its_answer():
     task = Task(
         id="task-1",
@@ -143,7 +138,6 @@ async def test_a_peer_without_event_metadata_still_gives_its_answer():
     assert isinstance(event, FinalAnswerEvent) and event.content == "94 CHF"
 
 
-@pytest.mark.unit
 async def test_an_ant_ai_task_without_an_answer_gets_no_made_up_one():
     task = Task(
         id="task-1",

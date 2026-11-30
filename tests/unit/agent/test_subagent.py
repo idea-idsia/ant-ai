@@ -47,7 +47,6 @@ def agent(llm: ChatLLM, **kwargs) -> Agent:
     return Agent(llm=llm, **(fields | kwargs))
 
 
-@pytest.mark.unit
 async def test_subagent_starts_from_the_task_and_returns_only_its_answer():
     seen_ctx: list[InvocationContext | None] = []
 
@@ -76,7 +75,6 @@ async def test_subagent_starts_from_the_task_and_returns_only_its_answer():
     assert seen_ctx == [ctx]
 
 
-@pytest.mark.unit
 def test_defaults_come_from_the_agent_and_can_be_overridden():
     sub = agent(ScriptedLLM(), name="writer", description="Writes text.")
 
@@ -87,7 +85,6 @@ def test_defaults_come_from_the_agent_and_can_be_overridden():
     assert (custom.name, custom.description) == ("w2", "Other.")
 
 
-@pytest.mark.unit
 def test_an_agent_in_tools_becomes_its_default_tool():
     @tool
     def lookup(key: str) -> str:
@@ -102,13 +99,11 @@ def test_an_agent_in_tools_becomes_its_default_tool():
     assert lead.tools[1].parameters == sub.as_tool().parameters
 
 
-@pytest.mark.unit
 def test_an_agent_with_planning_in_tools_is_refused():
     with pytest.raises(ValueError, match="does not keep a plan"):
         agent(ScriptedLLM(), name="lead", tools=[agent(ScriptedLLM(), planning=True)])
 
 
-@pytest.mark.unit
 def test_the_model_sees_only_the_message_argument():
     params = agent(ScriptedLLM()).as_tool().parameters
     assert list(params["properties"]) == ["message"]
@@ -116,13 +111,11 @@ def test_the_model_sees_only_the_message_argument():
     assert "ctx" not in str(params)
 
 
-@pytest.mark.unit
 def test_an_agent_with_planning_is_refused():
     with pytest.raises(ValueError, match="does not keep a plan"):
         agent(ScriptedLLM(), planning=True).as_tool()
 
 
-@pytest.mark.unit
 async def test_running_out_of_steps_is_an_error_for_the_caller():
     @tool
     def spin() -> str:
@@ -136,7 +129,6 @@ async def test_running_out_of_steps_is_an_error_for_the_caller():
         await sub.ainvoke(message="loop")
 
 
-@pytest.mark.unit
 async def test_a_question_to_the_user_is_an_error_for_the_caller():
     @tool
     def ask() -> ClarificationNeededOutput:
@@ -149,7 +141,6 @@ async def test_a_question_to_the_user_is_an_error_for_the_caller():
         await sub.ainvoke(message="fix it")
 
 
-@pytest.mark.unit
 async def test_the_subagent_run_is_closed_before_the_error_reaches_the_caller():
     closed: list[str] = []
 
@@ -170,7 +161,6 @@ async def test_the_subagent_run_is_closed_before_the_error_reaches_the_caller():
     assert closed == ["after_agent"]
 
 
-@pytest.mark.unit
 def test_a_name_providers_reject_is_refused():
     sub = agent(ScriptedLLM(), name="Code Explorer")
 
@@ -179,7 +169,6 @@ def test_a_name_providers_reject_is_refused():
     assert sub.as_tool(name="code_explorer").name == "code_explorer"
 
 
-@pytest.mark.unit
 def test_add_tool_accepts_an_agent():
     sub = agent(ScriptedLLM(), name="writer", description="Writes text.")
     lead = agent(ScriptedLLM(), name="lead")

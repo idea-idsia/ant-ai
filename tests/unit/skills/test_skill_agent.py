@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import pytest
-
 from ant_ai.core.message import Message
 from ant_ai.core.types import State
 from ant_ai.llm.protocol import ChatLLM
@@ -15,7 +13,6 @@ class DummyResponse:
         self.tool_calls = []
 
 
-@pytest.mark.unit
 def test_no_skills_system_message_unchanged(make_agent):
     class NoopLLM(ChatLLM):
         async def ainvoke(
@@ -27,7 +24,6 @@ def test_no_skills_system_message_unchanged(make_agent):
     assert agent.system_message.content == "You are a helpful agent."
 
 
-@pytest.mark.unit
 def test_skills_present_appends_discovery_section(make_skill, make_agent):
     class NoopLLM(ChatLLM):
         async def ainvoke(
@@ -44,7 +40,6 @@ def test_skills_present_appends_discovery_section(make_skill, make_agent):
     assert "SKILL.md" in content
 
 
-@pytest.mark.unit
 def test_system_prompt_field_unchanged_by_skills(make_skill, make_agent):
     class NoopLLM(ChatLLM):
         async def ainvoke(
@@ -57,7 +52,6 @@ def test_system_prompt_field_unchanged_by_skills(make_skill, make_agent):
     assert agent.system_prompt == "You are a helpful agent."
 
 
-@pytest.mark.unit
 async def test_llm_receives_skills_in_system_message(make_skill, make_agent):
     """The discovery section must reach the LLM as the first message."""
     received: list = []
@@ -80,7 +74,6 @@ async def test_llm_receives_skills_in_system_message(make_skill, make_agent):
     assert "Handles PDFs." in system_content
 
 
-@pytest.mark.unit
 def test_skill_allowed_tools_shown_in_system_message(make_skill, make_agent):
     class NoopLLM(ChatLLM):
         async def ainvoke(

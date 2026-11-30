@@ -141,7 +141,6 @@ async def _run_turn_workflow(
         pass
 
 
-@pytest.mark.integration
 async def test_compression_fires_in_standalone_agent(monkeypatch: pytest.MonkeyPatch):
     """HistoryCompressionHook compresses state.messages via the real Agent API.
 
@@ -180,7 +179,6 @@ async def test_compression_fires_in_standalone_agent(monkeypatch: pytest.MonkeyP
     )
 
 
-@pytest.mark.integration
 async def test_compression_fires_in_agent_workflow(monkeypatch: pytest.MonkeyPatch):
     """HistoryCompressionHook compresses state.messages via the real Workflow API.
 

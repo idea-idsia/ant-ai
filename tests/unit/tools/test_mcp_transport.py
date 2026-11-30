@@ -3,8 +3,6 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import pytest
-
 from ant_ai.tools.tool import mcp_tools_from_url
 
 
@@ -37,7 +35,6 @@ def _make_transport_ctx(read=None, write=None):
     return _ctx
 
 
-@pytest.mark.asyncio
 async def test_http_transport_uses_streamable_http_client():
     fake_session = _make_mcp_session(["ping"])
 
@@ -57,7 +54,6 @@ async def test_http_transport_uses_streamable_http_client():
     assert tools[0].name == "ping"
 
 
-@pytest.mark.asyncio
 async def test_sse_transport_uses_sse_client():
     fake_session = _make_mcp_session(["search"])
 
@@ -82,7 +78,6 @@ async def test_sse_transport_uses_sse_client():
     assert tools[0].name == "search"
 
 
-@pytest.mark.asyncio
 async def test_default_transport_is_http_backward_compatible():
     """Calling mcp_tools_from_url without transport= still uses HTTP."""
     fake_session = _make_mcp_session([])
@@ -101,7 +96,6 @@ async def test_default_transport_is_http_backward_compatible():
     mock_sse.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_sse_tool_call_reuses_sse_transport():
     """Calling the produced Tool opens an SSE connection, not an HTTP one."""
     import mcp.types as mt

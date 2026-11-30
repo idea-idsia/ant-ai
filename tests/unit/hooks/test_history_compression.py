@@ -42,25 +42,21 @@ def _state(*contents: str) -> State:
     return s
 
 
-@pytest.mark.unit
 def test_raises_when_no_threshold_set():
     with pytest.raises(ValidationError, match="max_messages or max_token_ratio"):
         HistoryCompressionHook(llm=_CapturingLLM())
 
 
-@pytest.mark.unit
 def test_raises_when_token_ratio_without_context_window():
     with pytest.raises(ValidationError, match="context_window"):
         HistoryCompressionHook(llm=_CapturingLLM(), max_token_ratio=0.75)
 
 
-@pytest.mark.unit
 def test_valid_with_max_messages_only():
     hook = HistoryCompressionHook(llm=_CapturingLLM(), max_messages=10)
     assert hook.max_messages == 10
 
 
-@pytest.mark.unit
 def test_valid_with_token_ratio_and_context_window():
     hook = HistoryCompressionHook(
         llm=_CapturingLLM(), max_token_ratio=0.75, context_window=128_000
@@ -68,7 +64,6 @@ def test_valid_with_token_ratio_and_context_window():
     assert hook.max_token_ratio == 0.75
 
 
-@pytest.mark.unit
 async def test_compresses_when_max_messages_exceeded():
     llm = _CapturingLLM("old history summarised")
     hook = HistoryCompressionHook(llm=llm, max_messages=5, keep_last=2)
@@ -84,7 +79,6 @@ async def test_compresses_when_max_messages_exceeded():
     assert state.messages[2].content == "m5"
 
 
-@pytest.mark.unit
 async def test_no_compression_below_max_messages():
     llm = _CapturingLLM()
     hook = HistoryCompressionHook(llm=llm, max_messages=10, keep_last=2)
@@ -96,7 +90,6 @@ async def test_no_compression_below_max_messages():
     assert len(state.messages) == 3
 
 
-@pytest.mark.unit
 async def test_compresses_at_exact_max_messages_boundary():
     llm = _CapturingLLM("summary")
     hook = HistoryCompressionHook(llm=llm, max_messages=4, keep_last=2)
@@ -107,7 +100,6 @@ async def test_compresses_at_exact_max_messages_boundary():
     assert llm.calls
 
 
-@pytest.mark.unit
 async def test_compresses_when_token_ratio_exceeded():
     llm = _CapturingLLM("token summary")
     # 10 messages × 100 chars = 1000 chars → ~250 tokens; window=300 → ratio≈0.83 > 0.75
@@ -125,7 +117,6 @@ async def test_compresses_when_token_ratio_exceeded():
     assert len(state.messages) == 3  # summary + 2 kept
 
 
-@pytest.mark.unit
 async def test_no_compression_when_token_ratio_below_threshold():
     llm = _CapturingLLM()
     # 2 messages × 10 chars = 20 chars → ~5 tokens; window=10000 → tiny ratio
@@ -139,7 +130,6 @@ async def test_no_compression_when_token_ratio_below_threshold():
     assert not llm.calls
 
 
-@pytest.mark.unit
 async def test_keeps_last_n_messages_verbatim():
     llm = _CapturingLLM("summary")
     hook = HistoryCompressionHook(llm=llm, max_messages=3, keep_last=3)
@@ -152,7 +142,6 @@ async def test_keeps_last_n_messages_verbatim():
     assert [m.content for m in state.messages] == ["a", "b", "c"]
 
 
-@pytest.mark.unit
 async def test_keeps_last_n_messages_after_compression():
     llm = _CapturingLLM("summary")
     hook = HistoryCompressionHook(llm=llm, max_messages=5, keep_last=3)
@@ -165,7 +154,6 @@ async def test_keeps_last_n_messages_after_compression():
     assert kept == ["recent1", "recent2", "recent3"]
 
 
-@pytest.mark.unit
 async def test_summary_injected_as_system_message():
     llm = _CapturingLLM("the prior context")
     hook = HistoryCompressionHook(llm=llm, max_messages=3, keep_last=1)
@@ -178,7 +166,6 @@ async def test_summary_injected_as_system_message():
     assert summary_msg.content == f"{_SUMMARY_PREFIX}the prior context"
 
 
-@pytest.mark.unit
 async def test_llm_receives_messages_to_compress():
     llm = _CapturingLLM("summary")
     hook = HistoryCompressionHook(llm=llm, max_messages=4, keep_last=2)
@@ -195,7 +182,6 @@ async def test_llm_receives_messages_to_compress():
     assert "kept2" not in prompt_content
 
 
-@pytest.mark.unit
 async def test_compression_context_set_when_compressed():
     """state._compression_context holds the baseline after compression fires."""
     llm = _CapturingLLM("summary text")
@@ -214,7 +200,6 @@ async def test_compression_context_set_when_compressed():
     assert state._compression_context[1].content == "kept1"
 
 
-@pytest.mark.unit
 async def test_compression_context_none_when_no_compression():
     """state._compression_context is None when compression does not fire."""
     llm = _CapturingLLM()
@@ -227,7 +212,6 @@ async def test_compression_context_none_when_no_compression():
     assert state._compression_context is None
 
 
-@pytest.mark.unit
 async def test_compression_context_excludes_current_user_message():
     """The last message (current user turn) is excluded from the context baseline."""
     llm = _CapturingLLM("summary")
@@ -281,7 +265,6 @@ def _assert_valid_tool_sequence(messages: list[Message]) -> None:
             )
 
 
-@pytest.mark.unit
 async def test_orphaned_tool_result_at_boundary_is_fixed():
     """Boundary that would orphan a ToolCallResultMessage is slid left to include its ToolCallMessage."""
     llm = _CapturingLLM("summary")
@@ -304,7 +287,6 @@ async def test_orphaned_tool_result_at_boundary_is_fixed():
     _assert_valid_tool_sequence(state.messages)
 
 
-@pytest.mark.unit
 async def test_multiple_tool_results_kept_intact():
     """When multiple tool results follow one call, all are slid into keep together."""
     llm = _CapturingLLM("summary")
@@ -337,7 +319,6 @@ async def test_multiple_tool_results_kept_intact():
     assert roles[tool_idx + 2] == "tool"
 
 
-@pytest.mark.unit
 async def test_tool_group_fully_in_to_compress_is_unaffected():
     """A tool-call group that falls entirely in to_compress requires no boundary adjustment."""
     llm = _CapturingLLM("summary")
@@ -363,7 +344,6 @@ async def test_tool_group_fully_in_to_compress_is_unaffected():
     assert kept_contents == ["user2", "user3"]
 
 
-@pytest.mark.unit
 async def test_no_compression_when_boundary_adjustment_empties_to_compress():
     """If boundary adjustment leaves nothing to compress, the hook is a no-op."""
     llm = _CapturingLLM("summary")
@@ -387,7 +367,6 @@ async def test_no_compression_when_boundary_adjustment_empties_to_compress():
     assert state.messages == original
 
 
-@pytest.mark.unit
 async def test_keep_last_zero_compresses_all_messages():
     """keep_last=0 should compress the entire history into a single summary message."""
     llm = _CapturingLLM("full history summary")
@@ -402,7 +381,6 @@ async def test_keep_last_zero_compresses_all_messages():
     assert state.messages[0].content == f"{_SUMMARY_PREFIX}full history summary"
 
 
-@pytest.mark.unit
 async def test_keep_last_zero_sends_full_history_to_summariser():
     """With keep_last=0 all messages are sent to the summariser, not just a subset."""
     llm = _CapturingLLM("summary")
@@ -417,7 +395,6 @@ async def test_keep_last_zero_sends_full_history_to_summariser():
     assert "gamma" in prompt_content
 
 
-@pytest.mark.unit
 async def test_keep_last_zero_no_orphaned_tool_messages():
     """With keep_last=0, tool-call groups are fully included in to_compress — no orphans."""
     llm = _CapturingLLM("summary")
@@ -437,7 +414,6 @@ async def test_keep_last_zero_no_orphaned_tool_messages():
     assert state.messages[0].role == "system"
 
 
-@pytest.mark.unit
 async def test_orphaned_tool_call_removed_by_sanitize():
     """An orphaned ToolCallMessage is removed by _sanitize before the compression check."""
     llm = _CapturingLLM("summary")
@@ -462,7 +438,6 @@ async def test_orphaned_tool_call_removed_by_sanitize():
     assert all(not isinstance(m, ToolCallMessage) for m in state.messages)
 
 
-@pytest.mark.unit
 async def test_orphaned_tool_call_as_last_message_removed_by_sanitize():
     """A ToolCallMessage at the very end with no result is dropped by _sanitize."""
     llm = _CapturingLLM("summary")
@@ -486,7 +461,6 @@ async def test_orphaned_tool_call_as_last_message_removed_by_sanitize():
     assert all(not isinstance(m, ToolCallMessage) for m in state.messages)
 
 
-@pytest.mark.unit
 async def test_valid_tool_call_at_boundary_not_disturbed():
     """A ToolCallMessage at the start of keep that IS followed by its result is left alone."""
     llm = _CapturingLLM("summary")
@@ -528,7 +502,6 @@ def _make_parallel_tool_group(
     return tcm, results
 
 
-@pytest.mark.unit
 async def test_parallel_tool_calls_all_results_kept_intact():
     """ToolCallMessage with N calls followed by N results: entire group stays in keep."""
     llm = _CapturingLLM("summary")
@@ -554,7 +527,6 @@ async def test_parallel_tool_calls_all_results_kept_intact():
     )  # both results in keep
 
 
-@pytest.mark.unit
 async def test_parallel_tool_calls_partial_results_removed_by_sanitize():
     """ToolCallMessage with 2 calls but only 1 result: whole group dropped by _sanitize."""
     llm = _CapturingLLM("summary")
@@ -576,7 +548,6 @@ async def test_parallel_tool_calls_partial_results_removed_by_sanitize():
     assert not any(m.role == "tool" for m in state.messages)
 
 
-@pytest.mark.unit
 async def test_parallel_tool_calls_left_slide_keeps_full_group():
     """If the boundary bisects a parallel group's results, left-slide pulls the whole group into keep."""
     llm = _CapturingLLM("summary")
@@ -615,7 +586,6 @@ def _hook() -> HistoryCompressionHook:
     return HistoryCompressionHook(llm=_CapturingLLM(), max_messages=100)
 
 
-@pytest.mark.unit
 def test_sanitize_removes_orphaned_tool_call():
     messages = [
         Message(role="user", content="hi"),
@@ -626,7 +596,6 @@ def test_sanitize_removes_orphaned_tool_call():
     assert [m.content for m in result] == ["hi", "next"]
 
 
-@pytest.mark.unit
 def test_sanitize_removes_lone_trailing_tool_call():
     messages = [
         Message(role="user", content="hi"),
@@ -636,7 +605,6 @@ def test_sanitize_removes_lone_trailing_tool_call():
     assert result == [messages[0]]
 
 
-@pytest.mark.unit
 def test_sanitize_preserves_complete_group():
     messages = [
         ToolCallMessage(tool_calls=[_tc()]),
@@ -646,7 +614,6 @@ def test_sanitize_preserves_complete_group():
     assert _hook()._sanitize(messages) == messages
 
 
-@pytest.mark.unit
 def test_sanitize_preserves_parallel_complete_group():
     messages = [
         ToolCallMessage(tool_calls=[_tc("a"), _tc("b")]),
@@ -656,7 +623,6 @@ def test_sanitize_preserves_parallel_complete_group():
     assert _hook()._sanitize(messages) == messages
 
 
-@pytest.mark.unit
 def test_sanitize_drops_partial_parallel_group():
     messages = [
         ToolCallMessage(tool_calls=[_tc("a"), _tc("b")]),
@@ -667,7 +633,6 @@ def test_sanitize_drops_partial_parallel_group():
     assert result == [messages[-1]]
 
 
-@pytest.mark.unit
 async def test_sanitize_runs_unconditionally_below_compression_threshold():
     """_sanitize fires even when history is well below the compression threshold."""
     llm = _CapturingLLM()
@@ -693,7 +658,6 @@ async def test_sanitize_runs_unconditionally_below_compression_threshold():
 # checkpoint, causing a 400 on the very next request.
 
 
-@pytest.mark.unit
 async def test_compression_context_not_orphaned_when_last_message_is_tool_result():
     """Compression after a tool call must not leave an orphaned TCM in the checkpoint.
 
@@ -723,7 +687,6 @@ async def test_compression_context_not_orphaned_when_last_message_is_tool_result
     ), "_compression_context must not contain an orphaned ToolCallMessage"
 
 
-@pytest.mark.unit
 async def test_compression_context_not_orphaned_with_parallel_tool_calls():
     """Same regression with parallel calls: dropping the last TCRM leaves TCM with only one result."""
     llm = _CapturingLLM("summary2")
@@ -749,7 +712,6 @@ async def test_compression_context_not_orphaned_with_parallel_tool_calls():
     assert not any(isinstance(m, ToolCallMessage) for m in state._compression_context)
 
 
-@pytest.mark.unit
 async def test_compression_context_keeps_complete_pair_when_last_is_non_tool():
     """When the last kept message is NOT a tool result, a complete pair stays in the checkpoint."""
     llm = _CapturingLLM("summary")

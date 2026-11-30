@@ -14,7 +14,6 @@ from ant_ai.workflow.visualize import (  # noqa: E402
 from ant_ai.workflow.workflow import Workflow  # noqa: E402
 
 
-@pytest.mark.integration
 @pytest.mark.graphviz
 def test_build_workflow_graph_renders_svg(noop_workflow: Workflow):
     svg = build_workflow_graph(noop_workflow).pipe(format="svg").decode()
@@ -24,7 +23,6 @@ def test_build_workflow_graph_renders_svg(noop_workflow: Workflow):
     assert "A" in svg
 
 
-@pytest.mark.integration
 @pytest.mark.graphviz
 def test_build_workflow_graph_conditional_renders_svg(conditional_workflow: Workflow):
     svg = build_workflow_graph(conditional_workflow).pipe(format="svg").decode()
@@ -32,7 +30,6 @@ def test_build_workflow_graph_conditional_renders_svg(conditional_workflow: Work
     assert "diamond" in svg.lower() or "polygon" in svg
 
 
-@pytest.mark.integration
 @pytest.mark.graphviz
 def test_parse_plain_extracts_node_positions(noop_workflow: Workflow):
     plain = build_workflow_graph(noop_workflow).pipe(format="plain").decode()
@@ -49,7 +46,6 @@ def test_parse_plain_extracts_node_positions(noop_workflow: Workflow):
         assert info["h"] > 0
 
 
-@pytest.mark.integration
 @pytest.mark.graphviz
 def test_parse_plain_extracts_node_labels(noop_workflow: Workflow):
     plain = build_workflow_graph(noop_workflow).pipe(format="plain").decode()
@@ -59,7 +55,6 @@ def test_parse_plain_extracts_node_labels(noop_workflow: Workflow):
     assert nodes["A"]["label"] == "A"
 
 
-@pytest.mark.integration
 @pytest.mark.graphviz
 def test_parse_plain_extracts_node_shapes(noop_workflow: Workflow):
     plain = build_workflow_graph(noop_workflow).pipe(format="plain").decode()
@@ -69,7 +64,6 @@ def test_parse_plain_extracts_node_shapes(noop_workflow: Workflow):
     assert nodes["A"]["shape"] == "rectangle"
 
 
-@pytest.mark.integration
 @pytest.mark.graphviz
 def test_parse_plain_extracts_edges(noop_workflow: Workflow):
     plain = build_workflow_graph(noop_workflow).pipe(format="plain").decode()
@@ -80,7 +74,6 @@ def test_parse_plain_extracts_edges(noop_workflow: Workflow):
     assert ("A", "END") in pairs
 
 
-@pytest.mark.integration
 @pytest.mark.graphviz
 def test_parse_plain_marks_dashed_edges_for_conditional(conditional_workflow: Workflow):
     plain = build_workflow_graph(conditional_workflow).pipe(format="plain").decode()
@@ -91,7 +84,6 @@ def test_parse_plain_marks_dashed_edges_for_conditional(conditional_workflow: Wo
     )
 
 
-@pytest.mark.integration
 @pytest.mark.graphviz
 def test_render_workflow_png(noop_workflow: Workflow, tmp_path: Path):
     out = render_workflow(noop_workflow, tmp_path / "wf", format="png")
@@ -100,7 +92,6 @@ def test_render_workflow_png(noop_workflow: Workflow, tmp_path: Path):
     assert out.stat().st_size > 0
 
 
-@pytest.mark.integration
 @pytest.mark.graphviz
 def test_render_workflow_svg(noop_workflow: Workflow, tmp_path: Path):
     out = render_workflow(noop_workflow, tmp_path / "wf", format="svg")
@@ -108,7 +99,6 @@ def test_render_workflow_svg(noop_workflow: Workflow, tmp_path: Path):
     assert "<svg" in out.read_text()
 
 
-@pytest.mark.integration
 @pytest.mark.graphviz
 def test_render_workflow_pdf(noop_workflow: Workflow, tmp_path: Path):
     out = render_workflow(noop_workflow, tmp_path / "wf", format="pdf")
@@ -117,7 +107,6 @@ def test_render_workflow_pdf(noop_workflow: Workflow, tmp_path: Path):
     assert out.stat().st_size > 0
 
 
-@pytest.mark.integration
 @pytest.mark.graphviz
 def test_render_workflow_jpg(noop_workflow: Workflow, tmp_path: Path):
     out = render_workflow(noop_workflow, tmp_path / "wf", format="jpg")
@@ -125,7 +114,6 @@ def test_render_workflow_jpg(noop_workflow: Workflow, tmp_path: Path):
     assert out.stat().st_size > 0
 
 
-@pytest.mark.integration
 @pytest.mark.graphviz
 def test_render_workflow_latex_writes_tex(noop_workflow: Workflow, tmp_path: Path):
     out = render_workflow(noop_workflow, tmp_path / "wf", format="latex")
@@ -139,7 +127,6 @@ def test_render_workflow_latex_writes_tex(noop_workflow: Workflow, tmp_path: Pat
     assert r"\draw" in tex
 
 
-@pytest.mark.integration
 @pytest.mark.graphviz
 def test_render_workflow_latex_contains_all_nodes(
     noop_workflow: Workflow, tmp_path: Path
@@ -150,7 +137,6 @@ def test_render_workflow_latex_contains_all_nodes(
     assert "A" in tex
 
 
-@pytest.mark.integration
 @pytest.mark.graphviz
 def test_render_workflow_latex_correct_shapes(noop_workflow: Workflow, tmp_path: Path):
     tex = render_workflow(noop_workflow, tmp_path / "wf", format="latex").read_text()
@@ -158,7 +144,6 @@ def test_render_workflow_latex_correct_shapes(noop_workflow: Workflow, tmp_path:
     assert "rectangle" in tex
 
 
-@pytest.mark.integration
 @pytest.mark.graphviz
 def test_render_workflow_latex_conditional(
     conditional_workflow: Workflow, tmp_path: Path
@@ -171,14 +156,12 @@ def test_render_workflow_latex_conditional(
     assert "diamond" in tex
 
 
-@pytest.mark.integration
 @pytest.mark.graphviz
 def test_render_workflow_respects_lr_rankdir(noop_workflow: Workflow, tmp_path: Path):
     out = render_workflow(noop_workflow, tmp_path / "wf_lr", format="svg", rankdir="LR")
     assert "<svg" in out.read_text()
 
 
-@pytest.mark.integration
 @pytest.mark.graphviz
 def test_render_workflow_extension_replaced(noop_workflow: Workflow, tmp_path: Path):
     out = render_workflow(noop_workflow, tmp_path / "wf.txt", format="png")

@@ -26,7 +26,6 @@ def structlog_sink():
     obs.configure(previous)
 
 
-@pytest.mark.unit
 async def test_span_yields_handle_with_update():
     """`llm_step`/`tool_step` call `update()` on whatever the span yields."""
     sink = StructlogSink()
@@ -36,7 +35,6 @@ async def test_span_yields_handle_with_update():
         span.update(output="pong", level="DEFAULT")
 
 
-@pytest.mark.unit
 async def test_tool_call_succeeds_with_structlog_sink(structlog_sink):
     msg = ToolCallMessage.model_validate(
         {

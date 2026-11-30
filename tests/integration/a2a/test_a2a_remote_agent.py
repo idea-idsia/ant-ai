@@ -41,7 +41,6 @@ async def a2a_tool(codegen_agent_server: str) -> A2AAgentTool:
     return tool
 
 
-@pytest.mark.integration
 @pytest.mark.a2a
 async def test_from_config_initializes_tool(a2a_tool: A2AAgentTool) -> None:
     assert a2a_tool._agent_card is not None
@@ -58,7 +57,6 @@ async def test_from_config_initializes_tool(a2a_tool: A2AAgentTool) -> None:
     assert a2a_tool.is_namespace is False
 
 
-@pytest.mark.integration
 @pytest.mark.a2a
 async def test_sending_message_roundtrip(a2a_tool: A2AAgentTool) -> None:
     request_text = "ping"

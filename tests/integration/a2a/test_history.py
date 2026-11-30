@@ -148,14 +148,12 @@ async def _assert_conversations_are_isolated(
     )
 
 
-@pytest.mark.integration
 @pytest.mark.a2a
 async def test_resume_continues_history(single_agent_hive, scripted_llm):
     """Turn 2 with reference_task_ids=[task_1_id] sees Q1+A1 in LLM messages."""
     await _assert_resume_continues_history(single_agent_hive["port"], scripted_llm)
 
 
-@pytest.mark.integration
 @pytest.mark.a2a
 async def test_fresh_request_has_no_history(single_agent_hive, scripted_llm):
     """A new message with no reference_task_ids always starts with a clean slate.
@@ -184,7 +182,6 @@ async def test_fresh_request_has_no_history(single_agent_hive, scripted_llm):
     )
 
 
-@pytest.mark.integration
 @pytest.mark.a2a
 async def test_context_id_alone_does_not_carry_history(single_agent_hive, scripted_llm):
     """Reusing a context_id without reference_task_ids does NOT restore history.
@@ -207,7 +204,6 @@ async def test_context_id_alone_does_not_carry_history(single_agent_hive, script
     )
 
 
-@pytest.mark.integration
 @pytest.mark.a2a
 async def test_nonexistent_reference_task_id_is_ignored(
     single_agent_hive, scripted_llm
@@ -234,7 +230,6 @@ async def test_nonexistent_reference_task_id_is_ignored(
     )
 
 
-@pytest.mark.integration
 @pytest.mark.a2a
 async def test_conversations_are_isolated(single_agent_hive, scripted_llm):
     """Two separate context_ids do not bleed history into each other."""
@@ -243,7 +238,6 @@ async def test_conversations_are_isolated(single_agent_hive, scripted_llm):
     )
 
 
-@pytest.mark.integration
 @pytest.mark.a2a
 async def test_message_count_grows_linearly(single_agent_hive, scripted_llm):
     """Message count grows by exactly +2 per turn (no doubling).
@@ -270,7 +264,6 @@ async def test_message_count_grows_linearly(single_agent_hive, scripted_llm):
     )
 
 
-@pytest.mark.integration
 @pytest.mark.a2a
 async def test_history_is_in_chronological_order(single_agent_hive, scripted_llm):
     """Messages from earlier turns appear before messages from later turns.
@@ -309,7 +302,6 @@ async def test_history_is_in_chronological_order(single_agent_hive, scripted_llm
     )
 
 
-@pytest.mark.integration
 @pytest.mark.a2a
 async def test_history_is_in_chronological_order_when_every_earlier_turn_is_referenced(
     single_agent_hive, scripted_llm
@@ -395,7 +387,6 @@ async def test_shared_ancestor_task_is_not_duplicated(single_agent_hive, scripte
     )
 
 
-@pytest.mark.integration
 @pytest.mark.a2a
 async def test_explicit_multi_reference_merges_two_chains(
     single_agent_hive, scripted_llm
@@ -426,7 +417,6 @@ async def test_explicit_multi_reference_merges_two_chains(
     assert "CHAIN_Y question." in merge_text, "CHAIN_Y not present in merged history"
 
 
-@pytest.mark.integration
 @pytest.mark.a2a
 @pytest.mark.postgres
 async def test_postgres_resume_continues_history(pg_hive, scripted_llm):
@@ -434,7 +424,6 @@ async def test_postgres_resume_continues_history(pg_hive, scripted_llm):
     await _assert_resume_continues_history(pg_hive["port"], scripted_llm)
 
 
-@pytest.mark.integration
 @pytest.mark.a2a
 @pytest.mark.postgres
 async def test_postgres_conversations_are_isolated(pg_hive, scripted_llm):
@@ -444,7 +433,6 @@ async def test_postgres_conversations_are_isolated(pg_hive, scripted_llm):
     )
 
 
-@pytest.mark.integration
 @pytest.mark.a2a
 @pytest.mark.postgres
 async def test_postgres_history_survives_server_restart(
@@ -509,7 +497,6 @@ async def test_postgres_history_survives_server_restart(
     )
 
 
-@pytest.mark.integration
 @pytest.mark.a2a
 async def test_tool_call_structure_preserved_in_history(scripted_llm):
     """After a tool-calling turn, the next turn receives ToolCallMessage and
@@ -621,7 +608,6 @@ def _install_streaming_text_dispatch(scripted_llm, parts: list[str]) -> None:
     scripted_llm.install(dispatch)
 
 
-@pytest.mark.integration
 @pytest.mark.a2a
 async def test_streamed_turn_produces_single_clean_history_message(
     streaming_agent_hive, scripted_llm
@@ -729,7 +715,6 @@ def _install_streaming_tool_call_dispatch(
     scripted_llm.install(dispatch)
 
 
-@pytest.mark.integration
 @pytest.mark.a2a
 async def test_streamed_tool_call_turn_preserves_structure_in_history(
     streaming_agent_hive, scripted_llm
@@ -846,7 +831,6 @@ def _make_compression_colony(
     return colony, sock
 
 
-@pytest.mark.integration
 @pytest.mark.a2a
 async def test_compression_bounds_message_count_across_turns(scripted_llm):
     """History compression is durable across A2A turns.
@@ -897,7 +881,6 @@ async def test_compression_bounds_message_count_across_turns(scripted_llm):
     )
 
 
-@pytest.mark.integration
 @pytest.mark.a2a
 async def test_compression_checkpoint_supersedes_older_checkpoints(scripted_llm):
     """When compression fires multiple times, the newest checkpoint wins.
@@ -997,7 +980,6 @@ async def _ask_and_get_task(client: A2AClient, message: str, **kwargs) -> str:
     return asked[-1].task_id
 
 
-@pytest.mark.integration
 @pytest.mark.a2a
 async def test_answer_continues_the_task_that_asked(scripted_llm):
     """A message sent with the `task_id` of a task waiting on input continues
@@ -1028,7 +1010,6 @@ async def test_answer_continues_the_task_that_asked(scripted_llm):
     assert text.count("Lugano") == 1
 
 
-@pytest.mark.integration
 @pytest.mark.a2a
 async def test_continued_task_keeps_the_turns_it_references(scripted_llm):
     """A task that asked on a later turn still sees the earlier turns it
@@ -1055,7 +1036,6 @@ async def test_continued_task_keeps_the_turns_it_references(scripted_llm):
     assert "Which city?" in text
 
 
-@pytest.mark.integration
 @pytest.mark.a2a
 async def test_new_task_referencing_a_task_that_asked_sees_the_question(
     scripted_llm,

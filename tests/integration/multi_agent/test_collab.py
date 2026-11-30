@@ -10,7 +10,6 @@ CALLER_SYS = "You are a caller"
 RESPONDER_SYS = "You are a responder"
 
 
-@pytest.mark.integration
 @pytest.mark.multi_agent
 async def test_caller_delegates_to_responder(two_agent_hive, scripted_llm):
     """
@@ -59,7 +58,6 @@ async def test_caller_delegates_to_responder(two_agent_hive, scripted_llm):
     assert "Paris" in final_events[-1].content
 
 
-@pytest.mark.integration
 @pytest.mark.multi_agent
 async def test_responder_is_not_called_when_caller_answers_directly(
     two_agent_hive, scripted_llm
@@ -93,7 +91,6 @@ async def test_responder_is_not_called_when_caller_answers_directly(
     )
 
 
-@pytest.mark.integration
 @pytest.mark.multi_agent
 async def test_delegation_result_appears_in_caller_context(
     two_agent_hive, scripted_llm

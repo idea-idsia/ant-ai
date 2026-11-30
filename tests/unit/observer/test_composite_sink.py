@@ -3,8 +3,6 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock
 
-import pytest
-
 from ant_ai.observer.composite import CompositeSink
 
 
@@ -21,7 +19,6 @@ def _make_mock_sink():
     return sink
 
 
-@pytest.mark.unit
 async def test_event_fans_out_to_all_sinks():
     s1, s2 = _make_mock_sink(), _make_mock_sink()
     composite = CompositeSink([s1, s2])
@@ -32,7 +29,6 @@ async def test_event_fans_out_to_all_sinks():
     s2.event.assert_called_once_with("test.event", x=1)
 
 
-@pytest.mark.unit
 async def test_event_continues_if_one_sink_raises():
     s1 = _make_mock_sink()
     s1.event = AsyncMock(side_effect=RuntimeError("sink 1 broken"))
@@ -45,7 +41,6 @@ async def test_event_continues_if_one_sink_raises():
     s2.event.assert_called_once()
 
 
-@pytest.mark.unit
 async def test_exception_fans_out_to_all_sinks():
     s1, s2 = _make_mock_sink(), _make_mock_sink()
     composite = CompositeSink([s1, s2])
@@ -57,7 +52,6 @@ async def test_exception_fans_out_to_all_sinks():
     s2.exception.assert_called_once_with("test.error", err, k="v")
 
 
-@pytest.mark.unit
 async def test_exception_continues_if_one_sink_raises():
     s1 = _make_mock_sink()
     s1.exception = AsyncMock(side_effect=RuntimeError("sink 1 broken"))
@@ -70,7 +64,6 @@ async def test_exception_continues_if_one_sink_raises():
     s2.exception.assert_called_once()
 
 
-@pytest.mark.unit
 async def test_span_enters_all_sink_spans():
     entered: list[str] = []
 
@@ -98,14 +91,12 @@ async def test_span_enters_all_sink_spans():
     assert "s2" in entered
 
 
-@pytest.mark.unit
 async def test_span_with_empty_sinks_list_does_not_raise():
     composite = CompositeSink([])
     async with composite.span("test.span"):
         pass
 
 
-@pytest.mark.unit
 async def test_span_yields_handle_whose_update_reaches_every_sink():
     """The yielded object must carry `update()` to all sinks.
 
@@ -140,7 +131,6 @@ async def test_span_yields_handle_whose_update_reaches_every_sink():
     ]
 
 
-@pytest.mark.unit
 async def test_span_update_continues_if_one_sink_raises():
     seen: list[str] = []
 
@@ -170,7 +160,6 @@ async def test_span_update_continues_if_one_sink_raises():
     assert seen == ["s2"]
 
 
-@pytest.mark.unit
 async def test_span_with_empty_sinks_still_yields_an_updatable_handle():
     composite = CompositeSink([])
     async with composite.span("llm") as span:

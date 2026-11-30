@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import pytest
 from pydantic import BaseModel, model_serializer
 
 from ant_ai.agent.agent import Agent
@@ -53,7 +52,6 @@ def _agent_with_tool(llm) -> Agent:
     return Agent(name="test-agent", system_prompt="sys", llm=llm, tools=[_LookupTool()])
 
 
-@pytest.mark.unit
 async def test_no_schema_llm_called_once():
     call_count = 0
 
@@ -71,7 +69,6 @@ async def test_no_schema_llm_called_once():
     assert result == "plain text answer"
 
 
-@pytest.mark.unit
 async def test_with_schema_no_tools_llm_called_once():
     """No-tools agent: response_format is injected natively — only one LLM call."""
     call_count = 0
@@ -95,7 +92,6 @@ async def test_with_schema_no_tools_llm_called_once():
     assert parsed.country == "Japan"
 
 
-@pytest.mark.unit
 async def test_with_schema_no_tools_passes_response_format_to_llm():
     """When act_step is None, LLM receives response_format on the first (and only) call."""
     received_formats: list = []
@@ -113,7 +109,6 @@ async def test_with_schema_no_tools_passes_response_format_to_llm():
     assert received_formats[0] is Location
 
 
-@pytest.mark.unit
 async def test_with_tools_and_schema_repair_call_when_free_text():
     """With tools present, if LLM returns free text on final step, a repair call is made."""
     call_count = 0
@@ -140,7 +135,6 @@ async def test_with_tools_and_schema_repair_call_when_free_text():
     assert parsed.city == "Tokyo"
 
 
-@pytest.mark.unit
 async def test_with_tools_and_schema_skips_repair_when_json_valid():
     """With tools present, if LLM already returns valid JSON, no repair call is needed."""
     call_count = 0
@@ -165,7 +159,6 @@ async def test_with_tools_and_schema_skips_repair_when_json_valid():
     assert parsed.city == "Tokyo"
 
 
-@pytest.mark.unit
 async def test_structuring_call_receives_final_answer_as_input():
     """The repair/structuring call gets only the free-text answer as input, not the full history."""
     calls: list[dict] = []
@@ -199,7 +192,6 @@ async def test_structuring_call_receives_final_answer_as_input():
     assert not any("What city?" in (c or "") for c in structuring_contents)
 
 
-@pytest.mark.unit
 async def test_structuring_call_has_no_tools():
     """The repair/structuring call is sent without tools and with response_format set."""
     calls: list[dict] = []
@@ -223,7 +215,6 @@ async def test_structuring_call_has_no_tools():
     assert calls[2]["response_format"] is Location
 
 
-@pytest.mark.unit
 async def test_structured_output_after_tool_call():
     """Full tool → reasoning → repair flow with location schema."""
     call_count = 0
@@ -255,7 +246,6 @@ async def test_structured_output_after_tool_call():
     assert parsed.country == "Norway"
 
 
-@pytest.mark.unit
 async def test_final_answer_event_contains_structured_json():
     """FinalAnswerEvent content is valid JSON matching the schema."""
     call_count = 0

@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import pytest
-
 from ant_ai.core.message import Message, ToolCall, ToolFunction
 from ant_ai.core.result import (
     LLMOutput,
@@ -55,7 +53,6 @@ def _tool_result() -> StepResult:
     )
 
 
-@pytest.mark.unit
 async def test_pass_when_judge_approves():
     hook = LLMGuardrailHook(
         judge_llm=_StubJudgeLLM('{"passed": true}'), criteria="be nice"
@@ -64,7 +61,6 @@ async def test_pass_when_judge_approves():
     assert isinstance(decision, PostModelPass)
 
 
-@pytest.mark.unit
 async def test_retry_when_judge_rejects():
     judge = _StubJudgeLLM('{"passed": false, "reason": "contains banned content"}')
     hook = LLMGuardrailHook(judge_llm=judge, criteria="no banned content")
@@ -73,7 +69,6 @@ async def test_retry_when_judge_rejects():
     assert decision.reason == "contains banned content"
 
 
-@pytest.mark.unit
 async def test_block_mode_returns_post_model_block():
     judge = _StubJudgeLLM('{"passed": false, "reason": "off topic"}')
     hook = LLMGuardrailHook(judge_llm=judge, criteria="stay on topic", on_fail="block")
@@ -82,7 +77,6 @@ async def test_block_mode_returns_post_model_block():
     assert decision.reason == "off topic"
 
 
-@pytest.mark.unit
 async def test_retry_reason_falls_back_when_no_reason_given():
     judge = _StubJudgeLLM('{"passed": false}')
     hook = LLMGuardrailHook(judge_llm=judge, criteria="be nice")
@@ -91,7 +85,6 @@ async def test_retry_reason_falls_back_when_no_reason_given():
     assert decision.reason == "LLM guardrail check failed"
 
 
-@pytest.mark.unit
 async def test_retry_when_judge_call_raises():
     hook = LLMGuardrailHook(judge_llm=_RaisingJudgeLLM(), criteria="be nice")
     decision = await hook.after_model(_llm_result("some text"), ctx=None)
@@ -99,7 +92,6 @@ async def test_retry_when_judge_call_raises():
     assert "LLM guardrail judge error" in decision.reason
 
 
-@pytest.mark.unit
 async def test_retry_when_judge_returns_invalid_json():
     hook = LLMGuardrailHook(judge_llm=_StubJudgeLLM("not json"), criteria="be nice")
     decision = await hook.after_model(_llm_result("some text"), ctx=None)
@@ -107,7 +99,6 @@ async def test_retry_when_judge_returns_invalid_json():
     assert "LLM guardrail judge error" in decision.reason
 
 
-@pytest.mark.unit
 async def test_retry_when_judge_returns_valid_json_missing_passed_field():
     """Valid JSON that fails GuardrailVerdict schema validation, distinct from
     the invalid-JSON case above: this fails at model_validate_json's schema
@@ -120,7 +111,6 @@ async def test_retry_when_judge_returns_valid_json_missing_passed_field():
     assert "LLM guardrail judge error" in decision.reason
 
 
-@pytest.mark.unit
 async def test_judge_called_with_response_format_and_criteria_in_prompt():
     judge = _StubJudgeLLM('{"passed": true}')
     hook = LLMGuardrailHook(judge_llm=judge, criteria="no medical advice")
@@ -134,7 +124,6 @@ async def test_judge_called_with_response_format_and_criteria_in_prompt():
     assert "here is some text" in joined
 
 
-@pytest.mark.unit
 async def test_skips_empty_raw_with_no_tool_calls():
     judge = _StubJudgeLLM('{"passed": false, "reason": "should not be called"}')
     hook = LLMGuardrailHook(judge_llm=judge, criteria="be nice")
@@ -147,7 +136,6 @@ async def test_skips_empty_raw_with_no_tool_calls():
     assert judge.calls == []
 
 
-@pytest.mark.unit
 async def test_judges_tool_call_arguments_when_raw_empty():
     judge = _StubJudgeLLM('{"passed": false, "reason": "leaked secret"}')
     hook = LLMGuardrailHook(judge_llm=judge, criteria="no secrets")
@@ -167,7 +155,6 @@ async def test_judges_tool_call_arguments_when_raw_empty():
     assert decision.reason == "leaked secret"
 
 
-@pytest.mark.unit
 async def test_skips_non_llm_output():
     judge = _StubJudgeLLM('{"passed": false, "reason": "should not be called"}')
     hook = LLMGuardrailHook(judge_llm=judge, criteria="be nice")
@@ -176,7 +163,6 @@ async def test_skips_non_llm_output():
     assert judge.calls == []
 
 
-@pytest.mark.unit
 async def test_subclass_overriding_build_judge_messages():
     class CustomGuardrail(LLMGuardrailHook):
         def build_judge_messages(self, raw: str) -> list[Message]:
