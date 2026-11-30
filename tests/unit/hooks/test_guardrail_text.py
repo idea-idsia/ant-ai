@@ -1,59 +1,54 @@
 from __future__ import annotations
 
-from ant_ai.core.message import ToolCall, ToolFunction
-from ant_ai.core.result import (
-    LLMOutput,
-    StepResult,
-    ToolOutput,
-    Transition,
-    TransitionAction,
-)
-from ant_ai.hooks._guardrail_text import model_output_text
+import pytest
+
+from ant_ai.hooks import PostModelPass, PostModelRetry
+from ant_ai.hooks._guardrail_text import TextGuardrailHook
+from tests.fakes import llm_result, tool_result
 
 
-def _llm_result(raw: str, tool_calls: tuple[ToolCall, ...] = ()) -> StepResult:
-    return StepResult(
-        output=LLMOutput(raw=raw, tool_calls=tool_calls),
-        transition=Transition(action=TransitionAction.CONTINUE),
-    )
+class _Recording(TextGuardrailHook):
+    """Rejects any text containing "bad" and records what it was asked to judge."""
+
+    def __init__(self) -> None:
+        self.judged: list[str] = []
+
+    async def check_text(self, text):
+        self.judged.append(text)
+        return PostModelRetry(reason="bad") if "bad" in text else None
 
 
-def _tool_call(name: str, arguments: str, call_id: str = "c1") -> ToolCall:
-    return ToolCall(id=call_id, function=ToolFunction(name=name, arguments=arguments))
-
-
-def test_returns_raw_when_present():
-    assert model_output_text(_llm_result("hello")) == "hello"
-
-
-def test_whitespace_only_raw_falls_back_to_tool_calls():
-    tc = _tool_call("my_tool", '{"a": 1}')
-    result = _llm_result("   \n\t  ", tool_calls=(tc,))
-    assert model_output_text(result) == '{"a": 1}'
-
-
-def test_whitespace_only_raw_with_no_tool_calls_returns_none():
-    assert model_output_text(_llm_result("   ")) is None
-
-
-def test_empty_raw_with_no_tool_calls_returns_none():
-    assert model_output_text(_llm_result("")) is None
-
-
-def test_multiple_tool_calls_are_joined_with_newline():
-    tcs = (
-        _tool_call("tool_a", '{"path": "a.py"}', call_id="c1"),
-        _tool_call("tool_b", '{"path": "b.py"}', call_id="c2"),
-    )
-    result = _llm_result("", tool_calls=tcs)
-    assert model_output_text(result) == '{"path": "a.py"}\n{"path": "b.py"}'
-
-
-def test_non_llm_output_returns_none():
-    result = StepResult(
-        output=ToolOutput(
-            results=({"tool_call_id": "c1", "name": "my_tool", "content": "ok"},)
+@pytest.mark.parametrize(
+    ("result", "judged"),
+    [
+        (llm_result("hello"), ["hello"]),
+        (llm_result("  \n\t ", '{"a": 1}'), ['{"a": 1}']),
+        (
+            llm_result("", '{"path": "a.py"}', '{"path": "b.py"}'),
+            ['{"path": "a.py"}\n{"path": "b.py"}'],
         ),
-        transition=Transition(action=TransitionAction.CONTINUE),
-    )
-    assert model_output_text(result) is None
+        (llm_result("text wins", '{"a": 1}'), ["text wins"]),
+        (llm_result(""), []),
+        (llm_result("   "), []),
+        (tool_result(), []),
+    ],
+    ids=[
+        "raw-text",
+        "blank-raw-falls-back-to-tool-args",
+        "tool-args-joined",
+        "raw-preferred-over-tool-args",
+        "empty",
+        "whitespace-only",
+        "tool-step",
+    ],
+)
+async def test_judges_model_text_or_tool_arguments(result, judged):
+    hook = _Recording()
+
+    assert await hook.after_model(result, ctx=None) == PostModelPass(result=result)
+    assert hook.judged == judged
+
+
+async def test_rejection_from_check_text_is_the_decision():
+    decision = await _Recording().after_model(llm_result("", '{"x": "bad"}'), ctx=None)
+    assert decision == PostModelRetry(reason="bad")

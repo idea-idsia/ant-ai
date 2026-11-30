@@ -1,329 +1,213 @@
 from __future__ import annotations
 
-from unittest.mock import MagicMock
+from contextlib import contextmanager
 
 import pytest
 
 from ant_ai.observer import obs
 from ant_ai.observer.integrations.langfuse import LangfuseSink
+from tests.unit.observer.support import FakeLangfuse
 
 
-def make_observation(name: str = "obs") -> MagicMock:
-    mock = MagicMock(name=name)
-    mock.update = MagicMock()
-    mock.end = MagicMock()
-    mock.trace_id = f"trace-{name}"
-    return mock
-
-
-def make_cm(obs_mock: MagicMock) -> MagicMock:
-    """Context manager mock whose __exit__ ends the wrapped observation."""
-    cm = MagicMock()
-    cm.__enter__ = MagicMock(return_value=obs_mock)
-
-    def _exit(*args):
-        obs_mock.end()
-        return False
-
-    cm.__exit__ = MagicMock(side_effect=_exit)
-    return cm
-
-
-def make_langfuse_mock(*observations: MagicMock) -> MagicMock:
-    """Langfuse client mock.
-
-    If *observations* are provided they are returned in order from
-    start_as_current_observation; otherwise the mock auto-generates values.
-    """
-    lf = MagicMock()
-    lf.flush = MagicMock()
-    if observations:
-        lf.start_as_current_observation.side_effect = [make_cm(o) for o in observations]
+@pytest.fixture
+def lf() -> FakeLangfuse:
+    lf = FakeLangfuse()
+    obs.configure(LangfuseSink(langfuse=lf))
     return lf
 
 
-@pytest.fixture(autouse=True)
-def reset_obs():
-    yield
-    obs.configure(None)
+def tree(lf: FakeLangfuse) -> list[tuple[str, str, dict]]:
+    return [(o.as_type, o.name, o.start) for o in lf.observations]
 
 
-async def test_workflow_start_creates_agent_observation():
-    root = make_observation("root")
-    lf = make_langfuse_mock(root)
-    sink = LangfuseSink(langfuse=lf)
-    obs.configure(sink)
-
-    await obs.event(
-        "workflow.start",
-        session_id="s1",
-        agent_name="my_agent",
-        start_at="START",
-        max_steps=10,
-        input="hello",
-    )
-
-    lf.start_as_current_observation.assert_called_once()
-    kwargs = lf.start_as_current_observation.call_args.kwargs
-    assert kwargs["as_type"] == "agent"
-    assert kwargs["name"] == "my_agent"
-    assert kwargs["input"] == "hello"
-    assert kwargs["metadata"]["start_at"] == "START"
-    assert kwargs["metadata"]["max_steps"] == 10
-    assert sink.last_trace_id == "trace-root"
+async def _start(**fields) -> None:
+    await obs.event("workflow.start", session_id="s1", agent_name="a", **fields)
 
 
-async def test_node_start_creates_child_span():
-    root = make_observation("root")
-    node = make_observation("node")
-    lf = make_langfuse_mock(root, node)
-    sink = LangfuseSink(langfuse=lf)
-    obs.configure(sink)
-
-    await obs.event("workflow.start", session_id="s1", agent_name="a")
-    await obs.event("node.start", node="planner", run_step=1)
-
-    assert lf.start_as_current_observation.call_count == 2
-    kwargs = lf.start_as_current_observation.call_args_list[1].kwargs
-    assert kwargs["as_type"] == "span"
-    assert kwargs["name"] == "planner"
-    assert kwargs["metadata"]["run_step"] == 1
-
-
-async def test_node_end_ends_matching_node():
-    root = make_observation("root")
-    node = make_observation("node")
-    lf = make_langfuse_mock(root, node)
-    sink = LangfuseSink(langfuse=lf)
-    obs.configure(sink)
-
-    await obs.event("workflow.start", session_id="s1", agent_name="a")
+async def test_workflow_run_records_one_trace_with_node_spans(lf: FakeLangfuse):
+    await _start(start_at="START", max_steps=10, input="hello")
     await obs.event("node.start", node="planner", run_step=1)
     await obs.event("node.end", node="planner", run_step=1)
-
-    node.end.assert_called_once()
-
-
-async def test_node_error_updates_node_and_closes_workflow():
-    root = make_observation("root")
-    node = make_observation("node")
-    lf = make_langfuse_mock(root, node)
-    sink = LangfuseSink(langfuse=lf)
-    obs.configure(sink)
-
-    await obs.event("workflow.start", session_id="s1", agent_name="a")
-    await obs.event("node.start", node="B", run_step=1)
-
-    error = ValueError("boom")
-    await obs.exception("node.error", error, node="B", run_step=1)
-
-    node.update.assert_called_once_with(
-        level="ERROR",
-        status_message="boom",
-        metadata={"error_type": "ValueError"},
-    )
-    node.end.assert_called_once()
-
-    root.update.assert_called_once_with(
-        level="ERROR",
-        status_message="boom",
-        metadata={"error_type": "ValueError"},
-    )
-    root.end.assert_called_once()
-    lf.flush.assert_called_once()
-
-
-async def test_workflow_end_updates_root_output_ends_root_and_flushes():
-    root = make_observation("root")
-    lf = make_langfuse_mock(root)
-    sink = LangfuseSink(langfuse=lf)
-    obs.configure(sink)
-
-    await obs.event("workflow.start", session_id="s1", agent_name="a")
+    await obs.event("node.edge.static", src="planner", dst="router")
+    await obs.event("node.start", node="router", run_step=1, input="planner")
+    await obs.event("node.end", node="router", run_step=1, output="END")
     await obs.event("workflow.end", output="4", steps=3, finish_reason="done")
 
-    root.update.assert_called_once_with(
-        output="4", metadata={"steps": 3, "finish_reason": "done"}
-    )
-    root.end.assert_called_once()
-    lf.flush.assert_called_once()
+    assert tree(lf) == [
+        (
+            "agent",
+            "a",
+            {"input": "hello", "metadata": {"start_at": "START", "max_steps": 10}},
+        ),
+        ("span", "planner", {"metadata": {"run_step": 1}}),
+        ("span", "router", {"input": "planner", "metadata": {"run_step": 1}}),
+    ]
+    assert lf["planner"].updates == []
+    assert lf["router"].updates == [{"output": "END"}]
+    assert lf["a"].updates == [
+        {"output": "4", "metadata": {"steps": 3, "finish_reason": "done"}}
+    ]
+    assert all(o.ended for o in lf.observations)
+    assert lf.flushes == 1
 
 
-async def test_workflow_end_closes_open_node_then_root():
-    root = make_observation("root")
-    node = make_observation("node")
-    lf = make_langfuse_mock(root, node)
-    sink = LangfuseSink(langfuse=lf)
-    obs.configure(sink)
-
-    await obs.event("workflow.start", session_id="s1", agent_name="a")
+@pytest.mark.parametrize(
+    ("event", "fields", "root_updates"),
+    [
+        ("workflow.end", {"output": "done"}, [{"output": "done"}]),
+        ("workflow.end", {"steps": 3}, [{"metadata": {"steps": 3}}]),
+        ("workflow.end", {}, []),
+        ("workflow.max_steps", {"max_steps": 10}, [{"metadata": {"max_steps": 10}}]),
+    ],
+    ids=["output", "metadata-only", "nothing", "max-steps"],
+)
+async def test_end_of_run_closes_open_spans_and_flushes(
+    lf, event, fields, root_updates
+):
+    await _start()
     await obs.event("node.start", node="planner", run_step=1)
-    await obs.event("workflow.end", output="done")
+    await obs.event(event, **fields)
 
-    root.update.assert_any_call(output="done")
-    node.end.assert_called_once()
-    root.end.assert_called_once()
-    lf.flush.assert_called_once()
-
-
-async def test_workflow_end_without_output_does_not_write_output():
-    root = make_observation("root")
-    lf = make_langfuse_mock(root)
-    sink = LangfuseSink(langfuse=lf)
-    obs.configure(sink)
-
-    await obs.event("workflow.start", session_id="s1", agent_name="a")
-    await obs.event("workflow.end", steps=3)
-
-    assert not any("output" in call.kwargs for call in root.update.call_args_list)
-    root.end.assert_called_once()
-    lf.flush.assert_called_once()
+    assert lf["a"].updates == root_updates
+    assert [o.ended for o in lf.observations] == [True, True]
+    assert lf.flushes == 1
 
 
-async def test_node_edge_event_does_not_mutate_root_or_current_observation():
-    root = make_observation("root")
-    node = make_observation("node")
-    lf = make_langfuse_mock(root, node)
-    sink = LangfuseSink(langfuse=lf)
-    obs.configure(sink)
+async def test_fatal_node_error_marks_node_and_trace_and_ends_the_run(lf: FakeLangfuse):
+    await _start()
+    await obs.event("node.start", node="B", run_step=1)
+    await obs.exception("node.error", ValueError("boom"), node="B", run_step=1)
 
-    await obs.event("workflow.start", session_id="s1", agent_name="a")
-    await obs.event("node.start", node="node_b", run_step=2)
-    await obs.event("node.end", node="node_b", run_step=2)
-    await obs.event("node.edge.static", src="node_b", dst="END")
-
-    root.update.assert_not_called()
-    node.update.assert_not_called()
-
-
-async def test_span_llm_creates_generation_on_current_parent():
-    root = make_observation("root")
-    gen = make_observation("generation")
-    lf = make_langfuse_mock(root, gen)
-    sink = LangfuseSink(langfuse=lf)
-    obs.configure(sink)
-
-    await obs.event("workflow.start", session_id="s1", agent_name="a")
-
-    async with obs.span("llm", input="prompt", model="gpt-test", messages=5):
-        pass
-
-    assert lf.start_as_current_observation.call_count == 2
-    kwargs = lf.start_as_current_observation.call_args_list[1].kwargs
-    assert kwargs["as_type"] == "generation"
-    assert kwargs["name"] == "llm"
-    assert kwargs["input"] == "prompt"
-    assert kwargs["model"] == "gpt-test"
-    assert kwargs["metadata"]["messages"] == 5
-    gen.end.assert_called_once()
+    error = {
+        "level": "ERROR",
+        "status_message": "boom",
+        "metadata": {"error_type": "ValueError"},
+    }
+    assert lf["B"].updates == [error]
+    assert lf["a"].updates == [error]
+    assert [o.ended for o in lf.observations] == [True, True]
+    assert lf.flushes == 1
 
 
-async def test_span_tool_creates_tool_observation():
-    root = make_observation("root")
-    tool = make_observation("tool")
-    lf = make_langfuse_mock(root, tool)
-    sink = LangfuseSink(langfuse=lf)
-    obs.configure(sink)
+async def test_step_error_annotates_the_current_node_only(lf: FakeLangfuse):
+    await _start()
+    await obs.event("node.start", node="planner", run_step=1)
+    await obs.exception(
+        "step.error", RuntimeError("bad step"), node="planner", run_step=1
+    )
 
-    await obs.event("workflow.start", session_id="s1", agent_name="a")
-
-    async with obs.span("tool", input="cats", tool_name="search"):
-        pass
-
-    assert lf.start_as_current_observation.call_count == 2
-    kwargs = lf.start_as_current_observation.call_args_list[1].kwargs
-    assert kwargs["as_type"] == "tool"
-    assert kwargs["name"] == "tool"
-    assert kwargs["input"] == "cats"
-    assert kwargs["metadata"]["tool_name"] == "search"
-    tool.end.assert_called_once()
+    assert lf["planner"].updates == [
+        {
+            "level": "ERROR",
+            "status_message": "step.error: bad step",
+            "metadata": {"error_type": "RuntimeError"},
+        }
+    ]
+    assert lf["a"].updates == []
+    assert [o.ended for o in lf.observations] == [False, False]
 
 
-async def test_span_without_parent_uses_client_start_observation():
-    leaf = make_observation("leaf")
-    lf = make_langfuse_mock(leaf)
-    sink = LangfuseSink(langfuse=lf)
-    obs.configure(sink)
+@pytest.mark.parametrize(
+    ("name", "attrs", "as_type", "start"),
+    [
+        (
+            "llm",
+            {"input": "prompt", "model": "gpt", "messages": 5},
+            "generation",
+            {"input": "prompt", "model": "gpt", "metadata": {"messages": 5}},
+        ),
+        (
+            "tool",
+            {"input": "cats", "tool_name": "search"},
+            "tool",
+            {"input": "cats", "metadata": {"tool_name": "search"}},
+        ),
+        (
+            "web_search",
+            {"as_type": "tool", "metadata": {"id": "t1"}},
+            "tool",
+            {"metadata": {"id": "t1"}},
+        ),
+        ("router", {"metadata": {}, "extra": None}, "span", {}),
+    ],
+    ids=["llm-is-generation", "tool", "explicit-as_type", "other-is-span"],
+)
+async def test_span_creates_a_typed_observation(lf, name, attrs, as_type, start):
+    await _start()
+    async with obs.span(name, **attrs) as span:
+        span.update(output="out")
 
-    async with obs.span("tool", input="cats", tool_name="search"):
-        pass
-
-    lf.start_as_current_observation.assert_called_once()
-    kwargs = lf.start_as_current_observation.call_args.kwargs
-    assert kwargs["as_type"] == "tool"
-    assert kwargs["name"] == "tool"
-    assert kwargs["input"] == "cats"
-    assert kwargs["metadata"]["tool_name"] == "search"
-    leaf.end.assert_called_once()
+    observation = lf.observations[-1]
+    assert (observation.as_type, observation.name, observation.start) == (
+        as_type,
+        name,
+        start,
+    )
+    assert observation.updates == [{"output": "out"}]
+    assert observation.ended
 
 
-async def test_span_error_updates_level_and_ends():
-    root = make_observation("root")
-    gen = make_observation("generation")
-    lf = make_langfuse_mock(root, gen)
-    sink = LangfuseSink(langfuse=lf)
-    obs.configure(sink)
-
-    await obs.event("workflow.start", session_id="s1", agent_name="a")
-
+async def test_failing_span_is_marked_as_error_and_reraises(lf: FakeLangfuse):
     with pytest.raises(RuntimeError, match="llm failed"):
-        async with obs.span("llm", input="prompt", messages=3):
+        async with obs.span("llm", input="prompt"):
             raise RuntimeError("llm failed")
 
-    gen.update.assert_called_once_with(level="ERROR", status_message="llm failed")
-    gen.end.assert_called_once()
+    [generation] = lf.observations
+    assert generation.updates == [{"level": "ERROR", "status_message": "llm failed"}]
+    assert generation.ended
 
 
-async def test_generic_exception_updates_current_observation_only():
-    root = make_observation("root")
-    node = make_observation("node")
-    lf = make_langfuse_mock(root, node)
-    sink = LangfuseSink(langfuse=lf)
-    obs.configure(sink)
-
-    await obs.event("workflow.start", session_id="s1", agent_name="a")
+async def test_a_new_run_closes_the_previous_one(lf: FakeLangfuse):
+    await _start()
     await obs.event("node.start", node="planner", run_step=1)
+    await obs.event("workflow.start", session_id="s2", agent_name="b")
 
-    error = RuntimeError("bad step")
-    await obs.exception("step.error", error, node="planner", run_step=1)
+    assert [(o.name, o.ended) for o in lf.observations] == [
+        ("a", True),
+        ("planner", True),
+        ("b", False),
+    ]
 
-    node.update.assert_called_once_with(
-        level="ERROR",
-        status_message="step.error: bad step",
-        metadata={"error_type": "RuntimeError"},
+
+async def test_trace_attributes_are_propagated_for_the_whole_run(lf, monkeypatch):
+    propagated: list[tuple[str, dict]] = []
+
+    @contextmanager
+    def record(**attributes):
+        propagated.append(("open", attributes))
+        yield
+        propagated.append(("close", {}))
+
+    monkeypatch.setattr(
+        "ant_ai.observer.integrations.langfuse.propagate_attributes", record
     )
-    node.end.assert_not_called()
-    root.end.assert_not_called()
-
-
-async def test_router_node_creates_span_with_input_and_output():
-    root = make_observation("root")
-    node = make_observation("node")
-    router_obs = make_observation("router")
-    lf = make_langfuse_mock(root, node, router_obs)
     sink = LangfuseSink(langfuse=lf)
-    obs.configure(sink)
+    await sink.event(
+        "workflow.start", agent_name="a", session_id="s1", user_id="u1", tags=["t"]
+    )
+    assert sink.last_trace_id == "trace-a"
+    await sink.event("workflow.end")
 
-    await obs.event("workflow.start", session_id="s1", agent_name="a")
-    await obs.event("node.start", node="planner", run_step=1)
-    await obs.event("node.end", node="planner", run_step=1)
-    await obs.event("node.start", node="my_router", run_step=1, input="planner")
-    await obs.event("node.end", node="my_router", run_step=1, output="END")
+    assert propagated == [
+        (
+            "open",
+            {
+                "trace_name": "a",
+                "user_id": "u1",
+                "session_id": "s1",
+                "version": None,
+                "tags": ["t"],
+            },
+        ),
+        ("close", {}),
+    ]
 
-    assert lf.start_as_current_observation.call_count == 3
-    kwargs = lf.start_as_current_observation.call_args_list[2].kwargs
-    assert kwargs["name"] == "my_router"
-    assert kwargs["input"] == "planner"
-    router_obs.update.assert_called_once()
-    assert router_obs.update.call_args.kwargs["output"] == "END"
-    router_obs.end.assert_called_once()
 
+async def test_sdk_failures_never_reach_the_workflow():
+    class Broken(FakeLangfuse):
+        def start_as_current_observation(self, **_):
+            raise RuntimeError("langfuse down")
 
-def test_langfuse_sink_instantiates():
-    lf = MagicMock()
-    sink = LangfuseSink(langfuse=lf)
-    assert hasattr(sink, "event")
-    assert hasattr(sink, "exception")
-    assert hasattr(sink, "span")
-    assert hasattr(sink, "propagation_headers")
-    assert hasattr(sink, "attach_propagation_context")
+    sink = LangfuseSink(langfuse=Broken())
+    await sink.event("workflow.start", agent_name="a")
+    await sink.exception("node.error", ValueError("x"), run_step=1)

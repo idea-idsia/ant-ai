@@ -14,6 +14,14 @@ from typing import Any
 
 from ant_ai.core.message import Message, ToolCall, ToolFunction
 from ant_ai.core.response import ChatLLMResponse
+from ant_ai.core.result import (
+    LLMOutput,
+    StepResult,
+    ToolOutput,
+    Transition,
+    TransitionAction,
+)
+from ant_ai.core.types import State
 from ant_ai.llm.protocol import ChatLLM
 
 Reply = ChatLLMResponse | str | BaseException
@@ -103,3 +111,29 @@ def tool_call(
     if not isinstance(arguments, str):
         arguments = json.dumps(arguments or {})
     return ToolCall(id=call_id, function=ToolFunction(name=name, arguments=arguments))
+
+
+def llm_result(raw: str = "", *tool_args: str) -> StepResult:
+    """A model step with `raw` text and one tool call per entry of `tool_args`."""
+    return StepResult(
+        output=LLMOutput(
+            raw=raw,
+            tool_calls=tuple(
+                tool_call("t", args, f"c{i}") for i, args in enumerate(tool_args)
+            ),
+        ),
+        transition=Transition(action=TransitionAction.END),
+    )
+
+
+def tool_result() -> StepResult:
+    return StepResult(
+        output=ToolOutput(
+            results=({"tool_call_id": "c1", "name": "my_tool", "content": "ok"},)
+        ),
+        transition=Transition(action=TransitionAction.CONTINUE),
+    )
+
+
+def user_state(*contents: str) -> State:
+    return State(messages=[Message(role="user", content=c) for c in contents])

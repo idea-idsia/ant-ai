@@ -3,10 +3,16 @@ from __future__ import annotations
 import pytest
 
 from ant_ai.agent.agent import Agent
-from ant_ai.core.events import FinalAnswerEvent
+from ant_ai.core.events import ContentDeltaEvent, FinalAnswerEvent
+from ant_ai.core.exceptions import HookBlockedError
 from ant_ai.core.message import Message
-from ant_ai.core.result import LLMOutput, StepResult, Transition, TransitionAction
-from ant_ai.core.types import State
+from ant_ai.core.result import (
+    LLMOutput,
+    StepResult,
+    ToolOutput,
+    Transition,
+    TransitionAction,
+)
 from ant_ai.hooks import (
     AgentHook,
     PostModelBlock,
@@ -14,348 +20,261 @@ from ant_ai.hooks import (
     PostModelPass,
     PostModelRetry,
 )
-from ant_ai.llm.protocol import ChatLLM
+from ant_ai.tools.tool import tool
+from tests.fakes import ScriptedLLM, call, user_state
 
 
-class DummyResponse:
-    def __init__(self, content: str):
-        self.message = Message(role="assistant", content=content)
-        self.tool_calls = []
-
-
-def _agent(llm, hooks=()):
+def _agent(llm, *hooks: AgentHook, tools=()) -> Agent:
     return Agent(
         name="test-agent",
         system_prompt="sys",
         llm=llm,
-        tools=[],
+        tools=list(tools),
         hooks=list(hooks),
     )
 
 
-def _state(*contents: str) -> State:
-    s = State()
-    for c in contents:
-        s.add_message(Message(role="user", content=c))
-    return s
+def _end(raw: str) -> StepResult:
+    return StepResult(
+        output=LLMOutput(raw=raw), transition=Transition(action=TransitionAction.END)
+    )
 
 
-class SimpleLLM(ChatLLM):
-    def __init__(self, response: str = "hello"):
-        self._response = response
-
-    async def ainvoke(self, messages, *, ctx=None, tools=None, response_format=None):
-        return DummyResponse(self._response)
+@tool
+def ping(host: str) -> str:
+    """Ping a host."""
+    return f"pong {host}"
 
 
-# ── wrap_model_call tests (replaces old middleware tests) ────────────────────
+class _Tracing(AgentHook):
+    """Logs every lifecycle call as `label:method`."""
+
+    def __init__(self, label: str, log: list[str]) -> None:
+        self.label, self.log = label, log
+
+    async def before_agent(self, state, ctx):
+        self.log.append(f"{self.label}:before_agent")
+
+    async def before_model(self, state, ctx):
+        self.log.append(f"{self.label}:before_model")
+
+    async def after_model(self, result, ctx):
+        self.log.append(f"{self.label}:after_model")
+        return PostModelPass(result=result)
+
+    async def after_agent(self, state, ctx):
+        self.log.append(f"{self.label}:after_agent")
+
+    async def wrap_model_call(self, call_next, state, ctx):
+        self.log.append(f"{self.label}:model_enter")
+        async for item in call_next(state, ctx):
+            yield item
+        self.log.append(f"{self.label}:model_exit")
+
+    async def wrap_tool_call(self, call_next, state, ctx):
+        self.log.append(f"{self.label}:tool_enter")
+        async for item in call_next(state, ctx):
+            yield item
+        self.log.append(f"{self.label}:tool_exit")
 
 
-async def test_passthrough_hook_does_not_affect_output():
-    class PassthroughHook(AgentHook):
-        async def wrap_model_call(self, call_next, state, ctx):
-            async for item in call_next(state, ctx):
-                yield item
+async def test_lifecycle_runs_before_hooks_inward_and_after_hooks_outward():
+    log: list[str] = []
+    llm = ScriptedLLM(respond=lambda _: log.append("llm") or "done")
 
-    agent = _agent(SimpleLLM("hello"), hooks=[PassthroughHook()])
-    events = [e async for e in agent.stream(_state("hi"), max_steps=1)]
+    answer = await _agent(llm, _Tracing("A", log), _Tracing("B", log)).ainvoke(
+        user_state("hi")
+    )
 
-    assert isinstance(events[-1], FinalAnswerEvent)
-    assert events[-1].content == "hello"
-
-
-async def test_before_model_hook_can_inject_state():
-    received_contents: list[str] = []
-
-    class ContextInjectorHook(AgentHook):
-        async def before_model(self, state, ctx):
-            state.add_message(Message(role="system", content="[injected context]"))
-
-    class RecordingLLM(ChatLLM):
-        async def ainvoke(
-            self, messages, *, ctx=None, tools=None, response_format=None
-        ):
-            received_contents.extend(m.content for m in messages)
-            return DummyResponse("ok")
-
-    agent = _agent(RecordingLLM(), hooks=[ContextInjectorHook()])
-    await agent.ainvoke(_state("user question"))
-
-    assert "[injected context]" in received_contents
+    assert answer == "done"
+    assert log == [
+        "A:before_agent",
+        "B:before_agent",
+        "A:before_model",
+        "B:before_model",
+        "A:model_enter",
+        "B:model_enter",
+        "llm",
+        "B:model_exit",
+        "A:model_exit",
+        "B:after_model",
+        "A:after_model",
+        "B:after_agent",
+        "A:after_agent",
+    ]
 
 
-async def test_before_agent_hook_can_truncate_history():
-    class SlidingWindowHook(AgentHook):
-        def __init__(self, max_messages: int):
-            self.max_messages = max_messages
-
-        async def before_agent(self, state, ctx):
-            if len(state.messages) > self.max_messages:
-                state.messages = state.messages[-self.max_messages :]
-
-    received_counts: list[int] = []
-
-    class CountingLLM(ChatLLM):
-        async def ainvoke(
-            self, messages, *, ctx=None, tools=None, response_format=None
-        ):
-            received_counts.append(len(messages))
-            return DummyResponse("done")
-
-    agent = _agent(CountingLLM(), hooks=[SlidingWindowHook(max_messages=2)])
-
-    # State with 5 user messages — hook trims to last 2
-    state: State = _state("m1", "m2", "m3", "m4", "m5")
-    await agent.ainvoke(state)
-
-    # LLMStep prepends the system message, so LLM sees 2 (trimmed) + 1 (system) = 3
-    assert received_counts[0] == 3
-
-
-async def test_wrap_model_call_stacking_order_is_outer_to_inner():
+async def test_wrap_tool_call_wraps_tool_execution_outermost_first():
     log: list[str] = []
 
-    class TracingHook(AgentHook):
-        def __init__(self, label: str):
-            self.label = label
+    @tool
+    def probe() -> str:
+        """Record the call."""
+        log.append("tool")
+        return "ok"
 
+    llm = ScriptedLLM(call("probe"), "done")
+    agent = _agent(llm, _Tracing("A", log), _Tracing("B", log), tools=[probe])
+
+    assert await agent.ainvoke(user_state("go")) == "done"
+    tool_part = [e for e in log if "tool" in e]
+    assert tool_part == [
+        "A:tool_enter",
+        "B:tool_enter",
+        "tool",
+        "B:tool_exit",
+        "A:tool_exit",
+    ]
+
+
+async def test_wrap_tool_call_can_substitute_the_tool_result():
+    class CachedTools(AgentHook):
+        async def wrap_tool_call(self, call_next, state, ctx):
+            yield StepResult(
+                output=ToolOutput(
+                    results=(
+                        {"tool_call_id": "c1", "name": "ping", "content": "cached"},
+                    )
+                ),
+                transition=Transition(action=TransitionAction.CONTINUE),
+            )
+
+    llm = ScriptedLLM(call("ping", {"host": "a"}), "done")
+    await _agent(llm, CachedTools(), tools=[ping]).ainvoke(user_state("go"))
+
+    assert "cached" in llm.requests[1].contents
+    assert "pong a" not in llm.requests[1].contents
+
+
+async def test_before_model_can_inject_messages_the_llm_sees():
+    class Inject(AgentHook):
+        async def before_model(self, state, ctx):
+            state.add_message(Message(role="system", content="[injected]"))
+
+    llm = ScriptedLLM("ok")
+    await _agent(llm, Inject()).ainvoke(user_state("question"))
+
+    assert "[injected]" in llm.requests[0].contents
+
+
+async def test_before_agent_can_truncate_history():
+    class SlidingWindow(AgentHook):
+        async def before_agent(self, state, ctx):
+            state.messages = state.messages[-2:]
+
+    llm = ScriptedLLM("done")
+    await _agent(llm, SlidingWindow()).ainvoke(user_state("m1", "m2", "m3", "m4"))
+
+    assert llm.requests[0].contents == ["sys", "m3", "m4"]
+
+
+async def test_wrap_model_call_can_short_circuit_the_llm():
+    class Cache(AgentHook):
         async def wrap_model_call(self, call_next, state, ctx):
-            log.append(f"{self.label}:before")
-            async for item in call_next(state, ctx):
-                yield item
-            log.append(f"{self.label}:after")
+            yield _end("cached response")
 
-    class LoggingLLM(ChatLLM):
-        async def ainvoke(
-            self, messages, *, ctx=None, tools=None, response_format=None
-        ):
-            log.append("llm")
-            return DummyResponse("done")
+    llm = ScriptedLLM()
+    events = [
+        e async for e in _agent(llm, Cache()).stream(user_state("hi"), max_steps=1)
+    ]
 
-    agent = _agent(
-        LoggingLLM(),
-        hooks=[TracingHook("A"), TracingHook("B")],
-    )
-    await agent.ainvoke(_state("hi"))
-
-    assert log == ["A:before", "B:before", "llm", "B:after", "A:after"]
-
-
-async def test_wrap_model_call_can_short_circuit_llm():
-    """A hook that yields a StepResult directly prevents the LLM from being called."""
-    llm_called = False
-
-    cached = StepResult(
-        output=LLMOutput(raw="cached response"),
-        transition=Transition(action=TransitionAction.END),
-    )
-
-    class CacheHook(AgentHook):
-        async def wrap_model_call(self, call_next, state, ctx):
-            yield cached  # StepResult — skip the LLM entirely
-
-    class ShouldNotBeCalled(ChatLLM):
-        async def ainvoke(
-            self, messages, *, ctx=None, tools=None, response_format=None
-        ):
-            nonlocal llm_called
-            llm_called = True
-            return DummyResponse("should not reach here")
-
-    agent = _agent(ShouldNotBeCalled(), hooks=[CacheHook()])
-    events = [e async for e in agent.stream(_state("hi"), max_steps=1)]
-
-    assert not llm_called
+    assert llm.requests == []
     assert isinstance(events[-1], FinalAnswerEvent)
     assert events[-1].content == "cached response"
 
 
-async def test_after_model_pass_returns_result():
-    class PassHook(AgentHook):
+async def test_block_raises_without_retrying():
+    class Block(AgentHook):
         async def after_model(self, result, ctx):
-            return PostModelPass(result=result)
+            return PostModelBlock(reason="policy")
 
-    agent = _agent(SimpleLLM("fine"), hooks=[PassHook()])
-    answer = await agent.ainvoke(_state("hi"))
-    assert answer == "fine"
-
-
-async def test_after_model_block_raises_hook_blocked_error():
-    from ant_ai.core.exceptions import HookBlockedError
-
-    class BlockHook(AgentHook):
-        async def after_model(self, result, ctx):
-            return PostModelBlock(reason="blocked by policy")
-
-    agent = _agent(SimpleLLM("bad"), hooks=[BlockHook()])
-    s = _state("hi")
-
+    llm = ScriptedLLM("bad", "never")
     with pytest.raises(HookBlockedError):
-        await agent.ainvoke(s)
+        await _agent(llm, Block()).ainvoke(user_state("hi"))
+    assert len(llm.requests) == 1
 
 
-async def test_after_model_retry_injects_critique_and_retries():
-    CRITIQUE = "CRITIQUE_MARKER"
-    received_on_retry: list[str] = []
-    call_count = 0
-
-    class OnceRetryHook(AgentHook):
-        def __init__(self):
-            self._checked = False
-
-        async def after_model(self, result, ctx):
-            if not self._checked:
-                self._checked = True
-                return PostModelRetry(reason=CRITIQUE)
-            return PostModelPass(result=result)
-
-    class RecordingLLM(ChatLLM):
-        async def ainvoke(
-            self, messages, *, ctx=None, tools=None, response_format=None
-        ):
-            nonlocal call_count
-            call_count += 1
-            if call_count == 2:
-                received_on_retry.extend(m.content for m in messages)
-            return DummyResponse("response")
-
-    agent = _agent(RecordingLLM(), hooks=[OnceRetryHook()])
-    await agent.ainvoke(_state("question"))
-
-    assert call_count == 2
-    assert any(CRITIQUE in c for c in received_on_retry)
-
-
-async def test_post_model_fallback_returns_safe_answer():
-    """PostModelFallback returned from after_model returns the pre-built result without retrying."""
-    fallback = StepResult(
-        output=LLMOutput(raw="safe fallback"),
-        transition=Transition(action=TransitionAction.END),
-    )
-    llm_call_count = 0
-
-    class FallbackHook(AgentHook):
-        async def after_model(self, result, ctx):
-            return PostModelFallback(result=fallback)
-
-    class CountingLLM(ChatLLM):
-        async def ainvoke(
-            self, messages, *, ctx=None, tools=None, response_format=None
-        ):
-            nonlocal llm_call_count
-            llm_call_count += 1
-            return DummyResponse("original response")
-
-    agent = _agent(CountingLLM(), hooks=[FallbackHook()])
-    answer = await agent.ainvoke(_state("hi"))
-
-    assert answer == "safe fallback"
-    assert llm_call_count == 1  # no retry — fallback bypasses LLM
-
-
-# ── lifecycle ordering tests ─────────────────────────────────────────────────
-
-
-async def test_before_after_agent_fire_exactly_once():
+async def test_retry_reruns_the_model_with_the_critique_but_not_before_model():
     log: list[str] = []
 
-    class LifecycleHook(AgentHook):
-        async def before_agent(self, state, ctx):
-            log.append("before_agent")
-
-        async def after_agent(self, state, ctx):
-            log.append("after_agent")
-
-    agent = _agent(SimpleLLM("hi"), hooks=[LifecycleHook()])
-    await agent.ainvoke(_state("question"))
-
-    assert log.count("before_agent") == 1
-    assert log.count("after_agent") == 1
-
-
-async def test_before_model_fires_per_loop_iteration(monkeypatch):
-    """before_model fires once per LLM call (outer loop iteration)."""
-    before_model_calls = 0
-
-    class CountingHook(AgentHook):
-        async def before_model(self, state, ctx):
-            nonlocal before_model_calls
-            before_model_calls += 1
-
-    from ant_ai.core.message import ToolCall, ToolFunction
-
-    tool_call = ToolCall(id="c1", function=ToolFunction(name="my_tool", arguments="{}"))
-
-    call_count = 0
-
-    class TwoStepLLM(ChatLLM):
-        async def ainvoke(
-            self, messages, *, ctx=None, tools=None, response_format=None
-        ):
-            nonlocal call_count
-            call_count += 1
-            if call_count == 1:
-                r = DummyResponse("")
-                r.tool_calls = [tool_call]
-                return r
-            return DummyResponse("done")
-
-    from pydantic import model_serializer
-
-    from ant_ai.tools.tool import Tool
-
-    class DummyTool(Tool):
-        name: str = "my_tool"
-        description: str = "test"
-        parameters: dict = {}
-
-        async def ainvoke(self, **kwargs):
-            return "ok"
-
-        @model_serializer
-        def _serialize(self):
-            return {"name": self.name, "description": self.description}
-
-    agent = Agent(
-        name="test",
-        system_prompt="sys",
-        llm=TwoStepLLM(),
-        tools=[DummyTool()],
-        hooks=[CountingHook()],
-    )
-    await agent.ainvoke(_state("go"), max_steps=5)
-
-    # Two LLM calls: first returns tool call, second returns final answer
-    assert before_model_calls == 2
-
-
-async def test_before_model_not_called_on_retry():
-    """before_model fires exactly once per outer loop step; a retry does not trigger it again."""
-    before_model_calls = 0
-    after_model_calls = 0
-
-    class TrackingHook(AgentHook):
-        async def before_model(self, state, ctx):
-            nonlocal before_model_calls
-            before_model_calls += 1
-
+    class RetryOnce(_Tracing):
         async def after_model(self, result, ctx):
-            nonlocal after_model_calls
-            after_model_calls += 1
-            if after_model_calls == 1:
-                return PostModelRetry(reason="first attempt rejected")
+            self.log.append("after_model")
+            if self.log.count("after_model") == 1:
+                return PostModelRetry(reason="CRITIQUE_MARKER")
             return PostModelPass(result=result)
 
-    class SimpleLLM(ChatLLM):
-        async def ainvoke(
-            self, messages, *, ctx=None, tools=None, response_format=None
-        ):
-            return DummyResponse("response")
+    llm = ScriptedLLM("first", "second")
+    answer = await _agent(llm, RetryOnce("A", log)).ainvoke(
+        user_state("q"), max_steps=1
+    )
 
-    agent = _agent(SimpleLLM(), hooks=[TrackingHook()])
-    await agent.ainvoke(_state("question"), max_steps=1)
+    assert answer == "second"
+    assert any("CRITIQUE_MARKER" in (c or "") for c in llm.requests[1].contents)
+    assert log.count("A:before_model") == 1
+    assert log.count("after_model") == 2
 
-    # One outer loop step → before_model fires once only
-    assert before_model_calls == 1
-    # after_model fires twice: once to trigger retry, once to accept the result
-    assert after_model_calls == 2
+
+async def test_fallback_returns_the_prebuilt_answer_without_retrying():
+    class Fallback(AgentHook):
+        async def after_model(self, result, ctx):
+            return PostModelFallback(result=_end("safe fallback"))
+
+    llm = ScriptedLLM("original")
+    assert await _agent(llm, Fallback()).ainvoke(user_state("hi")) == "safe fallback"
+    assert len(llm.requests) == 1
+
+
+async def test_before_model_fires_once_per_llm_call():
+    calls = 0
+
+    class Counting(AgentHook):
+        async def before_model(self, state, ctx):
+            nonlocal calls
+            calls += 1
+
+    llm = ScriptedLLM(call("ping", {"host": "a"}), "done")
+    agent = _agent(llm, Counting(), tools=[ping])
+
+    assert await agent.ainvoke(user_state("go"), max_steps=5) == "done"
+    assert calls == 2
+    assert "pong a" in llm.requests[1].contents
+
+
+class _NoOverride(AgentHook):
+    async def before_agent(self, state, ctx):
+        pass
+
+
+class _Judging(AgentHook):
+    async def after_model(self, result, ctx):
+        return PostModelPass(result=result)
+
+
+class _Wrapping(AgentHook):
+    async def wrap_model_call(self, call_next, state, ctx):
+        async for item in call_next(state, ctx):
+            yield item
+
+
+class _DeclaredSafe(_Judging):
+    stream_safe = True
+
+
+@pytest.mark.parametrize(
+    ("hook", "streams"),
+    [
+        (_NoOverride(), True),
+        (_Judging(), False),
+        (_Wrapping(), False),
+        (_DeclaredSafe(), True),
+    ],
+    ids=["no-override", "after_model", "wrap_model_call", "stream_safe-opt-in"],
+)
+async def test_live_token_streaming_only_with_stream_safe_hooks(hook, streams):
+    events = [
+        e async for e in _agent(ScriptedLLM("hello"), hook).stream(user_state("hi"))
+    ]
+
+    assert any(isinstance(e, ContentDeltaEvent) for e in events) is streams
+    assert events[-1].content == "hello"
