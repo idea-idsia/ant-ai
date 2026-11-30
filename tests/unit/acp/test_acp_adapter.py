@@ -287,6 +287,23 @@ async def test_turn_tools_see_the_client_capabilities_and_session_cwd(
     assert client.read_paths == (["/project/a.txt"] if can_read else [])
 
 
+async def test_forked_session_resolves_paths_against_its_cwd(adapter, workflow, client):
+    client.files["/fork/a.txt"] = "forked"
+
+    async def read_turn(**_):
+        yield FinalAnswerEvent(content=await acp_fs_read_file("a.txt"))
+
+    workflow.turns.append(read_turn)
+    caps = ClientCapabilities(fs=FileSystemCapabilities(read_text_file=True))
+    await adapter.initialize(protocol_version=1, client_capabilities=caps)
+    parent = await new_session(adapter, cwd="/project")
+    forked = (await adapter.fork_session(session_id=parent, cwd="/fork")).session_id
+
+    await prompt(adapter, forked, "read it")
+
+    assert client.read_paths == ["/fork/a.txt"]
+
+
 async def test_always_answers_are_kept_per_session_and_copied_on_fork(
     adapter, workflow, client
 ):
