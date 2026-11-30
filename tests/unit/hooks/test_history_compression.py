@@ -197,7 +197,7 @@ async def test_llm_receives_messages_to_compress():
 
 @pytest.mark.unit
 async def test_compression_context_set_when_compressed():
-    """state._compression_context holds the baseline after compression fires."""
+    """state.compression_context holds the baseline after compression fires."""
     llm = _CapturingLLM("summary text")
     hook = HistoryCompressionHook(llm=llm, max_messages=4, keep_last=2)
 
@@ -207,16 +207,16 @@ async def test_compression_context_set_when_compressed():
 
     assert llm.calls, "LLM should have been called"
     # Baseline = state.messages[:-1] = [summary, kept1]  (excludes user_N)
-    assert state._compression_context is not None
-    assert len(state._compression_context) == 2
-    assert state._compression_context[0].role == "system"
-    assert _SUMMARY_PREFIX in (state._compression_context[0].content or "")
-    assert state._compression_context[1].content == "kept1"
+    assert state.compression_context is not None
+    assert len(state.compression_context) == 2
+    assert state.compression_context[0].role == "system"
+    assert _SUMMARY_PREFIX in (state.compression_context[0].content or "")
+    assert state.compression_context[1].content == "kept1"
 
 
 @pytest.mark.unit
 async def test_compression_context_none_when_no_compression():
-    """state._compression_context is None when compression does not fire."""
+    """state.compression_context is None when compression does not fire."""
     llm = _CapturingLLM()
     hook = HistoryCompressionHook(llm=llm, max_messages=10, keep_last=2)
 
@@ -224,7 +224,7 @@ async def test_compression_context_none_when_no_compression():
     await hook.before_model(state, ctx=None)
 
     assert not llm.calls
-    assert state._compression_context is None
+    assert state.compression_context is None
 
 
 @pytest.mark.unit
@@ -238,8 +238,8 @@ async def test_compression_context_excludes_current_user_message():
     state = _state("old", "keep1", "keep2", "keep3", "user_N")
     await hook.before_model(state, ctx=None)
 
-    assert state._compression_context is not None
-    contents = [m.content for m in state._compression_context]
+    assert state.compression_context is not None
+    contents = [m.content for m in state.compression_context]
     assert "user_N" not in contents
     assert "keep2" in contents
     assert "keep3" in contents
@@ -685,11 +685,11 @@ async def test_sanitize_runs_unconditionally_below_compression_threshold():
 
 
 # ---------------------------------------------------------------------------
-# _compression_context regression tests
+# compression_context regression tests
 # ---------------------------------------------------------------------------
 # When compression fires mid-turn (e.g. after a tool call within the same turn),
 # state.messages[-1] is a ToolCallResultMessage.  Taking [:-1] to build
-# _compression_context would leave an orphaned ToolCallMessage in the persisted
+# compression_context would leave an orphaned ToolCallMessage in the persisted
 # checkpoint, causing a 400 on the very next request.
 
 
@@ -700,7 +700,7 @@ async def test_compression_context_not_orphaned_when_last_message_is_tool_result
     Scenario: compression fires for the second model call in a turn.
       state.messages = [prior_summary, user_msg, TCM, TCRM]   (TCRM is last)
       After compression keep=[TCM, TCRM], so state.messages = [new_summary, TCM, TCRM].
-      Old bug: _compression_context = [new_summary, TCM]  ← orphaned!
+      Old bug: compression_context = [new_summary, TCM]  ← orphaned!
       Fix:     sanitize_messages removes the dangling TCM.
     """
     llm = _CapturingLLM("summary2")
@@ -716,11 +716,11 @@ async def test_compression_context_not_orphaned_when_last_message_is_tool_result
     await hook.before_model(state, ctx=None)
 
     assert llm.calls, "compression should have fired"
-    assert state._compression_context is not None
-    _assert_valid_tool_sequence(state._compression_context)
-    assert not any(
-        isinstance(m, ToolCallMessage) for m in state._compression_context
-    ), "_compression_context must not contain an orphaned ToolCallMessage"
+    assert state.compression_context is not None
+    _assert_valid_tool_sequence(state.compression_context)
+    assert not any(isinstance(m, ToolCallMessage) for m in state.compression_context), (
+        "compression_context must not contain an orphaned ToolCallMessage"
+    )
 
 
 @pytest.mark.unit
@@ -744,9 +744,9 @@ async def test_compression_context_not_orphaned_with_parallel_tool_calls():
     await hook.before_model(state, ctx=None)
 
     assert llm.calls, "compression should have fired"
-    assert state._compression_context is not None
-    _assert_valid_tool_sequence(state._compression_context)
-    assert not any(isinstance(m, ToolCallMessage) for m in state._compression_context)
+    assert state.compression_context is not None
+    _assert_valid_tool_sequence(state.compression_context)
+    assert not any(isinstance(m, ToolCallMessage) for m in state.compression_context)
 
 
 @pytest.mark.unit
@@ -770,8 +770,8 @@ async def test_compression_context_keeps_complete_pair_when_last_is_non_tool():
     await hook.before_model(state, ctx=None)
 
     assert llm.calls
-    assert state._compression_context is not None
-    _assert_valid_tool_sequence(state._compression_context)
+    assert state.compression_context is not None
+    _assert_valid_tool_sequence(state.compression_context)
     # The complete pair should be retained in the checkpoint
-    assert any(isinstance(m, ToolCallMessage) for m in state._compression_context)
-    assert any(m.role == "tool" for m in state._compression_context)
+    assert any(isinstance(m, ToolCallMessage) for m in state.compression_context)
+    assert any(m.role == "tool" for m in state.compression_context)

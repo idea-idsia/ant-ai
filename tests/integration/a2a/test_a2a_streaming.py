@@ -45,7 +45,7 @@ async def test_streamed_deltas_concatenate_to_terminal_event_content(
     """With agent.streaming and A2A stream_artifacts both enabled, the client
     should receive ContentDeltaEvents whose concatenated text matches the
     terminal FinalAnswerEvent's content -- proving the whole path (LLMStep ->
-    loop -> A2A artifact translation -> A2AToHVEvent reconstruction) is
+    loop -> A2A artifact translation -> A2AToEvent reconstruction) is
     lossless end to end."""
     parts = ["Hel", "lo ", "world"]
     _install_streaming_dispatch(scripted_llm, parts)

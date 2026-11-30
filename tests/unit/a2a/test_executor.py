@@ -3,6 +3,8 @@ from __future__ import annotations
 from unittest.mock import MagicMock, patch
 
 import pytest
+from a2a.auth.user import User
+from a2a.server.context import ServerCallContext
 from a2a.types import Message as A2AMessage, Role
 
 from ant_ai.a2a.server.executor import A2AExecutor
@@ -175,6 +177,7 @@ def _request_context(metadata: dict) -> MagicMock:
     context = MagicMock()
     context.current_task = None
     context.metadata = metadata
+    context.call_context = ServerCallContext()
     context.related_tasks = []
     context.get_user_input.return_value = "hi"
     return context
@@ -204,6 +207,29 @@ async def test_execute_builds_default_context_from_metadata():
     assert ctx.session_id == "ctx-1"
     assert ctx.user_id == "u-42"
     assert ctx.llm_settings == {"temperature": 0}
+
+
+class _AgentA(User):
+    is_authenticated = True
+    user_name = "agent-a"
+
+
+@pytest.mark.unit
+async def test_authenticated_caller_keeps_the_user_id_it_forwards():
+    """Auth decides who may call; `user_id` is whose behalf the caller acts on,
+    e.g. a colony agent forwarding its end user."""
+    captured: dict = {}
+    workflow = MagicMock()
+    workflow.stream = _stream_capturing_ctx(captured)
+    executor = A2AExecutor(agent=MagicMock(), workflow=workflow)
+    task = MagicMock()
+    task.context_id = "ctx-1"
+    context = _request_context({"user_id": "alice"})
+    context.call_context = ServerCallContext(user=_AgentA())
+
+    await executor._execute(context, updater=MagicMock(), task=task)
+
+    assert captured["ctx"].user_id == "alice"
 
 
 @pytest.mark.unit
@@ -289,6 +315,7 @@ async def test_execute_reraises_cancelled_error_without_wrapping():
     )
     context.current_task = None
     context.metadata = {}
+    context.call_context = ServerCallContext()
     context.related_tasks = []
     context.get_user_input.return_value = "hi"
 
@@ -421,6 +448,7 @@ def _request_context_with_message() -> MagicMock:
     )
     context.current_task = None
     context.metadata = {}
+    context.call_context = ServerCallContext()
     context.related_tasks = []
     context.get_user_input.return_value = "hi"
     return context

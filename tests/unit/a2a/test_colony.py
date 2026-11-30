@@ -17,6 +17,7 @@ class PatchedAgentSpec:
     port: int
     card: object
     stream_artifacts: bool = False
+    auth: object = None
 
 
 class FakeAgent:
@@ -51,7 +52,7 @@ class FakeTool:
         self.config = config
 
     @classmethod
-    def from_config(cls, config: FakeConfig, agent_card: FakeAgentCard) -> FakeTool:
+    def from_card(cls, config: FakeConfig, agent_card: FakeAgentCard) -> FakeTool:
         return cls(config=config)
 
 
@@ -66,6 +67,7 @@ class FakeServer:
         agent_card,
         task_store,
         stream_artifacts: bool = False,
+        auth=None,
     ) -> None:
         self.agent = agent
         self.workflow = workflow

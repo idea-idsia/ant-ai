@@ -1,3 +1,4 @@
+from a2a.client.auth import CredentialService
 from httpx import Timeout
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -34,6 +35,12 @@ class A2AConfig(BaseModel):
         default=True,
         description=(
             "Whether this remote agent is owned by you. A trusted agent receives the current trace context and, when called from another agent's run, the caller's InvocationContext as request metadata (see `InvocationContext.outbound_metadata`)."
+        ),
+    )
+    credentials: CredentialService | None = Field(
+        default=None,
+        description=(
+            "Supplies the credentials for the security schemes the remote agent card declares; they are sent as the header each scheme names (Bearer for HTTP bearer, OAuth2 and OpenID Connect; the named header for API keys). Leave unset for agents that need no auth."
         ),
     )
     model_config = ConfigDict(arbitrary_types_allowed=True)

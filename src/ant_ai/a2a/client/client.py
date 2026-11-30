@@ -5,17 +5,10 @@ from contextlib import contextmanager
 from uuid import uuid4
 
 from a2a.client import Client
-from a2a.types import (
-    AgentCard,
-    CancelTaskRequest,
-    Message,
-    Part,
-    Role,
-    SendMessageRequest,
-)
+from a2a.client.errors import A2AClientTimeoutError
+from a2a.helpers import new_text_message
+from a2a.types import AgentCard, CancelTaskRequest, Message, Role, SendMessageRequest
 from a2a.types.a2a_pb2 import Task
-from httpx import HTTPError, TimeoutException
-from pydantic import BaseModel, Field, PrivateAttr
 
 from ant_ai.a2a.client.config import A2AConfig
 from ant_ai.a2a.client.connection import A2AConnection, AgentClientError
@@ -24,20 +17,21 @@ from ant_ai.core.events import BaseEvent
 from ant_ai.observer import obs
 
 
-class A2AClient(BaseModel):
+class A2AClient:
     """
     Client for interacting with an agent via the A2A protocol. Encapsulates connection management, message sending, and response handling.
     """
 
-    config: A2AConfig = Field(
-        description="Configuration for the A2A client, including endpoint, timeouts, and supported transports."
-    )
-
-    _agent_card: AgentCard | None = PrivateAttr(default=None)
-    _connection: A2AConnection = PrivateAttr()
-
-    def model_post_init(self, __context) -> None:
-        self._connection = A2AConnection(self.config)
+    def __init__(
+        self, config: A2AConfig, *, agent_card: AgentCard | None = None
+    ) -> None:
+        """
+        Args:
+            config: Configuration for the A2A client, including endpoint, timeouts, and supported transports.
+            agent_card: The remote agent's card, if already known; fetched on first use otherwise.
+        """
+        self.config: A2AConfig = config
+        self._connection: A2AConnection = A2AConnection(config, agent_card)
 
     async def __aenter__(self) -> A2AClient:
         return self
@@ -46,7 +40,6 @@ class A2AClient(BaseModel):
         await self.aclose()
 
     async def aclose(self) -> None:
-        self._agent_card = None
         await self._connection.aclose()
 
     async def get_agent_card(self) -> AgentCard:
@@ -55,16 +48,7 @@ class A2AClient(BaseModel):
         Returns:
             An AgentCard object representing the remote agent's information.
         """
-        await self._ensure_client()
-        if self._agent_card is None:
-            raise RuntimeError("Agent card not initialized after _ensure_client()")
-        return self._agent_card
-
-    async def _ensure_client(self) -> Client:
-        try:
-            return await self._connection.open(self._agent_card)
-        finally:
-            self._agent_card = self._connection.agent_card or self._agent_card
+        return await self._connection.get_agent_card()
 
     async def send_message(
         self,
@@ -90,7 +74,7 @@ class A2AClient(BaseModel):
             An event representing a response from the agent, translated from the raw A2A response.
         """
 
-        client: Client = await self._ensure_client()
+        client: Client = await self._connection.open()
         request: SendMessageRequest = _send_request(
             message,
             context_id=context_id,
@@ -120,7 +104,7 @@ class A2AClient(BaseModel):
         Returns:
             The `Task` in its final state, which the protocol guarantees is canceled.
         """
-        client: Client = await self._ensure_client()
+        client: Client = await self._connection.open()
         with _client_errors():
             return await client.cancel_task(CancelTaskRequest(id=task_id))
 
@@ -132,17 +116,14 @@ def _send_request(
     task_id: str | None,
     reference_task_ids: list[str] | None,
 ) -> SendMessageRequest:
-    msg = Message(
+    # A message continuing a task takes its context from the task.
+    msg: Message = new_text_message(
+        message,
         role=Role.ROLE_USER,
-        parts=[Part(text=message)],
-        message_id=str(uuid4()),
+        task_id=task_id,
+        context_id=context_id or (None if task_id else str(uuid4())),
     )
-    if task_id:
-        msg.task_id = task_id
-    if context_id or not task_id:
-        msg.context_id = context_id or str(uuid4())
-    if reference_task_ids:
-        msg.reference_task_ids.extend(reference_task_ids)
+    msg.reference_task_ids.extend(reference_task_ids or ())
     return SendMessageRequest(message=msg)
 
 
@@ -150,9 +131,7 @@ def _send_request(
 def _client_errors() -> Generator[None]:
     try:
         yield
-    except TimeoutException as e:
+    except A2AClientTimeoutError as e:
         raise AgentClientError(f"Agent request timed out: {e}") from e
-    except HTTPError as e:
-        raise AgentClientError(f"Agent HTTP error: {e}") from e
     except Exception as e:
         raise AgentClientError(f"Agent client error: {e}") from e

@@ -5,10 +5,11 @@ from typing import Any
 from a2a.server.tasks import TaskUpdater
 from a2a.types import Part, Task, TaskState
 from google.protobuf import json_format as _json_format
-from pydantic import TypeAdapter
+from pydantic import TypeAdapter, ValidationError
 
 from ant_ai.core.message import AnyMessage
 from ant_ai.core.types import State
+from ant_ai.observer import obs
 
 _CHECKPOINT_KEY = "compressionCheckpoint"
 
@@ -20,13 +21,14 @@ def _get_checkpoint_data(msg: Any) -> Any:
     return md.get(_CHECKPOINT_KEY)
 
 
-def find_compression_checkpoint(
+async def find_compression_checkpoint(
     related_tasks: list[Task],
 ) -> tuple[list[AnyMessage] | None, int]:
     """Return (baseline_messages, task_index) for the most-recent compression checkpoint.
 
     Scans all tasks in chronological order, keeping the last checkpoint found.
-    Returns (None, 0) when no checkpoint exists in the chain.
+    Returns (None, 0) when no checkpoint exists in the chain. A checkpoint
+    that no longer validates is skipped and reported.
     """
     result: list[AnyMessage] | None = None
     idx = 0
@@ -37,8 +39,10 @@ def find_compression_checkpoint(
                 try:
                     result = [_any_message_adapter.validate_python(m) for m in cp]
                     idx = i
-                except Exception:
-                    pass
+                except ValidationError as exc:
+                    await obs.event(
+                        "a2a.checkpoint.invalid", task_id=task.id, error=str(exc)
+                    )
     return result, idx
 
 
@@ -55,7 +59,7 @@ async def persist_compression_checkpoint(state: State, updater: TaskUpdater) -> 
     compressed baseline without replaying the full BFS history.
     Does nothing when compression did not fire this turn.
     """
-    baseline = state._compression_context
+    baseline = state.compression_context
     if baseline is None:
         return
     data = [m.model_dump(mode="json") for m in baseline]

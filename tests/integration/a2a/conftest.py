@@ -18,6 +18,7 @@ import a2a.server.tasks.database_task_store as _db_store_mod
 import pytest
 import uvicorn
 from a2a.server.agent_execution import RequestContext
+from a2a.server.context import ServerCallContext
 from a2a.server.events import EventQueue
 from a2a.server.models import create_task_model as _create_task_model
 from a2a.types import (
@@ -75,7 +76,7 @@ def request_context() -> RequestContext:
         message_id=uuid4().hex,
     )
     send_request = SendMessageRequest(message=msg)
-    return RequestContext(call_context=None, request=send_request)
+    return RequestContext(call_context=ServerCallContext(), request=send_request)
 
 
 STICKY_AGENT_SYS = "You are a history test agent."

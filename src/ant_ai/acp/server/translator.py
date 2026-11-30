@@ -82,7 +82,7 @@ def _arguments(raw: str) -> Any:
 class HVEventToACP:
     """Translates internal HV events into ACP session-update calls.
 
-    Mirrors :class:`ant_ai.a2a.server.translator.HVEventToA2A` but targets the ACP
+    Mirrors :class:`ant_ai.a2a.server.translator.EventToA2A` but targets the ACP
     protocol, using semantic ACP types (AgentMessageChunk, AgentThoughtChunk,
     ToolCallStart, ToolCallProgress) instead of a flat text stream.
     """

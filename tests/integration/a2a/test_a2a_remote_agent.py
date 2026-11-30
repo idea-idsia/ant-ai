@@ -17,12 +17,8 @@ async def a2a_tool(codegen_agent_server: str) -> A2AAgentTool:
     timeout = 100
 
     config = A2AConfig(endpoint=endpoint, timeout=timeout)
-    tool: A2AAgentTool = await A2AAgentTool.from_config(config)
-
-    a2a: A2AClient | None = tool._a2a
-    assert a2a is not None
-
-    card: AgentCard = await a2a.get_agent_card()
+    async with A2AClient(config) as client:
+        card: AgentCard = await client.get_agent_card()
 
     # Patch the first supported interface's URL to point at the local test server.
     patched_card = AgentCard()
@@ -34,22 +30,16 @@ async def a2a_tool(codegen_agent_server: str) -> A2AAgentTool:
             AgentInterface(protocol_binding="JSONRPC", url=endpoint)
         )
 
-    # Reconnect with the patched card instead of the one fetched from the server.
-    await a2a.aclose()
-    a2a._agent_card = patched_card
-
-    return tool
+    return A2AAgentTool.from_card(config, patched_card)
 
 
 @pytest.mark.integration
 @pytest.mark.a2a
-async def test_from_config_initializes_tool(a2a_tool: A2AAgentTool) -> None:
-    assert a2a_tool._agent_card is not None
-    assert a2a_tool._a2a is not None
+async def test_from_card_initializes_tool(a2a_tool: A2AAgentTool) -> None:
+    assert a2a_tool._client is not None
 
     assert a2a_tool.name == "codegen"
     assert "A 10x Software Developer" in a2a_tool.description
-    assert "A 10x Software Developer" in a2a_tool._agent_card.description
 
     assert a2a_tool.parameters["type"] == "object"
     assert "message" in a2a_tool.parameters["properties"]

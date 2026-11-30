@@ -5,7 +5,8 @@ from unittest.mock import AsyncMock
 import pytest
 from a2a.types import Artifact, Part, TaskArtifactUpdateEvent
 
-from ant_ai.a2a.server.translator import A2AToHVEvent, HVEventToA2A
+from ant_ai.a2a.protocol import A2AToEvent
+from ant_ai.a2a.server.translator import EventToA2A
 from ant_ai.core.events import (
     ContentDeltaEvent,
     FinalAnswerEvent,
@@ -42,7 +43,7 @@ def test_artifact_with_event_metadata_reconstructs_any_event():
     raw = _artifact_event(
         event_metadata={"kind": "final_answer", "content": "hi there"},
     )
-    event = A2AToHVEvent().translate(raw)
+    event = A2AToEvent().translate(raw)
     assert isinstance(event, FinalAnswerEvent)
     assert event.content == "hi there"
     assert event.task_id == "task-1"
@@ -52,7 +53,7 @@ def test_artifact_with_event_metadata_reconstructs_any_event():
 @pytest.mark.unit
 def test_artifact_without_metadata_reconstructs_content_delta():
     raw = _artifact_event(artifact_id="stream-42", text="tok")
-    event = A2AToHVEvent().translate(raw)
+    event = A2AToEvent().translate(raw)
     assert isinstance(event, ContentDeltaEvent)
     assert event.delta == "tok"
     assert event.stream_id == "stream-42"
@@ -63,7 +64,7 @@ def test_artifact_without_metadata_reconstructs_content_delta():
 @pytest.mark.unit
 def test_empty_artifact_returns_none():
     raw = _artifact_event(text="")
-    event = A2AToHVEvent().translate(raw)
+    event = A2AToEvent().translate(raw)
     assert event is None
 
 
@@ -76,7 +77,7 @@ def _mock_updater() -> AsyncMock:
 @pytest.mark.unit
 async def test_content_delta_dropped_when_stream_artifacts_disabled():
     updater = _mock_updater()
-    translator = HVEventToA2A(stream_artifacts=False)
+    translator = EventToA2A(stream_artifacts=False)
     event = ContentDeltaEvent(delta="tok", stream_id="s1", is_first=True)
 
     await translator.apply(event, updater)
@@ -87,7 +88,7 @@ async def test_content_delta_dropped_when_stream_artifacts_disabled():
 @pytest.mark.unit
 async def test_content_delta_calls_add_artifact_with_append_and_artifact_id():
     updater = _mock_updater()
-    translator = HVEventToA2A(stream_artifacts=True)
+    translator = EventToA2A(stream_artifacts=True)
 
     first = ContentDeltaEvent(delta="Hel", stream_id="s1", is_first=True)
     second = ContentDeltaEvent(delta="lo", stream_id="s1", is_first=False)
@@ -105,7 +106,7 @@ async def test_content_delta_calls_add_artifact_with_append_and_artifact_id():
 @pytest.mark.unit
 async def test_content_delta_for_tool_call_uses_composite_artifact_id():
     updater = _mock_updater()
-    translator = HVEventToA2A(stream_artifacts=True)
+    translator = EventToA2A(stream_artifacts=True)
     event = ContentDeltaEvent(
         target_kind="tool_calling",
         delta="{}",
@@ -125,7 +126,7 @@ async def test_content_delta_for_reasoning_uses_distinct_artifact_id():
     an artifact id, or a peer reading raw artifact text would see them
     concatenated together."""
     updater = _mock_updater()
-    translator = HVEventToA2A(stream_artifacts=True)
+    translator = EventToA2A(stream_artifacts=True)
     event = ContentDeltaEvent(
         target_kind="reasoning", delta="thinking...", stream_id="s1", is_first=True
     )
@@ -138,7 +139,7 @@ async def test_content_delta_for_reasoning_uses_distinct_artifact_id():
 @pytest.mark.unit
 async def test_agent_message_closes_artifact_when_stream_id_and_streaming_enabled():
     updater = _mock_updater()
-    translator = HVEventToA2A(stream_artifacts=True)
+    translator = EventToA2A(stream_artifacts=True)
     event = FinalAnswerEvent(content="done", stream_id="s1")
 
     await translator.apply(event, updater)
@@ -152,7 +153,7 @@ async def test_agent_message_closes_artifact_when_stream_id_and_streaming_enable
 @pytest.mark.unit
 async def test_agent_message_closes_reasoning_artifact_separately():
     updater = _mock_updater()
-    translator = HVEventToA2A(stream_artifacts=True)
+    translator = EventToA2A(stream_artifacts=True)
     event = ReasoningEvent(content="thinking...", stream_id="s1")
 
     await translator.apply(event, updater)
@@ -168,7 +169,7 @@ async def test_agent_message_closes_content_and_each_tool_artifact():
     tools must close both the content artifact and one artifact per tool
     call -- not just a single bare-stream_id artifact."""
     updater = _mock_updater()
-    translator = HVEventToA2A(stream_artifacts=True)
+    translator = EventToA2A(stream_artifacts=True)
     event = ToolCallingEvent(
         content="Let me check that.",
         stream_id="s1",
@@ -190,7 +191,7 @@ async def test_agent_message_skips_content_artifact_when_no_narration():
     preceding content deltas) must not attempt to close a content artifact
     that was never created."""
     updater = _mock_updater()
-    translator = HVEventToA2A(stream_artifacts=True)
+    translator = EventToA2A(stream_artifacts=True)
     event = ToolCallingEvent(
         content="",
         stream_id="s1",
@@ -209,7 +210,7 @@ async def test_agent_message_skips_content_artifact_when_no_narration():
 @pytest.mark.unit
 async def test_agent_message_skips_artifact_close_without_stream_id():
     updater = _mock_updater()
-    translator = HVEventToA2A(stream_artifacts=True)
+    translator = EventToA2A(stream_artifacts=True)
     event = FinalAnswerEvent(content="done")
 
     await translator.apply(event, updater)
@@ -235,14 +236,14 @@ async def test_clarification_survives_a2a_round_trip():
         content="Which folder?", metadata={"tool_call_id": "c-1", "name": "fs"}
     )
 
-    await HVEventToA2A(stream_artifacts=False).apply(event=event, updater=updater)
+    await EventToA2A(stream_artifacts=False).apply(event=event, updater=updater)
 
     raw = await queue.dequeue_event()
     assert isinstance(raw, TaskStatusUpdateEvent)
     assert raw.status.state == TaskState.TASK_STATE_INPUT_REQUIRED
     assert raw.status.message.parts[0].text == "Which folder?"
 
-    back = A2AToHVEvent().translate(raw)
+    back = A2AToEvent().translate(raw)
     assert isinstance(back, ClarificationNeededEvent)
     assert back.content == "Which folder?"
     assert back.metadata == {"tool_call_id": "c-1", "name": "fs"}

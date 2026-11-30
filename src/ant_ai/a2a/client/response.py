@@ -3,7 +3,7 @@ from __future__ import annotations
 from a2a.types import Message, StreamResponse, TaskState
 from a2a.types.a2a_pb2 import Task, TaskArtifactUpdateEvent, TaskStatusUpdateEvent
 
-from ant_ai.a2a.server.translator import A2AToHVEvent
+from ant_ai.a2a.protocol import A2AToEvent
 from ant_ai.core.events import BaseEvent, FinalAnswerEvent
 
 type _Update = Message | TaskStatusUpdateEvent | TaskArtifactUpdateEvent
@@ -13,7 +13,7 @@ class ResponseReader:
     """Turns the responses to one sent message into events, each agent message once."""
 
     def __init__(self) -> None:
-        self._translator: A2AToHVEvent = A2AToHVEvent()
+        self._translator: A2AToEvent = A2AToEvent()
         # Agent messages already received, by id: a task sent later in a
         # stream repeats them in its history.
         self._seen: set[str] = set()

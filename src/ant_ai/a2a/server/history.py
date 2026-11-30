@@ -2,11 +2,11 @@ from __future__ import annotations
 
 from a2a.types import Message as A2AMessage, Task
 
+from ant_ai.a2a.protocol import A2AToEvent
 from ant_ai.a2a.server.compression import (
     find_compression_checkpoint,
     is_checkpoint_message,
 )
-from ant_ai.a2a.server.translator import A2AToHVEvent
 from ant_ai.core.message import (
     BaseMessage,
     Message,
@@ -24,14 +24,14 @@ class HistoryBuilder:
     """Rebuilds the conversation a request continues from the A2A tasks it relates to."""
 
     def __init__(self) -> None:
-        self._a2a_to_hv: A2AToHVEvent = A2AToHVEvent()
+        self._a2a_to_hv: A2AToEvent = A2AToEvent()
 
     async def build(
         self, related_tasks: list[Task], user_input: str
     ) -> list[BaseMessage]:
         """The history of `related_tasks`, from the latest compression checkpoint
         if there is one, followed by `user_input` as the user's message."""
-        checkpoint, cp_idx = find_compression_checkpoint(related_tasks)
+        checkpoint, cp_idx = await find_compression_checkpoint(related_tasks)
         if checkpoint is not None:
             post_a2a = [
                 m
