@@ -122,6 +122,20 @@ def test_from_card_is_sync_and_does_not_fetch_the_card(monkeypatch, config):
 
 @pytest.mark.unit
 @pytest.mark.a2a
+def test_from_card_name_and_description_can_be_overridden(monkeypatch, config):
+    monkeypatch.setattr(MODULE, "A2AClient", _fake_client())
+    card = DummyAgentCard(description="Remote description", skills=[DummySkill()])
+
+    tool = A2AAgentTool.from_card(
+        config, card, name="weather", description="Asks the weather agent."
+    )
+
+    assert tool.name == "weather"
+    assert tool.description == "Asks the weather agent."
+
+
+@pytest.mark.unit
+@pytest.mark.a2a
 async def test_a_tool_built_without_a_card_says_how_to_build_it(config):
     tool = A2AAgentTool(name="t", description="d", config=config)
     tool._func = tool._call_remote
@@ -450,6 +464,11 @@ async def test_pending_tasks_are_capped(monkeypatch, config):
     assert tool._pending_tasks == {"s2": "t-s2", "s3": "t-s3"}
 
 
+def _caused(error: Exception, cause: Exception) -> Exception:
+    error.__cause__ = cause
+    return error
+
+
 def _resume_failing(calls: list[dict], error: Exception) -> Send:
     """Asks a question on the first call, fails the second with `error`
     (as `A2AClient` raises it), then answers."""
@@ -473,7 +492,10 @@ def _resume_failing(calls: list[dict], error: Exception) -> Send:
     [
         httpx.ConnectError("connection refused"),
         # What the SDK's HTTP transports raise for the same failure.
-        A2AClientError("Network communication error: connection refused"),
+        _caused(
+            A2AClientError("Network communication error: connection refused"),
+            httpx.ConnectError("connection refused"),
+        ),
     ],
 )
 async def test_failed_resume_keeps_the_pending_task(monkeypatch, config, error):
@@ -498,14 +520,20 @@ async def test_failed_resume_keeps_the_pending_task(monkeypatch, config, error):
 
 @pytest.mark.unit
 @pytest.mark.a2a
-async def test_rejected_resume_drops_the_pending_task(monkeypatch, config):
+@pytest.mark.parametrize(
+    "error",
+    [
+        TaskNotFoundError("Task t1 not found"),
+        # An error code the SDK does not map, from the agent's JSON-RPC answer.
+        A2AClientError("JSON-RPC Error -32099: task rejected"),
+    ],
+)
+async def test_rejected_resume_drops_the_pending_task(monkeypatch, config, error):
     """When the remote agent rejects the waiting task (e.g. it no longer
     exists), retrying it cannot work: the next call starts a new task."""
     calls: list[dict] = []
     monkeypatch.setattr(
-        MODULE,
-        "A2AClient",
-        _fake_client(_resume_failing(calls, TaskNotFoundError("Task t1 not found"))),
+        MODULE, "A2AClient", _fake_client(_resume_failing(calls, error))
     )
     tool = await A2AAgentTool.connect(config)
     ctx = InvocationContext(session_id="s1")

@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from a2a.server.tasks import TaskUpdater
-from a2a.types import Part, Task, TaskState
+from a2a.types import Part, Role, Task, TaskState
 from pydantic import TypeAdapter, ValidationError
 
 from ant_ai.a2a.protocol import (
@@ -23,8 +23,12 @@ from ant_ai.observer import obs
 _any_message_adapter: TypeAdapter[AnyMessage] = TypeAdapter(AnyMessage)
 
 
-def _get_checkpoint_data(msg: Any) -> Any:
-    return metadata_value(msg.metadata, CHECKPOINT_KEY, LEGACY_CHECKPOINT_KEY)
+def _get_checkpoint_data(msg: Any) -> list[Any] | None:
+    """The checkpoint an agent message carries; callers cannot write one."""
+    if msg.role != Role.ROLE_AGENT:
+        return None
+    cp = metadata_value(msg.metadata, CHECKPOINT_KEY, LEGACY_CHECKPOINT_KEY)
+    return cp if isinstance(cp, list) else None
 
 
 async def find_compression_checkpoint(

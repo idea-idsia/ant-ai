@@ -20,7 +20,7 @@ Its metadata keys are prefixed with the URI, so they cannot clash with another e
 | `https://idea.idsia.ch/ant-ai/docs/multi-agent/a2a-extension/event` | the ant-ai event |
 | `https://idea.idsia.ch/ant-ai/docs/multi-agent/a2a-extension/compressionCheckpoint` | the compressed history |
 
-Agents on ant-ai 1.15 and earlier used the bare keys `event` and `compressionCheckpoint`. Current agents still read them, so they can talk to older agents and rebuild conversations those stored; they only write the prefixed keys.
+Agents on ant-ai 1.15 and earlier used the bare keys `event` and `compressionCheckpoint`. Current agents still read them, so they can talk to older agents and rebuild conversations those stored; they write events under both the prefixed and the bare `event` key, so callers on those versions still see them, and checkpoints only under the prefixed key. Only agent messages are read for events and checkpoints: metadata a caller puts on its own messages is ignored.
 
 ## `…/event`
 

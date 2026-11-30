@@ -17,10 +17,13 @@ class AgentClientError(RuntimeError):
 
     @property
     def rejected_by_agent(self) -> bool:
-        """Whether the remote agent answered with an A2A error, as opposed to the
-        request failing on the way (which the SDK reports as `A2AClientError`)."""
+        """Whether the remote agent answered with an error, as opposed to the request
+        failing on the way, which the SDK reports as an `A2AClientError` caused by
+        the transport's exception."""
         cause: BaseException | None = self.__cause__
-        return isinstance(cause, A2AError) and not isinstance(cause, A2AClientError)
+        if isinstance(cause, A2AClientError):
+            return cause.__cause__ is None
+        return isinstance(cause, A2AError)
 
 
 class A2AConnection:

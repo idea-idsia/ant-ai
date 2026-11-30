@@ -18,12 +18,15 @@ from a2a.types import (
 )
 from fastapi.testclient import TestClient
 from google.protobuf import json_format
+from starlette.applications import Starlette
 from starlette.authentication import (
     AuthCredentials,
     AuthenticationBackend,
+    AuthenticationError,
     SimpleUser,
 )
 from starlette.requests import HTTPConnection
+from starlette.routing import Mount
 
 from ant_ai.a2a.client import A2AClient
 from ant_ai.a2a.client.config import A2AConfig
@@ -39,6 +42,8 @@ class _TokenBackend(AuthenticationBackend):
     async def authenticate(
         self, conn: HTTPConnection
     ) -> tuple[AuthCredentials, SimpleUser] | None:
+        if conn.headers.get("Authorization") == "malformed":
+            raise AuthenticationError("bad token")
         if conn.headers.get("Authorization") != f"Bearer {TOKEN}":
             return None
         return AuthCredentials(["authenticated"]), SimpleUser("alice")
@@ -121,6 +126,38 @@ def test_without_auth_calls_need_no_credentials():
 def test_auth_requires_the_card_to_declare_security():
     with pytest.raises(ValueError, match="security_requirements"):
         _server(secured=False)
+
+
+@pytest.mark.unit
+def test_auth_requires_the_required_schemes_to_be_declared():
+    workflow = Workflow()
+    workflow.add_edge(START, END)
+    card = _card(secured=False)
+    card.security_requirements.append(SecurityRequirement(schemes={"bearer": {}}))
+
+    with pytest.raises(ValueError, match="bearer"):
+        A2AServer(
+            agent=Agent(name="remote", system_prompt="", llm=MagicMock(spec=ChatLLM)),
+            workflow=workflow,
+            agent_card=card,
+            auth=_TokenBackend(),
+        )
+
+
+@pytest.mark.unit
+def test_the_card_stays_public_under_a_mount_prefix():
+    app = Starlette(routes=[Mount("/agents/x", app=_server().starlette_app())])
+    client = TestClient(app)
+
+    assert client.get("/agents/x/.well-known/agent-card.json").status_code == 200
+    assert client.get("/agents/x/tasks/missing").status_code == 401
+
+
+@pytest.mark.unit
+def test_a_backend_error_is_answered_with_401():
+    client = TestClient(_server().starlette_app())
+
+    assert _get_task(client, {"Authorization": "malformed"}).status_code == 401
 
 
 @pytest.mark.unit

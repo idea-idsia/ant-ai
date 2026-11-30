@@ -77,6 +77,16 @@ class A2AServer(BaseModel):
             raise ValueError(
                 "`auth` is set but the agent card declares no `security_requirements`, so clients cannot know how to authenticate."
             )
+        if self.auth is not None:
+            undeclared: set[str] = {
+                name
+                for req in self.agent_card.security_requirements
+                for name in req.schemes
+            } - set(self.agent_card.security_schemes)
+            if undeclared:
+                raise ValueError(
+                    f"The agent card's `security_requirements` name schemes missing from `security_schemes`: {sorted(undeclared)}."
+                )
         self.agent_card: AgentCard = with_extension(self.agent_card)
         self._request_handler: DefaultRequestHandler = _request_handler(self)
         return self

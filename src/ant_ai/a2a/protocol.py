@@ -16,7 +16,14 @@ from a2a.types import (
     TaskStatusUpdateEvent,
 )
 from google.protobuf import json_format
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    TypeAdapter,
+    model_serializer,
+)
 
 from ant_ai.core.events import AnyEvent, BaseEvent, ContentDeltaEvent, event_to_message
 from ant_ai.core.message import AnyMessage, Message
@@ -30,8 +37,9 @@ EVENT_KEY = f"{EXTENSION_URI}event"
 CHECKPOINT_KEY = f"{EXTENSION_URI}compressionCheckpoint"
 """Metadata key of the compressed history a synthetic agent message carries."""
 
-# Un-namespaced keys written by ant-ai 1.15 and earlier, still read so that
-# agents of those versions and conversations they stored keep working.
+# Un-namespaced keys of ant-ai 1.15 and earlier: still read, so conversations
+# those versions stored keep working, and the event key is still written, so
+# callers on those versions keep seeing events.
 LEGACY_EVENT_KEY = "event"
 LEGACY_CHECKPOINT_KEY = "compressionCheckpoint"
 
@@ -49,6 +57,13 @@ class A2AMetadata(BaseModel):
     )
 
     event: AnyEvent | None = Field(default=None, alias=EVENT_KEY)
+
+    @model_serializer(mode="wrap")
+    def _with_legacy_key(self, handler: SerializerFunctionWrapHandler) -> Any:
+        data = handler(self)
+        if isinstance(data, dict) and EVENT_KEY in data:
+            data[LEGACY_EVENT_KEY] = data[EVENT_KEY]
+        return data
 
 
 def metadata_value(metadata: Any, key: str, legacy_key: str) -> Any:
@@ -87,6 +102,8 @@ class A2AToEvent:
         match raw:
             case Task():
                 return _metadata_event(raw.metadata, raw.id, raw.context_id)
+            case A2AMessage() if raw.role != Role.ROLE_AGENT:
+                return None
             case A2AMessage() | TaskStatusUpdateEvent():
                 return _metadata_event(raw.metadata, raw.task_id, raw.context_id)
             case TaskArtifactUpdateEvent():
@@ -183,7 +200,7 @@ def _artifact_event(raw: TaskArtifactUpdateEvent) -> BaseEvent | None:
 def _metadata_event(metadata: Any, task_id: str, session_id: str) -> BaseEvent | None:
     """The ant-ai event stored in A2A `metadata` under the extension's event key, if any."""
     event = metadata_value(metadata, EVENT_KEY, LEGACY_EVENT_KEY)
-    if not event:
+    if not event or not isinstance(event, dict):
         return None
     event["task_id"] = task_id
     event["session_id"] = session_id

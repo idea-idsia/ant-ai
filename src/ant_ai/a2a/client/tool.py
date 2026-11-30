@@ -36,21 +36,44 @@ class A2AAgentTool(Tool):
     _pending_tasks: dict[str, str] = PrivateAttr(default_factory=dict)
 
     @classmethod
-    def from_card(cls, config: A2AConfig, agent_card: AgentCard) -> A2AAgentTool:
-        """A tool calling the agent `agent_card` describes, reached through `config`."""
-        return cls._for(A2AClient(config, agent_card=agent_card), agent_card)
+    def from_card(
+        cls,
+        config: A2AConfig,
+        agent_card: AgentCard,
+        *,
+        name: str | None = None,
+        description: str | None = None,
+    ) -> A2AAgentTool:
+        """A tool calling the agent `agent_card` describes, reached through `config`,
+        named and described as the card does unless `name`/`description` are given."""
+        return cls._for(
+            A2AClient(config, agent_card=agent_card), agent_card, name, description
+        )
 
     @classmethod
-    async def connect(cls, config: A2AConfig) -> A2AAgentTool:
-        """A tool calling the agent at `config.endpoint`, whose card is fetched now."""
+    async def connect(
+        cls,
+        config: A2AConfig,
+        *,
+        name: str | None = None,
+        description: str | None = None,
+    ) -> A2AAgentTool:
+        """A tool calling the agent at `config.endpoint`, whose card is fetched now;
+        `name`/`description` as in `from_card`."""
         client = A2AClient(config)
-        return cls._for(client, await client.get_agent_card())
+        return cls._for(client, await client.get_agent_card(), name, description)
 
     @classmethod
-    def _for(cls, client: A2AClient, agent_card: AgentCard) -> A2AAgentTool:
+    def _for(
+        cls,
+        client: A2AClient,
+        agent_card: AgentCard,
+        name: str | None,
+        description: str | None,
+    ) -> A2AAgentTool:
         tool = cls(
-            name=agent_card.name,
-            description=_describe(agent_card),
+            name=name or agent_card.name,
+            description=description or _describe(agent_card),
             config=client.config,
         )
         tool.parameters = {

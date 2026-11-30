@@ -87,6 +87,8 @@ The `Colony` object must be constructed identically in every process so that eac
 Authentication is off unless you turn it on. To turn it on, give the server a standard Starlette [`AuthenticationBackend`](https://www.starlette.io/authentication/), declare the scheme on the agent card, and give the callers an a2a-sdk `a2a.client.auth.CredentialService` that supplies the token.
 
 ```python
+import os
+
 from a2a.client.auth import CredentialService
 from a2a.types import HTTPAuthSecurityScheme, SecurityRequirement, SecurityScheme
 from starlette.authentication import AuthCredentials, AuthenticationBackend, SimpleUser
