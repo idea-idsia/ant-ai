@@ -14,17 +14,20 @@ from starlette.applications import Starlette
 from ant_ai.a2a.server import A2AServer
 from ant_ai.a2a.server.executor import A2AExecutor
 from ant_ai.agent.agent import Agent
-from ant_ai.llm.integrations.lite_llm import LiteLLMChat
-from ant_ai.workflow.workflow import Workflow
+from ant_ai.workflow.workflow import END, START, Workflow
+from tests.fakes import ScriptedLLM
 
 
 @pytest.fixture
 def agent() -> Agent:
-    return Agent(
-        name="Remote",
-        system_prompt="You are a 10x Developer, you always start your answers with <DEPENDS>",
-        llm=LiteLLMChat(model="hosted_vllm/Qwen/Qwen2.5-0.5B-Instruct"),
-    )
+    return Agent(name="Remote", system_prompt="s", llm=ScriptedLLM())
+
+
+@pytest.fixture
+def minimal_workflow() -> Workflow:
+    wf = Workflow(max_steps=5)
+    wf.add_edge(START, END)
+    return wf
 
 
 @pytest.fixture
