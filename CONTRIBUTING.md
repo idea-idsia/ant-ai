@@ -186,6 +186,8 @@ uv run pytest -k "tool" -v
 
 - Every new feature or bug fix must include tests.
 - Aim for meaningful coverage — prefer testing behaviour over implementation.
+- Drive agents through their public API with `ScriptedLLM` from [tests/fakes.py](tests/fakes.py), and assert on what a user observes (events, outputs, what the model was sent) rather than on private attributes or mock calls. Use `pytest.mark.parametrize` for cases that share a shape.
+- Integration tests serve apps in process with the helpers in [tests/integration/support.py](tests/integration/support.py).
 - Put a test under `tests/unit/` or `tests/integration/`; the `unit` and `integration` markers follow from the directory. Tag tests that require external services with `@pytest.mark.external` and vLLM-backed tests with `@pytest.mark.vllm`.
 
 ---
