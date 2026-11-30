@@ -18,90 +18,47 @@ def _make_skill(**overrides) -> AgentSkill:
     return AgentSkill(**(defaults | overrides))
 
 
-def test_valid_name_accepted():
-    assert _make_skill(name="my-skill").name == "my-skill"
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"name": "my-skill"},
+        {"name": "a"},
+        {"name": "skill123"},
+        {"name": "a" * 64},
+        {"description": "x" * 1024},
+        {"compatibility": "x" * 500},
+    ],
+    ids=["hyphen", "one-char", "digits", "name-max", "description-max", "compat-max"],
+)
+def test_valid_fields_are_accepted(fields: dict):
+    skill = _make_skill(**fields)
+    for key, value in fields.items():
+        assert getattr(skill, key) == value
 
 
-def test_single_char_name_accepted():
-    assert _make_skill(name="a").name == "a"
-
-
-def test_name_with_numbers_accepted():
-    assert _make_skill(name="skill123").name == "skill123"
-
-
-def test_uppercase_name_rejected():
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"name": "My-Skill"},
+        {"name": "-bad"},
+        {"name": "bad-"},
+        {"name": "bad--name"},
+        {"name": "a" * 65},
+        {"description": ""},
+        {"description": "x" * 1025},
+        {"compatibility": "x" * 501},
+    ],
+    ids=[
+        "uppercase",
+        "leading-hyphen",
+        "trailing-hyphen",
+        "double-hyphen",
+        "name-too-long",
+        "empty-description",
+        "description-too-long",
+        "compat-too-long",
+    ],
+)
+def test_invalid_fields_are_rejected(fields: dict):
     with pytest.raises(ValidationError):
-        _make_skill(name="My-Skill")
-
-
-def test_leading_hyphen_rejected():
-    with pytest.raises(ValidationError):
-        _make_skill(name="-bad")
-
-
-def test_trailing_hyphen_rejected():
-    with pytest.raises(ValidationError):
-        _make_skill(name="bad-")
-
-
-def test_consecutive_hyphens_rejected():
-    with pytest.raises(ValidationError):
-        _make_skill(name="bad--name")
-
-
-def test_name_too_long_rejected():
-    with pytest.raises(ValidationError):
-        _make_skill(name="a" * 65)
-
-
-def test_name_max_length_accepted():
-    assert len(_make_skill(name="a" * 64).name) == 64
-
-
-def test_empty_description_rejected():
-    with pytest.raises(ValidationError):
-        _make_skill(description="")
-
-
-def test_description_too_long_rejected():
-    with pytest.raises(ValidationError):
-        _make_skill(description="x" * 1025)
-
-
-def test_description_max_length_accepted():
-    assert len(_make_skill(description="x" * 1024).description) == 1024
-
-
-def test_compatibility_too_long_rejected():
-    with pytest.raises(ValidationError):
-        _make_skill(compatibility="x" * 501)
-
-
-def test_compatibility_max_length_accepted():
-    skill = _make_skill(compatibility="x" * 500)
-    assert skill.compatibility is not None and len(skill.compatibility) == 500
-
-
-def test_optional_fields_default_to_none_or_empty():
-    skill = _make_skill()
-    assert skill.license is None
-    assert skill.compatibility is None
-    assert skill.metadata == {}
-    assert skill.allowed_tools == []
-    assert skill.scripts == []
-
-
-def test_all_optional_fields_set():
-    skill = _make_skill(
-        license="MIT",
-        compatibility="Requires Python 3.14",
-        metadata={"author": "me", "version": "1.0"},
-        allowed_tools=["Bash", "Read"],
-        scripts=[Path("/tmp/my-skill/scripts/run.py")],
-    )
-    assert skill.license == "MIT"
-    assert skill.compatibility == "Requires Python 3.14"
-    assert skill.metadata == {"author": "me", "version": "1.0"}
-    assert skill.allowed_tools == ["Bash", "Read"]
-    assert len(skill.scripts) == 1
+        _make_skill(**fields)

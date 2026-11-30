@@ -1,68 +1,72 @@
-from typing import Any
+from __future__ import annotations
 
+import mcp.types
 import pytest
-from mcp.server.mcpserver import MCPServer
 
-from ant_ai.tools.tool import Tool, ToolError, mcp_tools_from_url
-
-mcp: MCPServer[Any] = MCPServer("remote")
+from ant_ai.tools.tool import ToolError, mcp_tools_from_url
 
 
-@mcp.tool(name="greet", description="Greet someone")
-def greet(name: str) -> str:
-    return f"Hello, {name}!"
-
-
-@mcp.tool(name="add", description="Add two numbers")
-def add(a: int, b: int) -> str:
-    s = a + b
-    return f"Sum: {s}"
-
-
-@mcp.tool(name="fail", description="Always fails")
-def fail() -> str:
-    raise ValueError("nothing to see here")
-
-
-async def test_hello_tool(mcp_server):
-    tools: list[Tool] = await mcp_tools_from_url(mcp_server)
-    hello = next(t for t in tools if t.name == "greet")
-    result = await hello(name="Alice")
-    assert "Hello, Alice!" in str(result)
-
-
-async def test_add_tool(mcp_server):
-    tools: list[Tool] = await mcp_tools_from_url(mcp_server)
-    add = next(t for t in tools if t.name == "add")
-    result = await add(a=5, b=7)
-    assert "Sum: 12" in str(result)
-
-
-async def test_discovers_all_tools(mcp_server):
-    """Verify the correct number of tools is returned."""
-    tools: list[Tool] = await mcp_tools_from_url(mcp_server)
-    names = {t.name for t in tools}
-    assert names == {"greet", "add", "fail"}
+async def test_discovers_and_calls_remote_tools(mcp_server):
+    url, transport = mcp_server
+    tools = await mcp_tools_from_url(url, transport=transport)
+    assert {t.name for t in tools} == {"greet", "note", "fail", "authorization"}
+    greet = next(t for t in tools if t.name == "greet")
+    assert greet.description == "Greet someone"
+    assert greet.parameters["required"] == ["name"]
+    assert await greet.ainvoke(name="Alice") == {"result": "Hello, Alice!"}
 
 
 async def test_namespace_prefixes_tool_names(mcp_server):
-    """Verify namespace is prepended to every tool name."""
-    tools: list[Tool] = await mcp_tools_from_url(mcp_server, namespace="remote")
-    for tool in tools:
-        assert tool.name.startswith("remote"), f"{tool.name!r} missing namespace"
+    url, transport = mcp_server
+    tools = await mcp_tools_from_url(url, transport=transport, namespace="remote")
+    assert {t.name for t in tools} == {
+        "remote.greet",
+        "remote.note",
+        "remote.fail",
+        "remote.authorization",
+    }
+    greet = next(t for t in tools if t.name == "remote.greet")
+    assert await greet.ainvoke(name="Bo") == {"result": "Hello, Bo!"}
 
 
-async def test_invalid_url_raises(mcp_server):
-    """Connecting to a non-existent server should raise."""
-    with pytest.raises(ExceptionGroup):
-        await mcp_tools_from_url("http://127.0.0.1:1/mcp")
+async def test_text_only_result_is_returned_as_text(mcp_server):
+    url, transport = mcp_server
+    tools = await mcp_tools_from_url(url, transport=transport)
+    note = next(t for t in tools if t.name == "note")
+    assert await note.ainvoke() == "plain"
 
 
-async def test_mcp_is_error_result_raises_tool_error(mcp_server):
-    """A server-side failure comes back as `CallToolResult(is_error=True)`; it
-    must surface as a ToolError rather than be unwrapped as a normal result.
-    (The server masks the original exception text by default.)"""
-    tools: list[Tool] = await mcp_tools_from_url(mcp_server)
+async def test_unwrap_result_false_returns_the_raw_result(mcp_server):
+    url, transport = mcp_server
+    tools = await mcp_tools_from_url(url, transport=transport, unwrap_result=False)
+    greet = next(t for t in tools if t.name == "greet")
+    result = await greet.ainvoke(name="Alice")
+    assert isinstance(result, mcp.types.CallToolResult)
+    assert result.structured_content == {"result": "Hello, Alice!"}
+
+
+async def test_server_side_error_raises_tool_error(mcp_server):
+    url, transport = mcp_server
+    tools = await mcp_tools_from_url(url, transport=transport)
     fail = next(t for t in tools if t.name == "fail")
     with pytest.raises(ToolError, match="Error executing tool fail"):
-        await fail()
+        await fail.ainvoke()
+
+
+async def test_headers_reach_the_server(mcp_server, request):
+    url, transport = mcp_server
+    if transport == "http":
+        request.applymarker(
+            pytest.mark.xfail(strict=True, reason="headers dropped on http transport")
+        )
+    tools = await mcp_tools_from_url(
+        url, transport=transport, headers={"Authorization": "Bearer t"}
+    )
+    auth = next(t for t in tools if t.name == "authorization")
+    assert await auth.ainvoke() == {"result": "Bearer t"}
+
+
+async def test_unreachable_server_raises():
+    with pytest.raises(ExceptionGroup) as info:
+        await mcp_tools_from_url("http://127.0.0.1:1/mcp")
+    assert info.group_contains(Exception, match="connection")

@@ -1,93 +1,42 @@
 from __future__ import annotations
 
+from pathlib import Path
+
+from ant_ai.agent.agent import Agent
 from ant_ai.core.message import Message
 from ant_ai.core.types import State
-from ant_ai.llm.protocol import ChatLLM
+from tests.fakes import ScriptedLLM
+
+PROMPT = "You are a helpful agent."
 
 
-class DummyResponse:
-    """Duck-typed stand-in for ChatLLMResponse."""
-
-    def __init__(self, message: Message):
-        self.message = message
-        self.tool_calls = []
+def _agent(skills: Path | None, llm: ScriptedLLM | None = None) -> Agent:
+    return Agent(
+        name="test", system_prompt=PROMPT, llm=llm or ScriptedLLM(), skills=skills
+    )
 
 
-def test_no_skills_system_message_unchanged(make_agent):
-    class NoopLLM(ChatLLM):
-        async def ainvoke(
-            self, messages, *, ctx=None, tools=None, response_format=None
-        ):
-            return DummyResponse(Message(role="assistant", content="ok"))
-
-    agent = make_agent(skills=None, llm=NoopLLM())
-    assert agent.system_message.content == "You are a helpful agent."
+def test_without_skills_the_system_message_is_the_prompt():
+    assert _agent(None).system_message.content == PROMPT
 
 
-def test_skills_present_appends_discovery_section(make_skill, make_agent):
-    class NoopLLM(ChatLLM):
-        async def ainvoke(
-            self, messages, *, ctx=None, tools=None, response_format=None
-        ):
-            return DummyResponse(Message(role="assistant", content="ok"))
-
-    skills_path = make_skill(name="pdf-tool", description="Handles PDFs.")
-    agent = make_agent(skills=skills_path, llm=NoopLLM())
-    content = agent.system_message.content
-    assert "## Skills System" in content
-    assert "pdf-tool" in content
-    assert "Handles PDFs." in content
-    assert "SKILL.md" in content
-
-
-def test_system_prompt_field_unchanged_by_skills(make_skill, make_agent):
-    class NoopLLM(ChatLLM):
-        async def ainvoke(
-            self, messages, *, ctx=None, tools=None, response_format=None
-        ):
-            return DummyResponse(Message(role="assistant", content="ok"))
-
-    skills_path = make_skill()
-    agent = make_agent(skills=skills_path, llm=NoopLLM())
-    assert agent.system_prompt == "You are a helpful agent."
-
-
-async def test_llm_receives_skills_in_system_message(make_skill, make_agent):
-    """The discovery section must reach the LLM as the first message."""
-    received: list = []
-
-    class RecordingLLM(ChatLLM):
-        async def ainvoke(
-            self, messages, *, ctx=None, tools=None, response_format=None
-        ):
-            received.extend(messages)
-            return DummyResponse(Message(role="assistant", content="ok"))
-
-    skills_path = make_skill(name="pdf-tool", description="Handles PDFs.")
-    agent = make_agent(skills=skills_path, llm=RecordingLLM())
-    state = State(messages=[Message(role="user", content="go")])
-    [_ async for _ in agent.stream(state, max_steps=1)]
-
-    system_content = received[0].content
-    assert "## Skills System" in system_content
-    assert "pdf-tool" in system_content
-    assert "Handles PDFs." in system_content
-
-
-def test_skill_allowed_tools_shown_in_system_message(make_skill, make_agent):
-    class NoopLLM(ChatLLM):
-        async def ainvoke(
-            self, messages, *, ctx=None, tools=None, response_format=None
-        ):
-            return DummyResponse(Message(role="assistant", content="ok"))
-
+async def test_skills_reach_the_llm_in_the_system_message(make_skill):
+    make_skill(name="pdf-tool", description="Handles PDFs.")
     skills_path = make_skill(
         name="git-tool",
         description="Git operations.",
-        instructions="Use git.",
         allowed_tools=["Bash(git:*)", "Read"],
     )
-    agent = make_agent(skills=skills_path, llm=NoopLLM())
-    content = agent.system_message.content
-    assert "Bash(git:*)" in content
-    assert "Read" in content
+    llm = ScriptedLLM("ok")
+    agent = _agent(skills_path, llm)
+    await agent.ainvoke(State(messages=[Message(role="user", content="go")]))
+
+    system = llm.requests[0].messages[0]
+    assert system.role == "system"
+    assert system.content.startswith(PROMPT)
+    assert "## Skills System" in system.content
+    assert "- **pdf-tool**: Handles PDFs." in system.content
+    assert "- **git-tool**: Git operations." in system.content
+    assert "Allowed tools: Bash(git:*), Read" in system.content
+    assert str(skills_path / "pdf-tool" / "SKILL.md") in system.content
+    assert agent.system_prompt == PROMPT

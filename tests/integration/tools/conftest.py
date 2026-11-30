@@ -1,50 +1,51 @@
-import os
-import socket
-import subprocess
-import sys
-import time
-from pathlib import Path
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator
+from typing import Any
 
 import pytest
+import uvicorn
+from mcp.server.mcpserver import Context, MCPServer
 
-_TEST_DIR = Path(__file__).parent
-
-
-def _find_free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+from tests.integration.support import bound_socket, port_of, stop_server
 
 
-@pytest.fixture(scope="session")
-def mcp_server():
-    port = _find_free_port()
-    url = f"http://127.0.0.1:{port}/mcp"
-    env = {**os.environ, "MCP_TEST_PORT": str(port)}
+def _server() -> MCPServer[Any]:
+    mcp: MCPServer[Any] = MCPServer("remote")
 
-    proc = subprocess.Popen(
-        [
-            sys.executable,
-            "-c",
-            f"import os, sys; sys.path.insert(0, {str(_TEST_DIR)!r});"
-            "from test_tool_mcp import mcp; "
-            "mcp.run(transport='streamable-http', host='127.0.0.1', port=int(os.environ['MCP_TEST_PORT']))",
-        ],
-        env=env,
-    )
+    @mcp.tool(name="greet", description="Greet someone")
+    def greet(name: str) -> str:
+        return f"Hello, {name}!"
 
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
-        try:
-            with socket.create_connection(("127.0.0.1", port), timeout=0.5):
-                break
-        except OSError:
-            time.sleep(0.2)
-    else:
-        proc.kill()
-        pytest.fail("MCP server did not start in time")
+    @mcp.tool(name="note", description="Answer in plain text", structured_output=False)
+    def note() -> str:
+        return "plain"
 
-    yield url
+    @mcp.tool(name="fail", description="Always fails")
+    def fail() -> str:
+        raise ValueError("nothing to see here")
 
-    proc.kill()
-    proc.wait(timeout=5)
+    @mcp.tool(name="authorization", description="Echo the Authorization header")
+    def authorization(ctx: Context) -> str:
+        request = ctx.request_context.request
+        return request.headers.get("authorization", "") if request else ""
+
+    return mcp
+
+
+@pytest.fixture(params=["http", "sse"])
+async def mcp_server(request: pytest.FixtureRequest) -> AsyncIterator[tuple[str, str]]:
+    """An in-process MCP server; yields `(url, transport)`."""
+    transport: str = request.param
+    mcp = _server()
+    app = mcp.sse_app() if transport == "sse" else mcp.streamable_http_app()
+    sock = bound_socket()
+    server = uvicorn.Server(uvicorn.Config(app, log_level="warning", lifespan="on"))
+    task = asyncio.create_task(server.serve(sockets=[sock]))
+    async with asyncio.timeout(5):
+        while not server.started:
+            await asyncio.sleep(0.02)
+    path = "sse" if transport == "sse" else "mcp"
+    yield f"http://127.0.0.1:{port_of(sock)}/{path}", transport
+    await stop_server(server, task)

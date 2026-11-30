@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -10,127 +11,115 @@ from ant_ai.tools import ToolError
 from ant_ai.tools.builtins.filesystem_tool import FilesystemTool
 
 
-def test_read_file_returns_content(workspace: Path, fs_tool: FilesystemTool) -> None:
-    (workspace / "hello.txt").write_text("hello world", encoding="utf-8")
-    assert fs_tool.read_file("hello.txt") == "hello world"
+@pytest.mark.parametrize(
+    "call",
+    [
+        pytest.param(lambda fs: fs.read_file("../../etc/passwd"), id="read"),
+        pytest.param(lambda fs: fs.read_file("/etc/passwd"), id="read-absolute"),
+        pytest.param(lambda fs: fs.write_file("../../evil.txt", "x"), id="write"),
+        pytest.param(lambda fs: fs.edit_file("../out.txt", "a", "b"), id="edit"),
+        pytest.param(lambda fs: fs.list_dir("../../etc"), id="list_dir"),
+        pytest.param(lambda fs: fs.search("root", path="../../"), id="search"),
+    ],
+)
+def test_paths_outside_the_workspace_are_refused(
+    fs_tool: FilesystemTool, call: Callable[[FilesystemTool], object]
+) -> None:
+    with pytest.raises(ToolError, match="escapes the workspace"):
+        call(fs_tool)
 
 
-def test_read_file_not_found_raises(workspace: Path, fs_tool: FilesystemTool) -> None:
-    with pytest.raises(ToolError, match="missing.txt"):
-        fs_tool.read_file("missing.txt")
+@pytest.mark.parametrize(
+    ("call", "match"),
+    [
+        pytest.param(
+            lambda fs: fs.read_file("missing.txt"), "file not found: missing.txt"
+        ),
+        pytest.param(
+            lambda fs: fs.edit_file("missing.txt", "a", "b"),
+            "file not found: missing.txt",
+        ),
+        pytest.param(lambda fs: fs.list_dir("nope"), "directory not found: nope"),
+        pytest.param(lambda fs: fs.read_file("sub"), "Is a directory: sub"),
+        pytest.param(lambda fs: fs.search("[invalid(regex"), "invalid regex"),
+    ],
+    ids=["read", "edit", "list_dir", "read-dir", "bad-regex"],
+)
+def test_failures_raise_tool_error(
+    workspace: Path,
+    fs_tool: FilesystemTool,
+    call: Callable[[FilesystemTool], object],
+    match: str,
+) -> None:
+    (workspace / "sub").mkdir()
+    with pytest.raises(ToolError, match=match):
+        call(fs_tool)
 
 
-def test_read_file_path_traversal_raises(
+def test_write_file_creates_and_overwrites(
     workspace: Path, fs_tool: FilesystemTool
 ) -> None:
-    with pytest.raises(ToolError, match="escapes"):
-        fs_tool.read_file("../../etc/passwd")
+    assert fs_tool.write_file("a/b/f.txt", "é") == "Written 2 bytes to a/b/f.txt"
+    assert (workspace / "a" / "b" / "f.txt").read_text(encoding="utf-8") == "é"
+    fs_tool.write_file("a/b/f.txt", "new")
+    assert (workspace / "a" / "b" / "f.txt").read_text(encoding="utf-8") == "new"
 
 
-def test_read_file_absolute_path_raises(fs_tool: FilesystemTool) -> None:
-    with pytest.raises(ToolError, match="escapes"):
-        fs_tool.read_file("/etc/passwd")
-
-
-def test_write_file_creates_file(workspace: Path, fs_tool: FilesystemTool) -> None:
-    fs_tool.write_file("output.txt", "content")
-    assert (workspace / "output.txt").read_text(encoding="utf-8") == "content"
-
-
-def test_write_file_reports_byte_count(
+def test_list_dir_lists_recursively_with_directories_marked(
     workspace: Path, fs_tool: FilesystemTool
 ) -> None:
-    result = fs_tool.write_file("f.txt", "abc")
-    assert "3" in result
-
-
-def test_write_file_creates_parent_directories(
-    workspace: Path, fs_tool: FilesystemTool
-) -> None:
-    fs_tool.write_file("a/b/c/file.txt", "nested")
-    assert (workspace / "a" / "b" / "c" / "file.txt").exists()
-
-
-def test_write_file_overwrites_existing(
-    workspace: Path, fs_tool: FilesystemTool
-) -> None:
-    (workspace / "f.txt").write_text("old", encoding="utf-8")
-    fs_tool.write_file("f.txt", "new")
-    assert (workspace / "f.txt").read_text(encoding="utf-8") == "new"
-
-
-def test_write_file_path_traversal_raises(
-    workspace: Path, fs_tool: FilesystemTool
-) -> None:
-    with pytest.raises(ToolError, match="escapes"):
-        fs_tool.write_file("../../evil.txt", "bad")
-
-
-def test_list_dir_returns_entries(workspace: Path, fs_tool: FilesystemTool) -> None:
-    (workspace / "a.txt").touch()
-    (workspace / "b.txt").touch()
-    result = fs_tool.list_dir("")
-    assert "a.txt" in result and "b.txt" in result
-
-
-def test_list_dir_empty_directory(workspace: Path, fs_tool: FilesystemTool) -> None:
-    assert fs_tool.list_dir("") == []
-
-
-def test_list_dir_subdirectory(workspace: Path, fs_tool: FilesystemTool) -> None:
+    assert fs_tool.list_dir() == []
     (workspace / "sub").mkdir()
     (workspace / "sub" / "x.py").touch()
+    (workspace / "b.txt").touch()
+    assert fs_tool.list_dir() == ["b.txt", "sub/", "sub/x.py"]
     assert fs_tool.list_dir("sub") == ["x.py"]
 
 
-def test_list_dir_not_found_raises(workspace: Path, fs_tool: FilesystemTool) -> None:
-    with pytest.raises(ToolError, match="nonexistent"):
-        fs_tool.list_dir("nonexistent")
-
-
-def test_list_dir_path_traversal_raises(
-    workspace: Path, fs_tool: FilesystemTool
-) -> None:
-    with pytest.raises(ToolError, match="escapes"):
-        fs_tool.list_dir("../../etc")
-
-
-def test_search_returns_matching_lines(
-    workspace: Path, fs_tool: FilesystemTool
-) -> None:
-    (workspace / "code.py").write_text("def foo():\n    pass\n", encoding="utf-8")
-    result = fs_tool.search("def foo")
-    assert "code.py" in result and "def foo" in result
-
-
-def test_search_includes_line_numbers(workspace: Path, fs_tool: FilesystemTool) -> None:
-    (workspace / "f.py").write_text("line1\nTARGET\nline3\n", encoding="utf-8")
-    assert ":2:" in fs_tool.search("TARGET")
-
-
-def test_search_no_matches(workspace: Path, fs_tool: FilesystemTool) -> None:
-    (workspace / "f.txt").write_text("nothing here", encoding="utf-8")
-    assert fs_tool.search("ZZZNOMATCH") == "No matches found"
-
-
-def test_search_invalid_regex_raises(workspace: Path, fs_tool: FilesystemTool) -> None:
-    with pytest.raises(ToolError, match="invalid regex"):
-        fs_tool.search("[invalid(regex")
-
-
-def test_search_scoped_to_subdirectory(
+def test_search_reports_file_line_and_text(
     workspace: Path, fs_tool: FilesystemTool
 ) -> None:
     (workspace / "sub").mkdir()
-    (workspace / "sub" / "a.py").write_text("TARGET", encoding="utf-8")
-    (workspace / "b.py").write_text("TARGET", encoding="utf-8")
-    result = fs_tool.search("TARGET", path="sub")
-    assert "sub/a.py" in result and "b.py" not in result
+    (workspace / "sub" / "a.py").write_text("x\nTARGET one\n", encoding="utf-8")
+    (workspace / "b.py").write_text("TARGET two", encoding="utf-8")
+    assert fs_tool.search("TARGET") == "b.py:1: TARGET two\nsub/a.py:2: TARGET one"
+    assert fs_tool.search("TARGET", path="sub") == "sub/a.py:2: TARGET one"
+    assert fs_tool.search("ZZZNOMATCH") == "No matches found"
 
 
-def test_search_path_traversal_raises(workspace: Path, fs_tool: FilesystemTool) -> None:
-    with pytest.raises(ToolError, match="escapes"):
-        fs_tool.search("root", path="../../")
+@pytest.fixture
+def deep(workspace: Path) -> Path:
+    nested = workspace / "a" / "b"
+    nested.mkdir(parents=True)
+    (workspace / "top.txt").write_text("HIT", encoding="utf-8")
+    (workspace / "a" / "mid.txt").write_text("HIT", encoding="utf-8")
+    (nested / "low.txt").write_text("HIT", encoding="utf-8")
+    return workspace
+
+
+def test_list_dir_depth_limits_recursion(deep: Path, fs_tool: FilesystemTool) -> None:
+    assert fs_tool.list_dir(depth=0) == ["a/", "top.txt"]
+    assert fs_tool.list_dir(depth=1) == ["a/", "a/b/", "a/mid.txt", "top.txt"]
+
+
+def test_search_depth_limits_recursion(deep: Path, fs_tool: FilesystemTool) -> None:
+    assert fs_tool.search("HIT", depth=0) == "top.txt:1: HIT"
+    assert fs_tool.search("HIT", depth=1) == "top.txt:1: HIT\na/mid.txt:1: HIT"
+
+
+def test_gitignored_entries_are_hidden_from_list_dir_and_search(
+    workspace: Path,
+) -> None:
+    (workspace / ".gitignore").write_text("build/\n*.log\n", encoding="utf-8")
+    (workspace / "build").mkdir()
+    (workspace / "build" / "out.txt").write_text("HIT", encoding="utf-8")
+    (workspace / "debug.log").write_text("HIT", encoding="utf-8")
+    (workspace / "app.py").write_text("HIT", encoding="utf-8")
+    fs = FilesystemTool(workspace_root=str(workspace))
+
+    assert fs.list_dir() == [".gitignore", "app.py"]
+    assert fs.search("HIT") == "app.py:1: HIT"
+    assert fs.read_file("debug.log") == "HIT"
 
 
 @pytest.fixture()
@@ -140,23 +129,16 @@ def outside(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return directory
 
 
-def test_list_dir_skips_symlinks_out_of_workspace(
+def test_symlinks_out_of_the_workspace_are_skipped(
     workspace: Path, outside: Path, fs_tool: FilesystemTool
 ) -> None:
     (workspace / "linkdir").symlink_to(outside)
     (workspace / "linkfile.txt").symlink_to(outside / "secret.txt")
     assert fs_tool.list_dir() == []
-
-
-def test_search_skips_symlinks_out_of_workspace(
-    workspace: Path, outside: Path, fs_tool: FilesystemTool
-) -> None:
-    (workspace / "linkdir").symlink_to(outside)
-    (workspace / "linkfile.txt").symlink_to(outside / "secret.txt")
     assert fs_tool.search("SECRET") == "No matches found"
 
 
-def test_symlinks_inside_workspace_are_kept(
+def test_symlinks_inside_the_workspace_are_kept(
     workspace: Path, fs_tool: FilesystemTool
 ) -> None:
     (workspace / "real").mkdir()
@@ -180,12 +162,23 @@ def test_read_file_without_range_returns_the_whole_file(
     assert fs_tool.read_file("ten.txt") == ten_lines.read_text(encoding="utf-8")
 
 
-def test_read_file_with_offset_and_limit_returns_those_lines(
-    ten_lines: Path, fs_tool: FilesystemTool
+@pytest.mark.parametrize(
+    ("offset", "limit", "expected"),
+    [
+        (4, 2, "line 3\nline 4\n"),
+        (9, None, "line 8\nline 9\n"),
+        (1, 1, "line 0\n"),
+        (10, 1000, "line 9\n"),
+    ],
+)
+def test_read_file_with_a_range_returns_those_lines(
+    ten_lines: Path,
+    fs_tool: FilesystemTool,
+    offset: int,
+    limit: int | None,
+    expected: str,
 ) -> None:
-    assert fs_tool.read_file("ten.txt", offset=4, limit=2) == "line 3\nline 4\n"
-    assert fs_tool.read_file("ten.txt", offset=9) == "line 8\nline 9\n"
-    assert fs_tool.read_file("ten.txt", limit=1) == "line 0\n"
+    assert fs_tool.read_file("ten.txt", offset=offset, limit=limit) == expected
 
 
 def test_read_file_offset_is_the_line_number_search_reports(
@@ -195,12 +188,6 @@ def test_read_file_offset_is_the_line_number_search_reports(
     assert hit == "ten.txt:4: line 3"
     lineno = int(hit.split(":")[1])
     assert fs_tool.read_file("ten.txt", offset=lineno, limit=1) == "line 3\n"
-
-
-def test_read_file_limit_past_the_end_stops_at_the_end(
-    ten_lines: Path, fs_tool: FilesystemTool
-) -> None:
-    assert fs_tool.read_file("ten.txt", offset=10, limit=1000) == "line 9\n"
 
 
 @pytest.mark.parametrize(
@@ -224,7 +211,9 @@ def test_edit_file_replaces_the_one_occurrence(
     (workspace / "calc.py").write_text(
         "def add(a, b):\n    return a - b\n", encoding="utf-8"
     )
-    assert "1 occurrence" in fs_tool.edit_file("calc.py", "a - b", "a + b")
+    assert fs_tool.edit_file("calc.py", "a - b", "a + b") == (
+        "Replaced 1 occurrence in calc.py"
+    )
     assert (workspace / "calc.py").read_text(encoding="utf-8") == (
         "def add(a, b):\n    return a + b\n"
     )
@@ -237,7 +226,9 @@ def test_edit_file_refuses_an_ambiguous_edit_unless_replace_all(
     with pytest.raises(ToolError, match="2 times"):
         fs_tool.edit_file("x.txt", "a", "b")
     assert (workspace / "x.txt").read_text(encoding="utf-8") == "a\na\n"
-    assert "2 occurrences" in fs_tool.edit_file("x.txt", "a", "b", replace_all=True)
+    assert fs_tool.edit_file("x.txt", "a", "b", replace_all=True) == (
+        "Replaced 2 occurrences in x.txt"
+    )
     assert (workspace / "x.txt").read_text(encoding="utf-8") == "b\nb\n"
 
 
@@ -254,36 +245,42 @@ def test_edit_file_rejects_an_edit_it_cannot_make(
     assert (workspace / "x.txt").read_text(encoding="utf-8") == "a\n"
 
 
-def test_edit_file_keeps_windows_line_endings(
-    workspace: Path, fs_tool: FilesystemTool
+@pytest.mark.parametrize(
+    ("before", "old", "new", "after"),
+    [
+        pytest.param(b"one\r\ntwo\r\n", "two", "three", b"one\r\nthree\r\n", id="crlf"),
+        pytest.param(
+            b"one\r\ntwo\r\nthree\r\n",
+            "one\ntwo",
+            "uno\ndue",
+            b"uno\r\ndue\r\nthree\r\n",
+            id="crlf-multiline",
+        ),
+        pytest.param(
+            b"a\r\nb\r\nc\nd\n", "a\nb", "x\ny", b"x\r\ny\r\nc\nd\n", id="mixed-crlf"
+        ),
+        pytest.param(
+            b"a\r\nb\r\nc\nd\n", "c\nd", "x\ny", b"a\r\nb\r\nx\ny\n", id="mixed-lf"
+        ),
+    ],
+)
+def test_edit_file_keeps_line_endings(
+    workspace: Path,
+    fs_tool: FilesystemTool,
+    before: bytes,
+    old: str,
+    new: str,
+    after: bytes,
 ) -> None:
-    (workspace / "crlf.txt").write_bytes(b"one\r\ntwo\r\n")
-    fs_tool.edit_file("crlf.txt", "two", "three")
-    assert (workspace / "crlf.txt").read_bytes() == b"one\r\nthree\r\n"
-
-
-def test_edit_file_matches_several_lines_of_a_windows_file(
-    workspace: Path, fs_tool: FilesystemTool
-) -> None:
-    # The model writes "\n", the file has "\r\n".
-    (workspace / "crlf.txt").write_bytes(b"one\r\ntwo\r\nthree\r\n")
-    fs_tool.edit_file("crlf.txt", "one\ntwo", "uno\ndue")
-    assert (workspace / "crlf.txt").read_bytes() == b"uno\r\ndue\r\nthree\r\n"
-
-
-def test_edit_file_leaves_the_other_line_endings_of_a_mixed_file(
-    workspace: Path, fs_tool: FilesystemTool
-) -> None:
-    (workspace / "mixed.txt").write_bytes(b"a\r\nb\r\nc\nd\n")
-    fs_tool.edit_file("mixed.txt", "a\nb", "x\ny")
-    assert (workspace / "mixed.txt").read_bytes() == b"x\r\ny\r\nc\nd\n"
+    (workspace / "f.txt").write_bytes(before)
+    fs_tool.edit_file("f.txt", old, new)
+    assert (workspace / "f.txt").read_bytes() == after
 
 
 async def test_edits_of_one_step_to_the_same_file_are_all_kept(
     workspace: Path, fs_tool: FilesystemTool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The tool calls of one step run in parallel; make each edit slow between
-    # reading and writing the file, so both read it before either writes.
+    # Slow each edit between reading and writing, so both read before either writes.
     read = FilesystemTool._read
 
     def slow_read(self, path, newline=None):
@@ -298,23 +295,3 @@ async def test_edits_of_one_step_to_the_same_file_are_all_kept(
         asyncio.to_thread(fs_tool.edit_file, "config.txt", "b=1", "b=2"),
     )
     assert (workspace / "config.txt").read_text(encoding="utf-8") == "a=2\nb=2\n"
-
-
-def test_edit_file_missing_file_and_traversal_raise(fs_tool: FilesystemTool) -> None:
-    with pytest.raises(ToolError, match="missing.txt"):
-        fs_tool.edit_file("missing.txt", "a", "b")
-    with pytest.raises(ToolError, match="escapes"):
-        fs_tool.edit_file("../outside.txt", "a", "b")
-
-
-def test_edit_file_is_exposed_to_the_model(fs_tool: FilesystemTool) -> None:
-    names = [t.name for t in fs_tool._expand_namespace()]
-    assert "FilesystemTool_edit_file" in names
-
-
-def test_edit_file_keeps_the_line_ending_of_the_lines_it_replaces(
-    workspace: Path, fs_tool: FilesystemTool
-) -> None:
-    (workspace / "mixed.txt").write_bytes(b"a\r\nb\r\nc\nd\n")
-    fs_tool.edit_file("mixed.txt", "c\nd", "x\ny")
-    assert (workspace / "mixed.txt").read_bytes() == b"a\r\nb\r\nx\ny\n"

@@ -4,15 +4,10 @@ from pathlib import Path
 
 import pytest
 
-from ant_ai.agent.agent import Agent
-from ant_ai.llm.protocol import ChatLLM
-
-DATA_DIR: Path = Path(__file__).parent / "data" / "skills"
-
 
 @pytest.fixture
-def make_skill(tmp_path):
-    """Factory fixture that writes a skill to a real directory and returns the skills dir."""
+def make_skill(tmp_path: Path):
+    """Write a skill folder under one skills directory; returns that directory."""
     skills_dir = tmp_path / "skills"
     skills_dir.mkdir()
 
@@ -31,20 +26,5 @@ def make_skill(tmp_path):
             f"---\n{frontmatter}\n---\n{instructions}\n"
         )
         return skills_dir
-
-    return _factory
-
-
-@pytest.fixture
-def make_agent():
-    """Factory fixture that creates an Agent with a given skills path and LLM."""
-
-    def _factory(skills: Path | None, llm: ChatLLM) -> Agent:
-        return Agent(
-            name="test",
-            system_prompt="You are a helpful agent.",
-            llm=llm,
-            skills=skills,
-        )
 
     return _factory
