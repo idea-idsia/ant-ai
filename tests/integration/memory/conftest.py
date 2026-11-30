@@ -8,7 +8,7 @@ from collections.abc import AsyncGenerator
 import pytest
 import uvicorn
 from a2a.types import AgentCapabilities, AgentCard, AgentInterface, AgentSkill
-from sse_starlette.sse import AppStatus, _get_shutdown_state
+from sse_starlette.sse import AppStatus
 
 from ant_ai.a2a.colony import Colony
 from ant_ai.agent.agent import Agent
@@ -47,11 +47,16 @@ async def _start_server(
 async def _stop_server(server: uvicorn.Server, task: asyncio.Task) -> None:
     server.should_exit = True
     await task
-    state = _get_shutdown_state()
-    for _ in range(20):
-        if not state.watcher_started:
-            break
-        await asyncio.sleep(0.05)
+    # sse-starlette's shutdown watcher only stops on a signal-driven shutdown,
+    # which an in-process server never sends: cancel it instead of waiting.
+    watchers = [
+        t
+        for t in asyncio.all_tasks()
+        if getattr(t.get_coro(), "__name__", "") == "_shutdown_watcher"
+    ]
+    for t in watchers:
+        t.cancel()
+    await asyncio.gather(*watchers, return_exceptions=True)
     AppStatus.should_exit = False
 
 
