@@ -1,286 +1,185 @@
 from __future__ import annotations
 
+import asyncio
+from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
+from pydantic import BaseModel
 
 from ant_ai.core.events import ClarificationNeededEvent, ToolResultEvent
-from ant_ai.core.message import ToolCall, ToolCallMessage, ToolFunction
-from ant_ai.core.result import (
-    ClarificationNeededOutput,
-    StepResult,
-    ToolOutput,
-    TransitionAction,
-)
+from ant_ai.core.message import Message, ToolCallMessage
+from ant_ai.core.result import ClarificationNeededOutput, StepResult, TransitionAction
 from ant_ai.core.types import InvocationContext, State
-from ant_ai.steps.tool_call import parse_args, serialize_result
+from ant_ai.observer import obs
 from ant_ai.steps.tool_step import ToolStep
+from ant_ai.tools import ToolError
 from ant_ai.tools.registry import ToolRegistry
-from ant_ai.tools.tool import tool as tool_decorator
+from ant_ai.tools.tool import Tool, current_tool_call, tool
+from tests.fakes import tool_call
 
 
-async def _collect(gen) -> list[Any]:
-    items = []
-    async for item in gen:
-        items.append(item)
-    return items
+class Point(BaseModel):
+    x: int
 
 
-def _make_tool_call(
-    tool_name: str, args: str = "{}", call_id: str = "call-1"
-) -> ToolCall:
-    return ToolCall(
-        id=call_id,
-        function=ToolFunction(name=tool_name, arguments=args),
+@tool
+def echo(a: int = 0, b: bool = False) -> dict:
+    return {"a": a, "b": b}
+
+
+@tool
+def point() -> Point:
+    return Point(x=1)
+
+
+@tool
+def listing() -> list:
+    return [1, 2, 3]
+
+
+@tool
+def number() -> int:
+    return 42
+
+
+@tool
+def text() -> str:
+    return "Error: this string is a legitimate result, not a failure"
+
+
+@tool
+def boom() -> str:
+    raise RuntimeError("kaboom")
+
+
+@tool
+def nope() -> str:
+    raise ToolError("file not found: x.txt")
+
+
+def ask(name: str = "ask", question: str = "Which file?") -> Tool:
+    @tool(name=name)
+    def asking() -> ClarificationNeededOutput:
+        return ClarificationNeededOutput(question=question)
+
+    return asking
+
+
+async def run(
+    tools: list[Tool], *calls: tuple, ctx: InvocationContext | None = None
+) -> tuple[list, StepResult]:
+    step = ToolStep(registry=ToolRegistry(tools=tools))
+    state = State(messages=[ToolCallMessage(tool_calls=[tool_call(*c) for c in calls])])
+    items = [i async for i in step.run(state, ctx)]
+    assert isinstance(items[-1], StepResult)
+    return items[:-1], items[-1]
+
+
+@pytest.mark.parametrize(
+    ("name", "arguments", "content", "is_error"),
+    [
+        ("echo", '{"a": 1, "b": true}', '{"a": 1, "b": true}', False),
+        ("echo", "", '{"a": 0, "b": false}', False),
+        ("point", "{}", '{"x":1}', False),
+        ("listing", "{}", "[1, 2, 3]", False),
+        ("number", "{}", "42", False),
+        (
+            "text",
+            "{}",
+            "Error: this string is a legitimate result, not a failure",
+            False,
+        ),
+        ("boom", "{}", "ERROR: kaboom", True),
+        ("nope", "{}", "ERROR: file not found: x.txt", True),
+        ("missing", "{}", "ERROR: Tool 'missing' not found in registry.", True),
+        (
+            "echo",
+            "not json",
+            "ERROR: Could not parse arguments for tool 'echo' as JSON: 'not json'",
+            True,
+        ),
+        (
+            "echo",
+            "[1]",
+            "ERROR: Could not parse arguments for tool 'echo' as JSON: '[1]'",
+            True,
+        ),
+    ],
+    ids=[
+        "json-args",
+        "empty-args",
+        "pydantic-result",
+        "list-result",
+        "int-result",
+        "error-looking-string-is-not-an-error",
+        "exception",
+        "tool-error",
+        "missing-tool",
+        "invalid-json-args",
+        "non-object-args",
+    ],
+)
+async def test_each_call_is_answered_with_its_result(
+    name: str, arguments: str, content: str, is_error: bool
+):
+    tools = [echo, point, listing, number, text, boom, nope]
+
+    events, result = await run(tools, (name, arguments, "c1"))
+
+    expected = {
+        "tool_call_id": "c1",
+        "name": name,
+        "content": content,
+        "is_error": is_error,
+    }
+    assert [e.model_dump(include=set(expected)) for e in events] == [expected]
+    assert all(isinstance(e, ToolResultEvent) for e in events)
+    assert result.output.results == (expected,)
+    assert (result.transition.action, result.transition.next_step) == (
+        TransitionAction.CONTINUE,
+        "llm",
     )
 
 
-def _make_state(*tool_calls: ToolCall) -> State:
-    msg = ToolCallMessage(tool_calls=list(tool_calls))
-    state = State()
-    state.add_message(msg)
-    return state
+async def test_calls_run_concurrently_and_report_in_completion_order():
+    c2_done, c3_done = asyncio.Event(), asyncio.Event()
 
+    @tool
+    async def first() -> str:
+        await c2_done.wait()
+        return "1"
 
-def test_serialize_result_base_model():
-    from pydantic import BaseModel
+    @tool
+    async def second() -> str:
+        await c3_done.wait()
+        c2_done.set()
+        return "2"
 
-    class M(BaseModel):
-        x: int
+    @tool
+    async def third() -> str:
+        c3_done.set()
+        return "3"
 
-    assert serialize_result(M(x=1)) == '{"x":1}'
-
-
-def test_serialize_result_dict():
-    assert serialize_result({"a": 1}) == '{"a": 1}'
-
-
-def test_serialize_result_list():
-    assert serialize_result([1, 2, 3]) == "[1, 2, 3]"
-
-
-def test_serialize_result_other():
-    assert serialize_result(42) == "42"
-    assert serialize_result("hello") == "hello"
-
-
-def test_parse_args_empty_returns_empty_dict():
-    assert parse_args("", "mytool") == {}
-
-
-def test_parse_args_valid_json():
-    assert parse_args('{"x": 1}', "mytool") == {"x": 1}
-
-
-def test_parse_args_invalid_raises_value_error():
-    with pytest.raises(ValueError, match="Could not parse arguments"):
-        parse_args("not json at all!!!", "mytool")
-
-
-async def test_run_happy_path_yields_tool_result_event_and_step_result():
-    @tool_decorator
-    def greet(name: str) -> str:
-        return f"hello {name}"
-
-    registry = ToolRegistry(tools=[greet])
-    step = ToolStep(registry=registry)
-    state: State = _make_state(_make_tool_call("greet", '{"name": "world"}'))
-
-    items = await _collect(step.run(state, None))
-
-    tool_result_events = [i for i in items if isinstance(i, ToolResultEvent)]
-    step_results = [i for i in items if isinstance(i, StepResult)]
-
-    assert len(tool_result_events) == 1
-    assert "hello world" in tool_result_events[0].content
-
-    assert len(step_results) == 1
-    result = step_results[0]
-    assert isinstance(result.output, ToolOutput)
-    assert result.transition.action == TransitionAction.CONTINUE
-    assert result.transition.next_step == "llm"
-    assert result.output.results[0]["content"] == "hello world"
-
-
-async def test_run_multiple_tool_calls_all_included_in_output():
-    @tool_decorator
-    def add(x: int, y: int) -> int:
-        return x + y
-
-    registry = ToolRegistry(tools=[add])
-    step = ToolStep(registry=registry)
-    state = _make_state(
-        _make_tool_call("add", '{"x": 1, "y": 2}', call_id="c1"),
-        _make_tool_call("add", '{"x": 3, "y": 4}', call_id="c2"),
+    events, result = await asyncio.wait_for(
+        run(
+            [first, second, third],
+            ("first", "{}", "c1"),
+            ("second", "{}", "c2"),
+            ("third", "{}", "c3"),
+        ),
+        timeout=1,
     )
 
-    items = await _collect(step.run(state, None))
-
-    step_results = [i for i in items if isinstance(i, StepResult)]
-    assert len(step_results) == 1
-    output: ToolOutput = step_results[0].output
-    assert len(output.results) == 2
-    contents = {r["content"] for r in output.results}
-    assert {"3", "7"} == contents
-
-
-async def test_run_tool_not_found_returns_error_in_content():
-    registry = ToolRegistry()  # empty
-    step = ToolStep(registry=registry)
-    state: State = _make_state(_make_tool_call("missing_tool"))
-
-    items = await _collect(step.run(state, None))
-
-    step_results = [i for i in items if isinstance(i, StepResult)]
-    assert len(step_results) == 1
-    output: ToolOutput = step_results[0].output
-    assert "not found in registry" in output.results[0]["content"]
-
-
-async def test_run_bad_args_returns_error_in_content():
-    @tool_decorator
-    def noop(x: int) -> int:
-        return x
-
-    registry = ToolRegistry(tools=[noop])
-    step = ToolStep(registry=registry)
-    state: State = _make_state(_make_tool_call("noop", "NOT_VALID_JSON"))
-
-    items = await _collect(step.run(state, None))
-
-    step_results = [i for i in items if isinstance(i, StepResult)]
-    assert len(step_results) == 1
-    output: ToolOutput = step_results[0].output
-    assert "ERROR" in output.results[0]["content"]
-    assert "Could not parse" in output.results[0]["content"]
-
-
-async def test_run_tool_exception_returns_error_in_content():
-    @tool_decorator
-    def boom() -> str:
-        raise RuntimeError("kaboom")
-
-    registry = ToolRegistry(tools=[boom])
-    step = ToolStep(registry=registry)
-    state: State = _make_state(_make_tool_call("boom"))
-
-    items = await _collect(step.run(state, None))
-
-    step_results = [i for i in items if isinstance(i, StepResult)]
-    assert len(step_results) == 1
-    output: ToolOutput = step_results[0].output
-    assert "ERROR" in output.results[0]["content"]
-    assert "kaboom" in output.results[0]["content"]
-
-
-async def test_run_clarification_request_yields_clarification_events_and_ends():
-    async def _needs_clarification(**_: Any) -> ClarificationNeededOutput:
-        return ClarificationNeededOutput(question="Which file?")
-
-    from ant_ai.tools.tool import Tool
-
-    clarify_tool: Tool = Tool._from_function(_needs_clarification, name="clarify_tool")
-    registry = ToolRegistry(tools=[clarify_tool])
-    step = ToolStep(registry=registry)
-    state: State = _make_state(_make_tool_call("clarify_tool"))
-
-    items = await _collect(step.run(state, None))
-
-    clarification_events = [i for i in items if isinstance(i, ClarificationNeededEvent)]
-    step_results = [i for i in items if isinstance(i, StepResult)]
-
-    assert len(clarification_events) == 1
-    assert clarification_events[0].content == "Which file?"
-
-    assert len(step_results) == 1
-    result = step_results[0]
-    assert isinstance(result.output, ToolOutput)
-    assert result.output.results[0]["content"] == "Which file?"
-    assert result.transition.action == TransitionAction.END
-
-
-async def test_run_injects_ctx_for_tool_that_wants_it():
-    received: dict[str, Any] = {}
-
-    @tool_decorator
-    def needs_ctx(query: str, ctx: Any | None = None) -> str:
-        received["ctx"] = ctx
-        return query
-
-    registry = ToolRegistry(tools=[needs_ctx])
-    step = ToolStep(registry=registry)
-    state: State = _make_state(_make_tool_call("needs_ctx", '{"query": "hi"}'))
-    ctx = InvocationContext(session_id="s1", user_id="alice")
-
-    await _collect(step.run(state, ctx))
-
-    assert received["ctx"] is ctx
-
-
-async def test_run_does_not_pass_ctx_to_tool_that_does_not_want_it():
-    received: dict[str, Any] = {"called": False}
-
-    @tool_decorator
-    def no_ctx(query: str) -> str:
-        received["called"] = True
-        return query
-
-    registry = ToolRegistry(tools=[no_ctx])
-    step = ToolStep(registry=registry)
-    state: State = _make_state(_make_tool_call("no_ctx", '{"query": "hi"}'))
-    ctx = InvocationContext(session_id="s1", user_id="alice")
-
-    items = await _collect(step.run(state, ctx))
-
-    step_results = [i for i in items if isinstance(i, StepResult)]
-    output: ToolOutput = step_results[0].output
-    assert received["called"] is True
-    assert "ERROR" not in output.results[0]["content"]
-
-
-async def test_run_ctx_excluded_from_observability_span_input(monkeypatch):
-    captured_inputs: list[Any] = []
-
-    from ant_ai.observer import obs as obs_module
-
-    original_span = obs_module.span
-
-    class _CapturingSpanCtx:
-        def __init__(self, *args: Any, **kwargs: Any) -> None:
-            captured_inputs.append(kwargs.get("input"))
-            self._inner = original_span(*args, **kwargs)
-
-        async def __aenter__(self):
-            return await self._inner.__aenter__()
-
-        async def __aexit__(self, *exc):
-            return await self._inner.__aexit__(*exc)
-
-    monkeypatch.setattr(obs_module, "span", _CapturingSpanCtx)
-
-    @tool_decorator
-    def needs_ctx(query: str, ctx: Any | None = None) -> str:
-        return query
-
-    registry = ToolRegistry(tools=[needs_ctx])
-    step = ToolStep(registry=registry)
-    state: State = _make_state(_make_tool_call("needs_ctx", '{"query": "hi"}'))
-    ctx = InvocationContext(session_id="s1", user_id="alice")
-
-    await _collect(step.run(state, ctx))
-
-    assert captured_inputs == [{"query": "hi"}]
+    assert [e.tool_call_id for e in events] == ["c3", "c2", "c1"]
+    assert [r["content"] for r in result.output.results] == ["3", "2", "1"]
 
 
 async def test_cancelling_the_step_cancels_in_flight_tools():
-    """Cancelling the run (what `tasks/cancel` does over A2A) must stop the
-    tools it started, not wait for them to finish on their own."""
-    import asyncio
-
     started = asyncio.Event()
-    outcome: dict[str, bool] = {"cancelled": False, "finished": False}
+    outcome = {"cancelled": False, "finished": False}
 
-    @tool_decorator
+    @tool
     async def slow() -> str:
         started.set()
         try:
@@ -291,143 +190,128 @@ async def test_cancelling_the_step_cancels_in_flight_tools():
         outcome["finished"] = True
         return "done"
 
-    step = ToolStep(registry=ToolRegistry(tools=[slow]))
-    state = _make_state(_make_tool_call("slow"))
-
-    run = asyncio.create_task(_collect(step.run(state, None)))
+    task = asyncio.create_task(run([slow], ("slow", "{}", "c1")))
     await asyncio.wait_for(started.wait(), timeout=1)
-    run.cancel()
+    task.cancel()
     with pytest.raises(asyncio.CancelledError):
-        await asyncio.wait_for(run, timeout=1)
+        await asyncio.wait_for(task, timeout=1)
 
     assert outcome == {"cancelled": True, "finished": False}
 
 
-async def test_plain_return_is_not_an_error():
-    """A tool that returns is a success, on both the event and the result dict
-    the loop rebuilds the message from -- content is not inspected."""
+async def test_a_tool_gets_the_ctx_only_if_it_asks_for_it_and_sees_its_call():
+    @tool
+    async def whoami(ctx: InvocationContext | None = None) -> str:
+        call = current_tool_call.get()
+        return f"{ctx.session_id if ctx else None} {call.id if call else None}"
 
-    @tool_decorator
-    def ok() -> str:
-        return "Error: this string is a legitimate result, not a failure"
+    @tool
+    def plain(query: str) -> str:
+        return query
 
-    step = ToolStep(registry=ToolRegistry(tools=[ok]))
-    items = await _collect(step.run(_make_state(_make_tool_call("ok")), None))
+    ctx = InvocationContext(session_id="s1", user_id="alice")
 
-    event = next(i for i in items if isinstance(i, ToolResultEvent))
-    output: ToolOutput = next(i for i in items if isinstance(i, StepResult)).output
-    assert event.is_error is False
-    assert output.results[0]["is_error"] is False
-
-
-async def test_tool_error_marks_result_as_error():
-    from ant_ai.tools import ToolError
-
-    @tool_decorator
-    def nope() -> str:
-        raise ToolError("file not found: x.txt")
-
-    step = ToolStep(registry=ToolRegistry(tools=[nope]))
-    items = await _collect(step.run(_make_state(_make_tool_call("nope")), None))
-
-    event = next(i for i in items if isinstance(i, ToolResultEvent))
-    output: ToolOutput = next(i for i in items if isinstance(i, StepResult)).output
-    assert event.is_error is True
-    assert event.content == "ERROR: file not found: x.txt"
-    assert output.results[0]["is_error"] is True
-
-
-async def test_unexpected_exception_marks_result_as_error():
-    @tool_decorator
-    def boom() -> str:
-        raise RuntimeError("kaboom")
-
-    step = ToolStep(registry=ToolRegistry(tools=[boom]))
-    items = await _collect(step.run(_make_state(_make_tool_call("boom")), None))
-
-    event = next(i for i in items if isinstance(i, ToolResultEvent))
-    assert event.is_error is True
-
-
-async def test_missing_tool_and_invalid_args_are_errors():
-    @tool_decorator
-    def add(a: int) -> int:
-        return a
-
-    step = ToolStep(registry=ToolRegistry(tools=[add]))
-    state = _make_state(
-        _make_tool_call("missing", call_id="c1"),
-        _make_tool_call("add", "not json", call_id="c2"),
+    _, result = await run(
+        [whoami, plain],
+        ("whoami", "{}", "c1"),
+        ("plain", '{"query": "hi"}', "c2"),
+        ctx=ctx,
     )
-    items = await _collect(step.run(state, None))
 
-    flags = {
-        i.tool_call_id: i.is_error for i in items if isinstance(i, ToolResultEvent)
+    assert sorted(r["content"] for r in result.output.results) == ["hi", "s1 c1"]
+    assert current_tool_call.get() is None
+
+
+async def test_the_tool_span_records_the_arguments_but_not_the_ctx():
+    spans: list[tuple[str, dict]] = []
+
+    class Sink:
+        async def event(self, name, **fields): ...
+
+        async def exception(self, name, error, **fields): ...
+
+        @asynccontextmanager
+        async def span(self, name: str, **attrs: Any):
+            spans.append((name, attrs))
+
+            class Span:
+                def update(self, **fields):
+                    attrs.update(fields)
+
+            yield Span()
+
+    @tool
+    def lookup(query: str, ctx: InvocationContext | None = None) -> str:
+        return query.upper()
+
+    obs.configure(Sink())
+    try:
+        await run(
+            [lookup],
+            ("lookup", '{"query": "hi"}', "c1"),
+            ctx=InvocationContext(session_id="s1"),
+        )
+    finally:
+        obs.configure(None)
+
+    [(name, attrs)] = spans
+    assert name == "lookup"
+    assert {k: attrs[k] for k in ("as_type", "input", "metadata", "output")} == {
+        "as_type": "tool",
+        "input": {"query": "hi"},
+        "metadata": {"tool_call_id": "c1"},
+        "output": "HI",
     }
-    assert flags == {"c1": True, "c2": True}
 
 
-def _clarify_tool(name: str = "clarify_tool", question: str = "Which file?"):
-    from ant_ai.tools.tool import Tool
-
-    async def _needs_clarification(**_: Any) -> ClarificationNeededOutput:
-        return ClarificationNeededOutput(question=question)
-
-    return Tool._from_function(_needs_clarification, name=name)
-
-
-async def test_clarified_call_is_answered_with_its_question():
-    """A clarification ends the step, but the clarified tool call still gets a
-    result -- the question -- so the transcript is not left with a dangling
-    `tool_calls` turn when the user's answer follows."""
-    step = ToolStep(registry=ToolRegistry(tools=[_clarify_tool()]))
-    state = _make_state(_make_tool_call("clarify_tool", call_id="c1"))
-    items = await _collect(step.run(state, None))
-
-    tool_event = next(i for i in items if isinstance(i, ToolResultEvent))
-    assert tool_event.tool_call_id == "c1"
-    assert tool_event.content == "Which file?"
-    assert tool_event.is_error is False
-
-    result = next(i for i in items if isinstance(i, StepResult))
-    assert isinstance(result.output, ToolOutput)
-    assert result.transition.action == TransitionAction.END
-    assert result.output.results == (
-        {
-            "tool_call_id": "c1",
-            "name": "clarify_tool",
-            "content": "Which file?",
-            "is_error": False,
-        },
-    )
-
-
-async def test_every_call_in_a_clarifying_step_gets_a_result():
-    """Two tools asking at once beside a normal one: all three calls are answered
-    and an event is emitted per question."""
-
-    @tool_decorator
+async def test_a_clarifying_call_is_answered_with_its_question_and_ends_the_step():
+    @tool
     def ok() -> str:
         return "fine"
 
-    step = ToolStep(
-        registry=ToolRegistry(
-            tools=[_clarify_tool("ask_a", "A?"), _clarify_tool("ask_b", "B?"), ok]
-        )
+    events, result = await run(
+        [ask("ask_a", "A?"), ask("ask_b", "B?"), ok],
+        ("ask_a", "{}", "c1"),
+        ("ok", "{}", "c2"),
+        ("ask_b", "{}", "c3"),
     )
-    state = _make_state(
-        _make_tool_call("ask_a", call_id="c1"),
-        _make_tool_call("ok", call_id="c2"),
-        _make_tool_call("ask_b", call_id="c3"),
-    )
-    items = await _collect(step.run(state, None))
 
-    events = [i for i in items if isinstance(i, ClarificationNeededEvent)]
-    assert sorted(e.content for e in events) == ["A?", "B?"]
-
-    result = next(i for i in items if isinstance(i, StepResult))
-    assert isinstance(result.output, ToolOutput)
-    assert result.transition.action == TransitionAction.END
+    questions = [e for e in events if isinstance(e, ClarificationNeededEvent)]
+    assert sorted((e.content, e.metadata["tool_call_id"]) for e in questions) == [
+        ("A?", "c1"),
+        ("B?", "c3"),
+    ]
     answered = {r["tool_call_id"]: r for r in result.output.results}
-    assert set(answered) == {"c1", "c2", "c3"}
-    assert answered["c2"]["content"] == "fine"
+    assert answered == {
+        "c1": {
+            "tool_call_id": "c1",
+            "name": "ask_a",
+            "content": "A?",
+            "is_error": False,
+        },
+        "c2": {
+            "tool_call_id": "c2",
+            "name": "ok",
+            "content": "fine",
+            "is_error": False,
+        },
+        "c3": {
+            "tool_call_id": "c3",
+            "name": "ask_b",
+            "content": "B?",
+            "is_error": False,
+        },
+    }
+    tool_events = {
+        e.tool_call_id: e.content for e in events if isinstance(e, ToolResultEvent)
+    }
+    assert tool_events == {"c1": "A?", "c2": "fine", "c3": "B?"}
+    assert result.transition.action == TransitionAction.END
+
+
+async def test_the_step_needs_a_tool_call_message_last():
+    step = ToolStep(registry=ToolRegistry())
+    state = State(messages=[Message(role="user", content="hi")])
+
+    with pytest.raises(TypeError, match="expects last message to be ToolCallMessage"):
+        [i async for i in step.run(state, None)]

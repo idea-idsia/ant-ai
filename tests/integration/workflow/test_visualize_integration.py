@@ -4,165 +4,62 @@ from pathlib import Path
 
 import pytest
 
-graphviz = pytest.importorskip("graphviz", reason="graphviz package not installed")
+from ant_ai.workflow.visualize import render_workflow
+from tests.workflow_fixtures import conditional_workflow, linear_workflow
 
-from ant_ai.workflow.visualize import (  # noqa: E402
-    _parse_plain,
-    build_workflow_graph,
-    render_workflow,
+pytest.importorskip("graphviz", reason="graphviz package not installed")
+pytestmark = pytest.mark.graphviz
+
+
+@pytest.mark.parametrize(
+    ("fmt", "suffix", "magic"),
+    [
+        ("png", ".png", b"\x89PNG"),
+        ("jpg", ".jpeg", b"\xff\xd8\xff"),
+        ("pdf", ".pdf", b"%PDF"),
+        ("svg", ".svg", b"<?xml"),
+    ],
+    ids=["png", "jpg", "pdf", "svg"],
 )
-from ant_ai.workflow.workflow import Workflow  # noqa: E402
-
-
-@pytest.mark.graphviz
-def test_build_workflow_graph_renders_svg(noop_workflow: Workflow):
-    svg = build_workflow_graph(noop_workflow).pipe(format="svg").decode()
-    assert "<svg" in svg
-    assert "START" in svg
-    assert "END" in svg
-    assert "A" in svg
-
-
-@pytest.mark.graphviz
-def test_build_workflow_graph_conditional_renders_svg(conditional_workflow: Workflow):
-    svg = build_workflow_graph(conditional_workflow).pipe(format="svg").decode()
-    assert "my_router" in svg
-    assert "diamond" in svg.lower() or "polygon" in svg
-
-
-@pytest.mark.graphviz
-def test_parse_plain_extracts_node_positions(noop_workflow: Workflow):
-    plain = build_workflow_graph(noop_workflow).pipe(format="plain").decode()
-    nodes, _ = _parse_plain(plain)
-
-    assert "START" in nodes
-    assert "END" in nodes
-    assert "A" in nodes
-
-    for info in nodes.values():
-        assert isinstance(info["x"], float)
-        assert isinstance(info["y"], float)
-        assert info["w"] > 0
-        assert info["h"] > 0
-
-
-@pytest.mark.graphviz
-def test_parse_plain_extracts_node_labels(noop_workflow: Workflow):
-    plain = build_workflow_graph(noop_workflow).pipe(format="plain").decode()
-    nodes, _ = _parse_plain(plain)
-    assert nodes["START"]["label"] == "START"
-    assert nodes["END"]["label"] == "END"
-    assert nodes["A"]["label"] == "A"
-
-
-@pytest.mark.graphviz
-def test_parse_plain_extracts_node_shapes(noop_workflow: Workflow):
-    plain = build_workflow_graph(noop_workflow).pipe(format="plain").decode()
-    nodes, _ = _parse_plain(plain)
-    assert nodes["START"]["shape"] == "ellipse"
-    assert nodes["END"]["shape"] == "ellipse"
-    assert nodes["A"]["shape"] == "rectangle"
-
-
-@pytest.mark.graphviz
-def test_parse_plain_extracts_edges(noop_workflow: Workflow):
-    plain = build_workflow_graph(noop_workflow).pipe(format="plain").decode()
-    _, edges = _parse_plain(plain)
-
-    pairs = {(e["tail"], e["head"]) for e in edges}
-    assert ("START", "A") in pairs
-    assert ("A", "END") in pairs
-
-
-@pytest.mark.graphviz
-def test_parse_plain_marks_dashed_edges_for_conditional(conditional_workflow: Workflow):
-    plain = build_workflow_graph(conditional_workflow).pipe(format="plain").decode()
-    _, edges = _parse_plain(plain)
-
-    assert any(e["dashed"] for e in edges), (
-        "Expected at least one dashed edge from the router"
+def test_render_writes_the_format_replacing_the_extension(
+    fmt: str, suffix: str, magic: bytes, tmp_path: Path
+):
+    out = render_workflow(
+        linear_workflow(), tmp_path / "wf.txt", format=fmt, rankdir="TB"
     )
 
-
-@pytest.mark.graphviz
-def test_render_workflow_png(noop_workflow: Workflow, tmp_path: Path):
-    out = render_workflow(noop_workflow, tmp_path / "wf", format="png")
-    assert out.exists()
-    assert out.suffix == ".png"
-    assert out.stat().st_size > 0
+    assert out == tmp_path / f"wf{suffix}"
+    assert out.read_bytes().startswith(magic)
 
 
-@pytest.mark.graphviz
-def test_render_workflow_svg(noop_workflow: Workflow, tmp_path: Path):
-    out = render_workflow(noop_workflow, tmp_path / "wf", format="svg")
-    assert out.exists()
-    assert "<svg" in out.read_text()
-
-
-@pytest.mark.graphviz
-def test_render_workflow_pdf(noop_workflow: Workflow, tmp_path: Path):
-    out = render_workflow(noop_workflow, tmp_path / "wf", format="pdf")
-    assert out.exists()
-    assert out.suffix == ".pdf"
-    assert out.stat().st_size > 0
-
-
-@pytest.mark.graphviz
-def test_render_workflow_jpg(noop_workflow: Workflow, tmp_path: Path):
-    out = render_workflow(noop_workflow, tmp_path / "wf", format="jpg")
-    assert out.exists()
-    assert out.stat().st_size > 0
-
-
-@pytest.mark.graphviz
-def test_render_workflow_latex_writes_tex(noop_workflow: Workflow, tmp_path: Path):
-    out = render_workflow(noop_workflow, tmp_path / "wf", format="latex")
-    assert out.suffix == ".tex"
-    tex = out.read_text()
-    assert r"\documentclass{standalone}" in tex
-    assert r"\usepackage{tikz}" in tex
-    assert r"\begin{tikzpicture}" in tex
-    assert r"\end{tikzpicture}" in tex
-    assert r"\node" in tex
-    assert r"\draw" in tex
-
-
-@pytest.mark.graphviz
-def test_render_workflow_latex_contains_all_nodes(
-    noop_workflow: Workflow, tmp_path: Path
-):
-    tex = render_workflow(noop_workflow, tmp_path / "wf", format="latex").read_text()
-    assert "START" in tex
-    assert "END" in tex
-    assert "A" in tex
-
-
-@pytest.mark.graphviz
-def test_render_workflow_latex_correct_shapes(noop_workflow: Workflow, tmp_path: Path):
-    tex = render_workflow(noop_workflow, tmp_path / "wf", format="latex").read_text()
-    assert "ellipse" in tex
-    assert "rectangle" in tex
-
-
-@pytest.mark.graphviz
-def test_render_workflow_latex_conditional(
-    conditional_workflow: Workflow, tmp_path: Path
-):
-    tex = render_workflow(
-        conditional_workflow, tmp_path / "wf_cond", format="latex"
+def test_svg_shows_every_node_and_the_router(tmp_path: Path):
+    svg = render_workflow(
+        conditional_workflow(), tmp_path / "wf", format="svg"
     ).read_text()
-    assert "dashed" in tex
-    assert "my\\_router" in tex
-    assert "diamond" in tex
+
+    for label in ("START", "END", "A", "B", "my_router"):
+        assert f">{label}</text>" in svg
 
 
-@pytest.mark.graphviz
-def test_render_workflow_respects_lr_rankdir(noop_workflow: Workflow, tmp_path: Path):
-    out = render_workflow(noop_workflow, tmp_path / "wf_lr", format="svg", rankdir="LR")
-    assert "<svg" in out.read_text()
+def test_latex_is_a_standalone_tikz_document(tmp_path: Path):
+    tex = render_workflow(
+        linear_workflow(), tmp_path / "wf", format="latex"
+    ).read_text()
+
+    assert tex.startswith("\\documentclass{standalone}\n\\usepackage{tikz}")
+    assert tex.endswith("\\end{tikzpicture}\n\\end{document}")
+    assert "\\draw[->, >=Stealth] (START) -- (A);" in tex
+    assert "\\draw[->, >=Stealth] (A) -- (END);" in tex
+    assert "ellipse, fill=blue!10" in tex
+    assert "rectangle, rounded corners=3pt, fill=white" in tex
 
 
-@pytest.mark.graphviz
-def test_render_workflow_extension_replaced(noop_workflow: Workflow, tmp_path: Path):
-    out = render_workflow(noop_workflow, tmp_path / "wf.txt", format="png")
-    assert out.suffix == ".png"
+def test_latex_draws_the_router_as_a_diamond_with_dashed_edges(tmp_path: Path):
+    tex = render_workflow(
+        conditional_workflow(), tmp_path / "wf", format="latex"
+    ).read_text()
+
+    assert "diamond, aspect=2, fill=yellow!30" in tex
+    assert "{my\\_router};" in tex
+    assert "\\draw[->, dashed, >=Stealth] (__router_A__) -- (B);" in tex
+    assert "\\draw[->, dashed, >=Stealth] (__router_A__) -- (END);" in tex
