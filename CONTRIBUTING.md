@@ -169,11 +169,14 @@ uv run ty check
 Tests live in the [tests/](tests/) directory and use [pytest](https://docs.pytest.org/).
 
 ```sh
-# Run the full test suite (excluding slow/external tests)
-uv run pytest -m "not vllm and not external" --cov --cov-report=term
+# Run the full test suite in parallel (excluding external services)
+uv run pytest -m "not vllm and not external" -n auto
+
+# With coverage, as CI runs it
+uv run pytest -m "not vllm and not external" -n auto --cov=src --cov-report=term
 
 # Run a single file
-uv run pytest tests/test_agents.py -v
+uv run pytest tests/unit/agent/test_agent.py -v
 
 # Run tests matching a keyword
 uv run pytest -k "tool" -v
