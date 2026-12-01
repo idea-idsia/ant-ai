@@ -53,12 +53,8 @@ async def test_server_side_error_raises_tool_error(mcp_server):
         await fail.ainvoke()
 
 
-async def test_headers_reach_the_server(mcp_server, request):
+async def test_headers_reach_the_server(mcp_server):
     url, transport = mcp_server
-    if transport == "http":
-        request.applymarker(
-            pytest.mark.xfail(strict=True, reason="headers dropped on http transport")
-        )
     tools = await mcp_tools_from_url(
         url, transport=transport, headers={"Authorization": "Bearer t"}
     )

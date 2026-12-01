@@ -5,7 +5,8 @@ import functools
 import inspect
 import typing
 from asyncio import AbstractEventLoop
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from functools import partial
 from typing import Any, Literal, cast, overload
@@ -14,6 +15,7 @@ import mcp
 from mcp import ClientSession as MCPClientSession
 from mcp.client.sse import sse_client
 from mcp.client.streamable_http import streamable_http_client
+from mcp.shared._httpx_utils import create_mcp_http_client
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -325,17 +327,10 @@ class Tool(BaseModel):
         async def _call_mcp(**kwargs: Any) -> Any:
             # Open a short-lived MCP connection per call.
             # This keeps the Tool self-contained and agent-friendly.
-            if transport == "sse":
-                ctx_manager = sse_client(url, headers=headers)
-            else:
-                ctx_manager = streamable_http_client(url)
-            async with ctx_manager as client_context:
-                read, write = client_context[0], client_context[1]
-                async with MCPClientSession(read, write) as session:
-                    await session.initialize()
-                    result: mcp.types.CallToolResult = await session.call_tool(
-                        mcp_tool.name, arguments=kwargs
-                    )
+            async with _mcp_session(url, transport, headers) as session:
+                result: mcp.types.CallToolResult = await session.call_tool(
+                    mcp_tool.name, arguments=kwargs
+                )
 
             if not unwrap_result:
                 return result
@@ -479,6 +474,30 @@ def tool(
     return decorator
 
 
+@asynccontextmanager
+async def _mcp_session(
+    url: str,
+    transport: Literal["http", "sse"],
+    headers: dict[str, str] | None,
+) -> AsyncGenerator[MCPClientSession]:
+    """An initialized MCP session over `transport`, sending `headers` on every request."""
+    if transport == "sse":
+        async with (
+            sse_client(url, headers=headers) as (read, write),
+            MCPClientSession(read, write) as session,
+        ):
+            await session.initialize()
+            yield session
+        return
+    async with (
+        create_mcp_http_client(headers=headers) as http_client,
+        streamable_http_client(url, http_client=http_client) as (read, write, *_),
+        MCPClientSession(read, write) as session,
+    ):
+        await session.initialize()
+        yield session
+
+
 async def mcp_tools_from_url(
     url: str,
     *,
@@ -503,17 +522,9 @@ async def mcp_tools_from_url(
         tools = await mcp_tools_from_url("http://localhost:8000/mcp", namespace="remote")
         agent = Agent(tools=tools, ...)  # your agent just sees Tool objects
     """
-    if transport == "sse":
-        ctx_manager = sse_client(url, headers=headers)
-    else:
-        ctx_manager = streamable_http_client(url)
-
-    async with ctx_manager as client_context:
-        read, write = client_context[0], client_context[1]
-        async with MCPClientSession(read, write) as session:
-            await session.initialize()
-            tools_resp: mcp.types.ListToolsResult = await session.list_tools()
-            mcp_tools: list[mcp.types.Tool] = tools_resp.tools
+    async with _mcp_session(url, transport, headers) as session:
+        tools_resp: mcp.types.ListToolsResult = await session.list_tools()
+        mcp_tools: list[mcp.types.Tool] = tools_resp.tools
 
     tools: list[Tool] = [
         Tool._from_mcp_descriptor(
