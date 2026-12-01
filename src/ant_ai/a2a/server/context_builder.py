@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from typing import override
 
 from a2a.server.agent_execution import (
@@ -121,6 +121,7 @@ class HistoryRequestContextBuilder(RequestContextBuilder):
 
         Returns:
             A list of Task objects that are referenced by the initial task IDs, including the tasks corresponding to the initial IDs themselves.
+            Each task comes after the tasks it references; tasks that no reference orders keep the order of `initial_ids`.
         """
 
         visited: set[str] = set() if visited is None else visited
@@ -142,7 +143,7 @@ class HistoryRequestContextBuilder(RequestContextBuilder):
 
             queue: list[str] = [tid for tid in queue if tid not in visited]
 
-        return tasks[::-1]  # reverse to maintain original order
+        return _in_conversation_order(tasks, initial_ids)
 
 
 async def _fetch_tasks(
@@ -163,3 +164,39 @@ async def _fetch_tasks(
 
 def _referenced_ids(task: Task) -> list[str]:
     return [tid for msg in task.history or () for tid in msg.reference_task_ids or ()]
+
+
+def _in_conversation_order(tasks: list[Task], initial_ids: Sequence[str]) -> list[Task]:
+    """`tasks` ordered so that each one comes after every task it references.
+
+    A message can only reference a task that already exists, so this is the order of
+    the conversation, whether each turn references the turn before it or every
+    earlier turn. Ties go to `initial_ids` order, then to the order of collection.
+    """
+    by_id: dict[str, Task] = {task.id: task for task in tasks}
+    rank: dict[str, int] = {}
+    for tid in [*initial_ids, *by_id]:
+        if tid in by_id:
+            rank.setdefault(tid, len(rank))
+
+    def references(tid: str) -> Iterator[str]:
+        refs: set[str] = {r for r in _referenced_ids(by_id[tid]) if r in by_id}
+        return iter(sorted(refs, key=rank.__getitem__))
+
+    ordered: list[Task] = []
+    placed: set[str] = set()
+    for root in sorted(rank, key=rank.__getitem__):
+        if root in placed:
+            continue
+        placed.add(root)
+        stack: list[tuple[str, Iterator[str]]] = [(root, references(root))]
+        while stack:
+            tid, refs = stack[-1]
+            ref: str | None = next((r for r in refs if r not in placed), None)
+            if ref is None:
+                stack.pop()
+                ordered.append(by_id[tid])
+            else:
+                placed.add(ref)
+                stack.append((ref, references(ref)))
+    return ordered
