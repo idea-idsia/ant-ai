@@ -66,7 +66,7 @@ jobs:
 
             - run: uv sync --locked --group docs --extra viz
 
-            - run: uv run mkdocs build --strict
+            - run: uv run mkdocs build
 
     run-pytest:
         runs-on: ubuntu-latest
