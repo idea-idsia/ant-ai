@@ -32,6 +32,14 @@ class AgentClientError(RuntimeError):
         return cause.__cause__ is None and str(cause).startswith("JSON-RPC Error ")
 
 
+class AgentTaskFailedError(AgentClientError):
+    """The remote agent ended the task failed or rejected."""
+
+    @property
+    def rejected_by_agent(self) -> bool:
+        return True
+
+
 class A2AConnection:
     """Lazily opened connection to a remote agent: its card, HTTP client and SDK client."""
 

@@ -131,6 +131,8 @@ def _send_request(
 def _client_errors() -> Generator[None]:
     try:
         yield
+    except AgentClientError:
+        raise
     except A2AClientTimeoutError as e:
         raise AgentClientError(f"Agent request timed out: {e}") from e
     except Exception as e:

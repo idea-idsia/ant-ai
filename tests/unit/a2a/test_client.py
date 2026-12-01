@@ -19,12 +19,17 @@ from a2a.types import (
 )
 from httpx import Timeout
 
-from ant_ai.a2a.client import A2AClient, AgentClientError
+from ant_ai.a2a.client import A2AClient, AgentClientError, AgentTaskFailedError
 from ant_ai.a2a.client.config import A2AConfig
 from ant_ai.a2a.client.connection import A2AConnection
 from ant_ai.a2a.client.tool import A2AAgentTool
 from ant_ai.a2a.protocol import A2AMetadata
-from ant_ai.core.events import FinalAnswerEvent, ToolResultEvent, UpdateEvent
+from ant_ai.core.events import (
+    ClarificationNeededEvent,
+    FinalAnswerEvent,
+    ToolResultEvent,
+    UpdateEvent,
+)
 
 
 def _client() -> A2AClient:
@@ -212,6 +217,43 @@ async def test_a_plain_peers_progress_is_not_its_answer():
         _status(TaskState.TASK_STATE_COMPLETED),
     )
     assert not [e for e in events if isinstance(e, FinalAnswerEvent)]
+
+
+def _plain_task(state, text: str) -> StreamResponse:
+    return StreamResponse(
+        task=Task(
+            id="task-1",
+            context_id="ctx-1",
+            status=TaskStatus(state=state, message=_plain_message(text)),
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "chunk",
+    [
+        _status(TaskState.TASK_STATE_INPUT_REQUIRED, _plain_message("Which city?")),
+        _plain_task(TaskState.TASK_STATE_INPUT_REQUIRED, "Which city?"),
+    ],
+    ids=["streaming", "whole-task"],
+)
+async def test_a_plain_peers_question_is_a_clarification(chunk):
+    (event,) = await _events(chunk)
+    assert isinstance(event, ClarificationNeededEvent)
+    assert (event.content, event.task_id) == ("Which city?", "task-1")
+
+
+@pytest.mark.parametrize(
+    "chunk",
+    [
+        _status(TaskState.TASK_STATE_FAILED, _plain_message("No such city")),
+        _plain_task(TaskState.TASK_STATE_REJECTED, "No such city"),
+    ],
+    ids=["streaming-failed", "whole-task-rejected"],
+)
+async def test_a_failed_task_raises_with_its_reason(chunk):
+    with pytest.raises(AgentTaskFailedError, match=r"\w+: No such city$"):
+        await _events(chunk)
 
 
 async def test_an_ant_ai_stream_without_an_answer_gets_no_made_up_one():
