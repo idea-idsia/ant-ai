@@ -23,7 +23,6 @@ async def _send(client: A2AClient, message: str, user_id: str) -> str:
     return final.content if final else ""
 
 
-@pytest.mark.integration
 @pytest.mark.mem0
 @pytest.mark.external
 async def test_memory_agent_recalls_preference_across_sessions(

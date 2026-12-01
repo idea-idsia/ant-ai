@@ -6,36 +6,23 @@ import pytest
 
 from ant_ai.tools.builtins.shell_tool import ShellTool
 
-
-@pytest.fixture()
-def bash_tool(tmp_path: Path) -> ShellTool:
-    return ShellTool(cwd=str(tmp_path))
-
-
-def test_run_returns_stdout(bash_tool: ShellTool) -> None:
-    result = bash_tool.run("echo hello")
-    assert result["stdout"].strip() == "hello"
-    assert result["returncode"] == 0
+# Every refused command would create `pwned` in the workspace if it ran, so a
+# policy regression shows up as a stray file instead of touching the host.
+SENTINEL = "pwned"
 
 
-def test_run_returns_stderr(bash_tool: ShellTool) -> None:
-    result = bash_tool.run("echo error >&2")
-    assert "error" in result["stderr"]
+def test_run_returns_stdout_stderr_and_returncode(tmp_path: Path) -> None:
+    result = ShellTool(cwd=str(tmp_path)).run("echo out; echo err >&2; exit 3")
+    assert result == {"stdout": "out\n", "stderr": "err\n", "returncode": 3}
 
 
-def test_run_returns_nonzero_returncode_on_failure(bash_tool: ShellTool) -> None:
-    result = bash_tool.run("exit 42")
-    assert result["returncode"] == 42
-
-
-def test_run_result_has_expected_keys(bash_tool: ShellTool) -> None:
-    result = bash_tool.run("echo hello")
-    assert set(result.keys()) == {"stdout", "stderr", "returncode"}
+def test_run_runs_in_the_workspace(tmp_path: Path) -> None:
+    ShellTool(cwd=str(tmp_path)).run("touch made-here")
+    assert (tmp_path / "made-here").exists()
 
 
 def test_run_timeout_returns_error(tmp_path: Path) -> None:
-    tool = ShellTool(cwd=str(tmp_path), timeout=1)
-    result = tool.run("sleep 10")
+    result = ShellTool(cwd=str(tmp_path), timeout=1).run("sleep 10")
     assert result["returncode"] == -1
     assert "timed out" in result["stderr"]
 
@@ -43,110 +30,72 @@ def test_run_timeout_returns_error(tmp_path: Path) -> None:
 def test_run_invalid_cwd_returns_error() -> None:
     result = ShellTool(cwd="/nonexistent_path_xyz").run("echo hi")
     assert result["returncode"] == -1
-
-
-def test_blocked_command_is_rejected(tmp_path: Path) -> None:
-    tool = ShellTool(cwd=str(tmp_path), blocked_commands=[r"\bsudo\b"])
-    result = tool.run("sudo apt install curl")
-    assert result["returncode"] == -1
-    assert "blocked" in result["stderr"].lower()
-
-
-def test_blocked_command_non_matching_runs_normally(tmp_path: Path) -> None:
-    tool = ShellTool(cwd=str(tmp_path), blocked_commands=[r"\bsudo\b"])
-    result = tool.run("echo hello")
-    assert result["returncode"] == 0
-    assert result["stdout"].strip() == "hello"
-
-
-def test_no_blocked_commands_runs_normally(tmp_path: Path) -> None:
-    tool = ShellTool(cwd=str(tmp_path))
-    result = tool.run("echo hello")
-    assert "blocked" not in result["stderr"].lower()
+    assert "not found" in result["stderr"]
 
 
 @pytest.mark.parametrize(
-    "pattern,command",
+    "allowed,blocked,command,reason",
     [
-        (r"\bsudo\b", "sudo rm -rf /"),
-        (r"\bdd\b", "dd if=/dev/zero of=/dev/sda"),
-        (r"rm\s+-rf", "rm -rf /"),
+        pytest.param(None, [r"\btouch\b"], "touch pwned", "blocked", id="blocked"),
+        pytest.param(
+            None, [r">\s*pwned"], "echo x > pwned", "blocked", id="blocked-regex"
+        ),
+        pytest.param(
+            ["touch"], [r"\btouch\b"], "touch pwned", "blocked", id="block-beats-allow"
+        ),
+        pytest.param(["echo"], None, "touch pwned", "not allowed", id="not-allowed"),
+        pytest.param(
+            ["echo"], None, "touch pwned echo", "not allowed", id="allow-anchored"
+        ),
+        *(
+            pytest.param([r"^echo\b"], None, cmd, "not allowed", id=f"chain-{i}")
+            for i, cmd in enumerate(
+                [
+                    "echo hi; touch pwned",
+                    "echo hi && touch pwned",
+                    "echo hi || touch pwned",
+                    "echo hi | touch pwned",
+                    "echo hi |& touch pwned",
+                    "echo hi & touch pwned",
+                    "echo hi\ntouch pwned",
+                    "echo $(touch pwned)",
+                    "echo `touch pwned`",
+                    "echo <(touch pwned)",
+                ]
+            )
+        ),
     ],
 )
-def test_blocked_patterns_are_matched(
-    tmp_path: Path, pattern: str, command: str
+def test_policy_refuses_command(
+    tmp_path: Path,
+    allowed: list[str] | None,
+    blocked: list[str] | None,
+    command: str,
+    reason: str,
 ) -> None:
-    tool = ShellTool(cwd=str(tmp_path), blocked_commands=[pattern])
-    result = tool.run(command)
-    assert result["returncode"] == -1
-    assert "blocked" in result["stderr"].lower()
-
-
-def test_allowed_command_passes_through(tmp_path: Path) -> None:
-    tool = ShellTool(cwd=str(tmp_path), allowed_commands=["echo"])
-    result = tool.run("echo hello")
-    assert result["returncode"] == 0
-    assert result["stdout"].strip() == "hello"
-
-
-def test_command_not_in_allowlist_is_rejected(tmp_path: Path) -> None:
-    tool = ShellTool(cwd=str(tmp_path), allowed_commands=["echo"])
-    result = tool.run("ls /tmp")
-    assert result["returncode"] == -1
-    assert "allowed" in result["stderr"].lower()
-
-
-def test_no_allowed_commands_permits_all(tmp_path: Path) -> None:
-    tool = ShellTool(cwd=str(tmp_path))
-    result = tool.run("ls /tmp")
-    assert "allowed" not in result["stderr"].lower()
-
-
-def test_blocked_takes_priority_over_allowed(tmp_path: Path) -> None:
     tool = ShellTool(
-        cwd=str(tmp_path),
-        allowed_commands=["sudo"],
-        blocked_commands=[r"\bsudo\b"],
+        cwd=str(tmp_path), allowed_commands=allowed, blocked_commands=blocked
     )
-    result = tool.run("sudo echo hi")
+    result = tool.run(command)
     assert result["returncode"] == -1
-    assert "blocked" in result["stderr"].lower()
+    assert reason in result["stderr"].lower()
+    assert not (tmp_path / SENTINEL).exists()
 
 
 @pytest.mark.parametrize(
-    "command",
+    "allowed,blocked,command",
     [
-        "echo hi; touch pwned",
-        "echo hi && touch pwned",
-        "echo hi || touch pwned",
-        "echo hi | touch pwned",
-        "echo hi & touch pwned",
-        "echo hi\ntouch pwned",
-        "echo $(touch pwned)",
-        "echo `touch pwned`",
+        pytest.param(None, None, "echo hi", id="no-policy"),
+        pytest.param(None, [r"\bsudo\b"], "echo hi", id="blocklist-miss"),
+        pytest.param(["echo"], None, "echo hi", id="allowlist-hit"),
+        pytest.param([r"^echo\b", r"^grep\b"], None, "echo hi | grep hi", id="pipe"),
+        pytest.param([r"^echo\b"], None, "echo hi 2>&1", id="redirect"),
     ],
 )
-def test_chained_command_not_in_allowlist_is_rejected(
-    tmp_path: Path, command: str
+def test_policy_runs_permitted_command(
+    tmp_path: Path, allowed: list[str] | None, blocked: list[str] | None, command: str
 ) -> None:
-    tool = ShellTool(cwd=str(tmp_path), allowed_commands=[r"^echo\b"])
-    result = tool.run(command)
-    assert result["returncode"] == -1
-    assert "allowed" in result["stderr"].lower()
-    assert not (tmp_path / "pwned").exists()
-
-
-@pytest.mark.parametrize("command", ["echo hi | grep hi", "echo hi 2>&1"])
-def test_chained_commands_all_in_allowlist_run(tmp_path: Path, command: str) -> None:
-    tool = ShellTool(cwd=str(tmp_path), allowed_commands=[r"^echo\b", r"^grep\b"])
-    result = tool.run(command)
-    assert result["returncode"] == 0
-    assert result["stdout"].strip() == "hi"
-
-
-def test_allowed_pattern_must_match_from_the_command_start(tmp_path: Path) -> None:
-    tool = ShellTool(cwd=str(tmp_path), allowed_commands=["echo"])
-    result = tool.run("touch pwned echo")
-    assert result["returncode"] == -1
-    assert "allowed" in result["stderr"].lower()
-    assert not (tmp_path / "pwned").exists()
+    tool = ShellTool(
+        cwd=str(tmp_path), allowed_commands=allowed, blocked_commands=blocked
+    )
+    assert tool.run(command) == {"stdout": "hi\n", "stderr": "", "returncode": 0}

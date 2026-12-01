@@ -1,11 +1,8 @@
 from __future__ import annotations
 
-import pytest
-
 from ant_ai.core.types import InvocationContext
 
 
-@pytest.mark.unit
 def test_from_metadata_fills_fields_by_name_and_ignores_unknown():
     ctx = InvocationContext.from_metadata(
         session_id="s1",
@@ -17,7 +14,6 @@ def test_from_metadata_fills_fields_by_name_and_ignores_unknown():
     assert not hasattr(ctx, "junk")
 
 
-@pytest.mark.unit
 def test_from_metadata_session_id_argument_wins_over_metadata():
     ctx = InvocationContext.from_metadata(
         session_id="s1", metadata={"session_id": "spoofed"}
@@ -25,14 +21,12 @@ def test_from_metadata_session_id_argument_wins_over_metadata():
     assert ctx.session_id == "s1"
 
 
-@pytest.mark.unit
 def test_from_metadata_without_metadata():
     ctx = InvocationContext.from_metadata(session_id="s1")
     assert ctx.session_id == "s1"
     assert ctx.user_id is None
 
 
-@pytest.mark.unit
 def test_subclass_fields_filled_from_metadata():
     class MyContext(InvocationContext):
         tenant: str = ""
@@ -46,13 +40,11 @@ def test_subclass_fields_filled_from_metadata():
     assert ctx.tags == ["x"]
 
 
-@pytest.mark.unit
 def test_default_trace_attributes():
     ctx = InvocationContext(session_id="s1", user_id="u-1", llm_settings={"k": "v"})
     assert ctx.trace_attributes() == {"session_id": "s1", "user_id": "u-1"}
 
 
-@pytest.mark.unit
 def test_outbound_metadata_excludes_session_and_per_callee_settings():
     class MyContext(InvocationContext):
         tenant: str = ""
@@ -72,7 +64,6 @@ def test_outbound_metadata_excludes_session_and_per_callee_settings():
     assert rebuilt == MyContext(session_id="s2", user_id="u-1", tenant="acme")
 
 
-@pytest.mark.unit
 def test_outbound_metadata_can_withhold_fields():
     class MyContext(InvocationContext):
         api_token: str = ""

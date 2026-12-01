@@ -95,9 +95,10 @@ class ACPSessions:
         ]
         return ListSessionsResponse(sessions=sessions)
 
-    def fork(self, session_id: str) -> ForkSessionResponse:
+    def fork(self, session_id: str, cwd: str) -> ForkSessionResponse:
         new_id = str(uuid.uuid4())
         self.histories[new_id] = list(self.histories.get(session_id, []))
+        self.cwds[new_id] = cwd
         self.agents[new_id] = self.agent(session_id)
         self.permissions[new_id] = dict(self.permissions.get(session_id, {}))
         return ForkSessionResponse(session_id=new_id)

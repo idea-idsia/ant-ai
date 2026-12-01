@@ -70,7 +70,6 @@ async def _collect(turns: list[Task], initial_ids: list[str]) -> list[str]:
     return [t.id for t in tasks]
 
 
-@pytest.mark.unit
 async def test_unresolved_reference_is_reported_and_dropped(spy_sink: SpySink):
     """A referenced task id the store cannot return is reported via obs, and the
     resolvable ones are still returned unchanged."""
@@ -90,7 +89,6 @@ async def test_unresolved_reference_is_reported_and_dropped(spy_sink: SpySink):
     assert unresolved == [{"task_id": "t-missing"}]
 
 
-@pytest.mark.unit
 async def test_all_references_resolved_reports_nothing(spy_sink: SpySink):
     store = InMemoryTaskStore()
     ctx = MagicMock()
@@ -106,7 +104,6 @@ async def test_all_references_resolved_reports_nothing(spy_sink: SpySink):
     assert "a2a.referenced_task.unresolved" not in [n for n, _ in spy_sink.events]
 
 
-@pytest.mark.unit
 async def test_unresolved_reference_without_sink_does_not_raise():
     obs.configure(None)
     store = InMemoryTaskStore()
@@ -129,7 +126,6 @@ _EVERY_EARLIER_TURN = [
 ]
 
 
-@pytest.mark.unit
 @pytest.mark.parametrize(
     ("initial_ids", "expected"),
     [
@@ -147,28 +143,24 @@ async def test_tasks_come_back_in_conversation_order(
     assert await _collect(_EVERY_EARLIER_TURN, initial_ids) == expected
 
 
-@pytest.mark.unit
 async def test_chain_of_single_references_comes_back_in_conversation_order():
     turns = [_turn("t-1", []), _turn("t-2", ["t-1"]), _turn("t-3", ["t-2"])]
 
     assert await _collect(turns, ["t-3"]) == ["t-1", "t-2", "t-3"]
 
 
-@pytest.mark.unit
 async def test_unrelated_tasks_keep_the_order_they_were_referenced_in():
     turns = [_turn("t-a", []), _turn("t-b", [])]
 
     assert await _collect(turns, ["t-b", "t-a"]) == ["t-b", "t-a"]
 
 
-@pytest.mark.unit
 async def test_a_task_referencing_itself_is_returned_once():
     turns = [_turn("t-1", ["t-1"]), _turn("t-2", ["t-1", "t-2"])]
 
     assert await _collect(turns, ["t-2"]) == ["t-1", "t-2"]
 
 
-@pytest.mark.unit
 async def test_a_long_chain_comes_back_in_order():
     turns = [_turn("t-0", [])] + [
         _turn(f"t-{i}", [f"t-{i - 1}"]) for i in range(1, 1500)
@@ -179,7 +171,6 @@ async def test_a_long_chain_comes_back_in_order():
     assert collected == [f"t-{i}" for i in range(1500)]
 
 
-@pytest.mark.unit
 async def test_unrelated_references_keep_the_caller_order():
     turns = [_turn("t-a", []), _turn("t-b", []), _turn("t-merge", ["t-b", "t-a"])]
 
@@ -190,14 +181,12 @@ async def test_unrelated_references_keep_the_caller_order():
     ]
 
 
-@pytest.mark.unit
 async def test_references_of_an_earlier_task_come_before_a_later_task():
     turns = [_turn("t-x", []), _turn("t-a", ["t-x"]), _turn("t-b", [])]
 
     assert await _collect(turns, ["t-a", "t-b"]) == ["t-x", "t-a", "t-b"]
 
 
-@pytest.mark.unit
 async def test_tasks_referencing_each_other_are_all_kept():
     turns = [_turn("t-1", ["t-2"]), _turn("t-2", ["t-1"]), _turn("t-3", ["t-2"])]
 

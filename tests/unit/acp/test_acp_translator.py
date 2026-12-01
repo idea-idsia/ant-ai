@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, MagicMock
-
 import pytest
 from acp.schema import (
     AgentMessageChunk,
@@ -15,6 +13,7 @@ from ant_ai.core.events import (
     ClarificationNeededEvent,
     CompletedEvent,
     ContentDeltaEvent,
+    Event,
     FinalAnswerEvent,
     MaxStepsReachedEvent,
     ReasoningEvent,
@@ -24,141 +23,47 @@ from ant_ai.core.events import (
     UpdateEvent,
 )
 from ant_ai.core.message import ToolCall, ToolFunction
-
-
-def _make_client() -> MagicMock:
-    client = MagicMock()
-    client.session_update = AsyncMock()
-    return client
-
+from tests.unit.acp.support import FakeClient
 
 SESSION = "test-session"
 
 
-@pytest.fixture
-def translator() -> HVEventToACP:
-    return HVEventToACP()
+async def _sent(event) -> list:
+    client = FakeClient()
+    await HVEventToACP().apply(event, client, SESSION)
+    assert {s for s, _ in client.updates} <= {SESSION}
+    return [u for _, u in client.updates]
 
 
-@pytest.mark.asyncio
-async def test_final_answer_sends_agent_message(translator):
-    client = _make_client()
-    await translator.apply(FinalAnswerEvent(content="Hello!"), client, SESSION)
-
-    client.session_update.assert_awaited_once()
-    update = client.session_update.call_args.kwargs["update"]
-    assert isinstance(update, AgentMessageChunk)
-    assert update.content.text == "Hello!"
+def _call(call_id: str, name: str, arguments: str = "{}") -> ToolCall:
+    return ToolCall(id=call_id, function=ToolFunction(name=name, arguments=arguments))
 
 
-@pytest.mark.asyncio
-async def test_clarification_sends_agent_message(translator):
-    client = _make_client()
-    await translator.apply(
-        ClarificationNeededEvent(content="Which one?"), client, SESSION
-    )
-
-    update = client.session_update.call_args.kwargs["update"]
-    assert isinstance(update, AgentMessageChunk)
-    assert update.content.text == "Which one?"
-
-
-@pytest.mark.asyncio
-async def test_reasoning_sends_thought_chunk(translator):
-    client = _make_client()
-    await translator.apply(ReasoningEvent(content="Thinking..."), client, SESSION)
-
-    update = client.session_update.call_args.kwargs["update"]
-    assert isinstance(update, AgentThoughtChunk)
-    assert update.content.text == "Thinking..."
-
-
-@pytest.mark.asyncio
-async def test_content_delta_streams_message_chunk(translator):
-    client = _make_client()
-    await translator.apply(
-        ContentDeltaEvent(delta="Hel", stream_id="s1"), client, SESSION
-    )
-
-    update = client.session_update.call_args.kwargs["update"]
-    assert isinstance(update, AgentMessageChunk)
-    assert update.content.text == "Hel"
+@pytest.mark.parametrize(
+    ("event", "kind", "text"),
+    [
+        (FinalAnswerEvent(content="Hello!"), AgentMessageChunk, "Hello!"),
+        (
+            ClarificationNeededEvent(content="Which one?"),
+            AgentMessageChunk,
+            "Which one?",
+        ),
+        (ReasoningEvent(content="Thinking..."), AgentThoughtChunk, "Thinking..."),
+        (ContentDeltaEvent(delta="Hel", stream_id="s1"), AgentMessageChunk, "Hel"),
+        (
+            ContentDeltaEvent(delta="hmm", stream_id="s1", target_kind="reasoning"),
+            AgentThoughtChunk,
+            "hmm",
+        ),
+    ],
+    ids=["final-answer", "clarification", "reasoning", "delta", "reasoning-delta"],
+)
+async def test_text_events_become_one_chunk(event, kind, text):
+    (update,) = await _sent(event)
+    assert isinstance(update, kind)
+    assert update.content.text == text
 
 
-@pytest.mark.asyncio
-async def test_content_delta_reasoning_streams_thought_chunk(translator):
-    client = _make_client()
-    await translator.apply(
-        ContentDeltaEvent(delta="hmm", stream_id="s1", target_kind="reasoning"),
-        client,
-        SESSION,
-    )
-
-    update = client.session_update.call_args.kwargs["update"]
-    assert isinstance(update, AgentThoughtChunk)
-    assert update.content.text == "hmm"
-
-
-@pytest.mark.asyncio
-async def test_content_delta_tool_calling_is_noop(translator):
-    client = _make_client()
-    await translator.apply(
-        ContentDeltaEvent(delta='{"x":', stream_id="s1", target_kind="tool_calling"),
-        client,
-        SESSION,
-    )
-    client.session_update.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_streamed_final_answer_not_resent(translator):
-    """A FinalAnswerEvent carrying a stream_id was already streamed as deltas."""
-    client = _make_client()
-    await translator.apply(
-        FinalAnswerEvent(content="Hello!", stream_id="s1"), client, SESSION
-    )
-    client.session_update.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_tool_calling_sends_tool_call_start_per_tool(translator):
-    client = _make_client()
-    tool_calls = (
-        ToolCall(id="tc1", function=ToolFunction(name="search", arguments="{}")),
-        ToolCall(id="tc2", function=ToolFunction(name="read", arguments="{}")),
-    )
-    await translator.apply(ToolCallingEvent(tool_calls=tool_calls), client, SESSION)
-
-    # 1 empty AgentMessageChunk to create the container + 2 ToolCallStart updates
-    assert client.session_update.await_count == 3
-    updates = [call.kwargs["update"] for call in client.session_update.call_args_list]
-    assert isinstance(updates[0], AgentMessageChunk)
-    assert updates[0].content.text == ""
-    assert all(isinstance(u, ToolCallStart) for u in updates[1:])
-    assert updates[1].tool_call_id == "tc1"
-    assert updates[1].title == "search"
-    assert updates[1].status == "in_progress"
-    assert updates[2].tool_call_id == "tc2"
-    assert updates[2].title == "read"
-
-
-@pytest.mark.asyncio
-async def test_tool_result_sends_tool_call_progress(translator):
-    client = _make_client()
-    await translator.apply(
-        ToolResultEvent(tool_call_id="tc1", name="search", content="results"),
-        client,
-        SESSION,
-    )
-
-    update = client.session_update.call_args.kwargs["update"]
-    assert isinstance(update, ToolCallProgress)
-    assert update.tool_call_id == "tc1"
-    assert update.status == "completed"
-    assert update.raw_output == "results"
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "event",
     [
@@ -166,91 +71,80 @@ async def test_tool_result_sends_tool_call_progress(translator):
         UpdateEvent(content="Starting action 'run'"),
         MaxStepsReachedEvent(),
         CompletedEvent(),
+        ContentDeltaEvent(delta='{"x":', stream_id="s1", target_kind="tool_calling"),
+        ContentDeltaEvent(delta="", stream_id="s1"),
+        FinalAnswerEvent(content="Hello!", stream_id="s1"),
+        ReasoningEvent(content="Thinking...", stream_id="s1"),
+    ],
+    ids=[
+        "start",
+        "update",
+        "max-steps",
+        "completed",
+        "tool-call-delta",
+        "empty-delta",
+        "streamed-final-answer",
+        "streamed-reasoning",
     ],
 )
-async def test_lifecycle_events_are_noop(translator, event):
-    client = _make_client()
-    await translator.apply(event, client, SESSION)
-    client.session_update.assert_not_awaited()
+async def test_events_with_nothing_new_to_show_send_nothing(event):
+    assert await _sent(event) == []
 
 
-@pytest.mark.asyncio
-async def test_unknown_event_raises(translator):
-    from ant_ai.core.events import Event
-
-    client = _make_client()
-    with pytest.raises(ValueError, match="No handler registered"):
-        await translator.apply(Event(), client, SESSION)
-
-
-@pytest.mark.asyncio
-async def test_reasoning_with_stream_id_is_not_resent(translator):
-    """Its text already reached the client as deltas."""
-    client = _make_client()
-    await translator.apply(
-        ReasoningEvent(content="Thinking...", stream_id="s1"), client, SESSION
-    )
-    client.session_update.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_empty_content_delta_is_skipped(translator):
-    client = _make_client()
-    await translator.apply(ContentDeltaEvent(delta="", stream_id="s1"), client, SESSION)
-    client.session_update.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_tool_calling_sends_the_reason_and_the_arguments(translator):
-    client = _make_client()
-    call = ToolCall(
-        id="tc1", function=ToolFunction(name="read_file", arguments='{"path": "a.py"}')
-    )
-    await translator.apply(
-        ToolCallingEvent(content="Reading a.py first.", tool_calls=(call,)),
-        client,
-        SESSION,
+async def test_tool_calling_sends_the_reason_then_one_start_per_tool():
+    event = ToolCallingEvent(
+        content="Reading a.py first.",
+        tool_calls=(_call("tc1", "read_file", '{"path": "a.py"}'), _call("tc2", "ls")),
     )
 
-    updates = [c.kwargs["update"] for c in client.session_update.call_args_list]
-    assert updates[0].content.text == "Reading a.py first."
-    assert updates[1].raw_input == {"path": "a.py"}
+    reason, *starts = await _sent(event)
+
+    assert isinstance(reason, AgentMessageChunk)
+    assert reason.content.text == "Reading a.py first."
+    assert all(isinstance(s, ToolCallStart) for s in starts)
+    assert [(s.tool_call_id, s.title, s.status, s.raw_input) for s in starts] == [
+        ("tc1", "read_file", "in_progress", {"path": "a.py"}),
+        ("tc2", "ls", "in_progress", {}),
+    ]
 
 
-@pytest.mark.asyncio
-async def test_streamed_tool_calling_reason_is_not_resent(translator):
-    client = _make_client()
-    call = ToolCall(id="tc1", function=ToolFunction(name="search", arguments="{}"))
-    await translator.apply(
-        ToolCallingEvent(content="Searching.", tool_calls=(call,), stream_id="s1"),
-        client,
-        SESSION,
-    )
-
-    first = client.session_update.call_args_list[0].kwargs["update"]
-    assert first.content.text == ""
-
-
-@pytest.mark.asyncio
-async def test_tool_calling_keeps_arguments_that_are_not_json(translator):
-    client = _make_client()
-    call = ToolCall(id="tc1", function=ToolFunction(name="search", arguments="{oops"))
-    await translator.apply(ToolCallingEvent(tool_calls=(call,)), client, SESSION)
-
-    start = client.session_update.call_args_list[1].kwargs["update"]
-    assert start.raw_input == "{oops"
-
-
-@pytest.mark.asyncio
-async def test_failed_tool_result_is_reported_as_failed(translator):
-    client = _make_client()
-    await translator.apply(
-        ToolResultEvent(
-            tool_call_id="tc1", name="search", content="ERROR: boom", is_error=True
+@pytest.mark.parametrize(
+    ("event", "reason", "raw_input"),
+    [
+        (
+            ToolCallingEvent(
+                content="Searching.", tool_calls=(_call("tc1", "s"),), stream_id="s1"
+            ),
+            "",
+            {},
         ),
-        client,
-        SESSION,
+        (ToolCallingEvent(tool_calls=(_call("tc1", "s", "{oops"),)), "", "{oops"),
+    ],
+    ids=["streamed-reason-not-resent", "non-json-arguments-kept"],
+)
+async def test_tool_calling_edge_cases(event, reason, raw_input):
+    first, start = await _sent(event)
+    assert first.content.text == reason
+    assert start.raw_input == raw_input
+
+
+@pytest.mark.parametrize(
+    ("is_error", "status"),
+    [(False, "completed"), (True, "failed")],
+    ids=["ok", "error"],
+)
+async def test_tool_result_reports_progress(is_error, status):
+    (update,) = await _sent(
+        ToolResultEvent(tool_call_id="tc1", name="s", content="out", is_error=is_error)
+    )
+    assert isinstance(update, ToolCallProgress)
+    assert (update.tool_call_id, update.status, update.raw_output) == (
+        "tc1",
+        status,
+        "out",
     )
 
-    update = client.session_update.call_args.kwargs["update"]
-    assert update.status == "failed"
+
+async def test_unknown_event_raises():
+    with pytest.raises(ValueError, match="No handler registered"):
+        await _sent(Event())

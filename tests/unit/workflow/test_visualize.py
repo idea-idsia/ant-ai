@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import subprocess
 import sys
 import textwrap
 from pathlib import Path
@@ -8,261 +9,129 @@ from typing import Literal
 import pytest
 
 from ant_ai.workflow.visualize import (
-    _gv_id,
-    _mmd_id,
-    _router_destinations,
     build_workflow_graph,
     build_workflow_mermaid,
     render_workflow,
 )
-from ant_ai.workflow.workflow import Workflow
+from ant_ai.workflow.workflow import START, Workflow
+from tests.workflow_fixtures import conditional_workflow, linear_workflow, noop
 
 
-@pytest.mark.unit
-def test_gv_id_passthrough():
-    assert _gv_id("simple") == "simple"
-
-
-@pytest.mark.unit
-def test_gv_id_replaces_spaces():
-    assert _gv_id("my node") == "my_node"
-
-
-@pytest.mark.unit
-def test_gv_id_replaces_hyphens():
-    assert _gv_id("node-a") == "node_a"
-
-
-@pytest.mark.unit
-def test_gv_id_replaces_mixed():
-    assert _gv_id("my-cool node") == "my_cool_node"
-
-
-@pytest.mark.unit
-def test_router_destinations_extracts_literals():
-    def router(a, state, ctx):
-        if True:
-            return "node_b"
-        return "node_c"
-
-    dests = _router_destinations(router)
-    assert dests == ["node_b", "node_c"]
-
-
-@pytest.mark.unit
-def test_router_destinations_deduplicates():
-    def router(a, state, ctx):
-        if True:
-            return "node_b"
-        return "node_b"
-
-    dests = _router_destinations(router)
-    assert dests == ["node_b"]
-
-
-@pytest.mark.unit
-def test_router_destinations_preserves_order():
-    def router(a, state, ctx):
-        if True:
-            return "z_node"
-        elif False:
-            return "a_node"
-        return "END"  # literal string, not the END variable
-
-    dests = _router_destinations(router)
-    assert dests == ["z_node", "a_node", "END"]
-
-
-@pytest.mark.unit
-def test_router_destinations_ignores_non_literal_returns():
-    def router(a, state, ctx):
-        result = "node_b"
-        return result  # variable, not literal
-
-    dests = _router_destinations(router)
-    assert dests == []
-
-
-@pytest.mark.unit
-def test_router_destinations_uses_literal_annotation_for_ternary():
-    def router(a, state, ctx) -> Literal["node_b", "node_c"]:
-        return "node_b" if True else "node_c"
-
-    dests = _router_destinations(router)
-    assert dests == ["node_b", "node_c"]
-
-
-@pytest.mark.unit
-def test_router_destinations_uses_literal_annotation_for_dynamic_return():
-    def router(a, state, ctx) -> Literal["node_b", "node_c"]:
-        return state.destination  # value only known at runtime
-
-    dests = _router_destinations(router)
-    assert dests == ["node_b", "node_c"]
-
-
-@pytest.mark.unit
-def test_router_destinations_returns_empty_on_no_source(monkeypatch):
-    import inspect
-
-    monkeypatch.setattr(
-        inspect, "getsource", lambda _: (_ for _ in ()).throw(OSError())
+def test_mermaid_of_a_conditional_workflow():
+    assert build_workflow_mermaid(conditional_workflow()) == textwrap.dedent(
+        """\
+        flowchart LR
+            n_START(["START"])
+            n_END(["END"])
+            n_A["A"]
+            n_B["B"]
+            n_START --> n_A
+            n_B --> n_END
+            r_A{"my_router"}
+            n_A --> r_A
+            r_A -.-> n_B
+            r_A -.-> n_END"""
     )
 
-    def router(a, state, ctx):
-        return "node_b"
 
-    assert _router_destinations(router) == []
-
-
-@pytest.mark.unit
-def test_build_workflow_graph_raises_without_graphviz(monkeypatch):
-    monkeypatch.setitem(sys.modules, "graphviz", None)
-    with pytest.raises(ImportError, match="pip install ant-ai"):
-        build_workflow_graph(Workflow())
+def test_mermaid_direction_and_ids_of_names_with_spaces_and_hyphens():
+    wf = Workflow().add_node("my-cool node", noop).add_edge(START, "my-cool node")
+    src = build_workflow_mermaid(wf, rankdir="TB")
+    assert src.splitlines()[0] == "flowchart TB"
+    assert '    n_my_cool_node["my-cool node"]' in src
+    assert "    n_START --> n_my_cool_node" in src
 
 
-@pytest.mark.unit
+def _literals(a, s, c):
+    if s:
+        return "z_node"
+    elif c:
+        return "a_node"
+    return "z_node"
+
+
+def _non_literal(a, s, c):
+    result = "node_b"
+    return result
+
+
+def _annotated_ternary(a, s, c) -> Literal["node_b", "node_c"]:
+    return "node_b" if s else "node_c"
+
+
+def _annotated_dynamic(a, s, c) -> Literal["node_b", "node_c"]:
+    return s.destination
+
+
+def _without_source():
+    ns: dict = {}
+    exec("def router(a, s, c):\n    return 'node_b'", ns)
+    return ns["router"]
+
+
+@pytest.mark.parametrize(
+    ("router", "destinations"),
+    [
+        (_literals, ["z_node", "a_node"]),
+        (_non_literal, []),
+        (_annotated_ternary, ["node_b", "node_c"]),
+        (_annotated_dynamic, ["node_b", "node_c"]),
+        (_without_source(), []),
+    ],
+    ids=[
+        "literal-returns-deduplicated",
+        "non-literal",
+        "literal-hint",
+        "dynamic",
+        "no-source",
+    ],
+)
+def test_router_destinations_are_drawn_as_dashed_edges(router, destinations):
+    wf = Workflow().add_node("A", noop).add_edge(START, "A")
+    wf.add_conditional_edge("A", router)
+
+    lines = build_workflow_mermaid(wf).splitlines()
+
+    assert [ln.split("-.-> n_")[1] for ln in lines if "-.->" in ln] == destinations
+
+
 @pytest.mark.graphviz
-def test_build_workflow_graph_dot_source_contains_start_end(noop_workflow):
-    src = build_workflow_graph(noop_workflow).source
-    assert "START" in src
-    assert "END" in src
+def test_graphviz_source_of_a_conditional_workflow():
+    pytest.importorskip("graphviz")
+    lines = build_workflow_graph(
+        conditional_workflow(), rankdir="TB"
+    ).source.splitlines()
+
+    assert "\tfontname=Helvetica fontsize=12 rankdir=TB" in lines
+    assert lines[4:] == [
+        '\tSTART [label=START fillcolor="#d0e8ff" shape=ellipse style=filled]',
+        '\tEND [label=END fillcolor="#d0e8ff" shape=ellipse style=filled]',
+        '\tA [label=A fillcolor="#ffffff" shape=rectangle style="filled,rounded"]',
+        '\tB [label=B fillcolor="#ffffff" shape=rectangle style="filled,rounded"]',
+        "\tSTART -> A",
+        "\tB -> END",
+        '\t__router_A__ [label=my_router fillcolor="#fff3cd" shape=diamond style=filled]',
+        "\tA -> __router_A__",
+        "\t__router_A__ -> B [style=dashed]",
+        "\t__router_A__ -> END [style=dashed]",
+        "}",
+    ]
 
 
-@pytest.mark.unit
-@pytest.mark.graphviz
-def test_build_workflow_graph_dot_source_contains_nodes(noop_workflow):
-    src = build_workflow_graph(noop_workflow).source
-    assert "A" in src
+def test_render_mermaid_writes_an_mmd_file_replacing_the_extension(tmp_path: Path):
+    out = render_workflow(linear_workflow(), tmp_path / "wf.txt", format="mermaid")
+
+    assert out == tmp_path / "wf.mmd"
+    assert out.read_text() == build_workflow_mermaid(linear_workflow())
 
 
-@pytest.mark.unit
-@pytest.mark.graphviz
-def test_build_workflow_graph_start_end_are_ellipses(noop_workflow):
-    src = build_workflow_graph(noop_workflow).source
-    assert src.count("ellipse") >= 2
-
-
-@pytest.mark.unit
-@pytest.mark.graphviz
-def test_build_workflow_graph_regular_node_is_rectangle(noop_workflow):
-    assert "rectangle" in build_workflow_graph(noop_workflow).source
-
-
-@pytest.mark.unit
-@pytest.mark.graphviz
-def test_build_workflow_graph_conditional_creates_diamond(conditional_workflow):
-    assert "diamond" in build_workflow_graph(conditional_workflow).source
-
-
-@pytest.mark.unit
-@pytest.mark.graphviz
-def test_build_workflow_graph_conditional_dashed_edge(conditional_workflow):
-    assert "dashed" in build_workflow_graph(conditional_workflow).source
-
-
-@pytest.mark.unit
-@pytest.mark.graphviz
-def test_build_workflow_graph_router_label_in_source(conditional_workflow):
-    assert "my_router" in build_workflow_graph(conditional_workflow).source
-
-
-@pytest.mark.unit
-@pytest.mark.graphviz
-def test_build_workflow_graph_lr_rankdir(noop_workflow):
-    assert "LR" in build_workflow_graph(noop_workflow, rankdir="LR").source
-
-
-@pytest.mark.unit
-def test_render_workflow_rejects_invalid_format(noop_workflow):
+def test_render_rejects_an_unknown_format(tmp_path: Path):
     with pytest.raises(ValueError, match="format must be one of"):
-        render_workflow(noop_workflow, "/tmp/wf", format="bmp")  # type: ignore[arg-type]
+        render_workflow(linear_workflow(), tmp_path / "wf", format="bmp")  # type: ignore[arg-type]
 
 
-@pytest.mark.unit
-def test_mmd_id_passthrough():
-    assert _mmd_id("simple") == "n_simple"
-
-
-@pytest.mark.unit
-def test_mmd_id_normalizes_spaces_and_hyphens():
-    assert _mmd_id("my-cool node") == "n_my_cool_node"
-
-
-@pytest.mark.unit
-def test_build_workflow_mermaid_no_graphviz_required(monkeypatch, noop_workflow):
-    monkeypatch.setitem(sys.modules, "graphviz", None)
-    # Should not raise even though graphviz is unavailable.
-    assert "flowchart" in build_workflow_mermaid(noop_workflow)
-
-
-@pytest.mark.unit
-def test_build_workflow_mermaid_default_direction(noop_workflow):
-    src = build_workflow_mermaid(noop_workflow)
-    assert src.startswith("flowchart LR")
-
-
-@pytest.mark.unit
-def test_build_workflow_mermaid_tb_direction(noop_workflow):
-    src = build_workflow_mermaid(noop_workflow, rankdir="TB")
-    assert src.startswith("flowchart TB")
-
-
-@pytest.mark.unit
-def test_build_workflow_mermaid_start_end_are_stadiums(noop_workflow):
-    src = build_workflow_mermaid(noop_workflow)
-    assert 'n_START(["START"])' in src
-    assert 'n_END(["END"])' in src
-
-
-@pytest.mark.unit
-def test_build_workflow_mermaid_regular_node_is_rectangle(noop_workflow):
-    assert 'n_A["A"]' in build_workflow_mermaid(noop_workflow)
-
-
-@pytest.mark.unit
-def test_build_workflow_mermaid_static_edge(noop_workflow):
-    src = build_workflow_mermaid(noop_workflow)
-    assert "n_START --> n_A" in src
-    assert "n_A --> n_END" in src
-
-
-@pytest.mark.unit
-def test_build_workflow_mermaid_conditional_creates_diamond(conditional_workflow):
-    assert 'r_A{"my_router"}' in build_workflow_mermaid(conditional_workflow)
-
-
-@pytest.mark.unit
-def test_build_workflow_mermaid_conditional_dashed_edges(conditional_workflow):
-    src = build_workflow_mermaid(conditional_workflow)
-    assert "r_A -.-> n_B" in src
-    assert "r_A -.-> n_END" in src
-
-
-@pytest.mark.unit
-def test_render_workflow_mermaid_writes_mmd_file(noop_workflow, tmp_path: Path):
-    out = render_workflow(noop_workflow, tmp_path / "wf", format="mermaid")
-    assert out.suffix == ".mmd"
-    assert out.exists()
-    text = out.read_text()
-    assert "flowchart LR" in text
-    assert "n_START" in text
-    assert "n_END" in text
-    assert "n_A" in text
-
-
-@pytest.mark.unit
-def test_render_workflow_mermaid_extension_replaced(noop_workflow, tmp_path: Path):
-    out = render_workflow(noop_workflow, tmp_path / "wf.txt", format="mermaid")
-    assert out.suffix == ".mmd"
-
-
-@pytest.mark.unit
 def test_ant_ai_imports_and_renders_mermaid_without_graphviz():
     """graphviz is the optional `viz` extra: only graphviz rendering may need it."""
-    import subprocess
-
     script = textwrap.dedent(
         """
         import sys

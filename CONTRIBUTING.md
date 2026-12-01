@@ -169,11 +169,14 @@ uv run ty check
 Tests live in the [tests/](tests/) directory and use [pytest](https://docs.pytest.org/).
 
 ```sh
-# Run the full test suite (excluding slow/external tests)
-uv run pytest -m "not vllm and not external" --cov --cov-report=term
+# Run the full test suite in parallel (excluding external services)
+uv run pytest -m "not vllm and not external" -n auto
+
+# With coverage, as CI runs it
+uv run pytest -m "not vllm and not external" -n auto --cov=src --cov-report=term
 
 # Run a single file
-uv run pytest tests/test_agents.py -v
+uv run pytest tests/unit/agent/test_agent.py -v
 
 # Run tests matching a keyword
 uv run pytest -k "tool" -v
@@ -183,7 +186,9 @@ uv run pytest -k "tool" -v
 
 - Every new feature or bug fix must include tests.
 - Aim for meaningful coverage — prefer testing behaviour over implementation.
-- Tag tests that require external services with `@pytest.mark.external` and vLLM-backed tests with `@pytest.mark.vllm`.
+- Drive agents through their public API with `ScriptedLLM` from [tests/fakes.py](tests/fakes.py), and assert on what a user observes (events, outputs, what the model was sent) rather than on private attributes or mock calls. Use `pytest.mark.parametrize` for cases that share a shape.
+- Integration tests serve apps in process with the helpers in [tests/integration/support.py](tests/integration/support.py).
+- Put a test under `tests/unit/` or `tests/integration/`; the `unit` and `integration` markers follow from the directory. Tag tests that require external services with `@pytest.mark.external` and vLLM-backed tests with `@pytest.mark.vllm`.
 
 ---
 

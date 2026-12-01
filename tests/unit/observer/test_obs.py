@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import asyncio
-from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from ant_ai.observer.obs import ObservabilitySingleton
+from tests.unit.observer.support import RecordingSink
 
 
 @pytest.fixture
@@ -13,134 +13,84 @@ def fresh_obs() -> ObservabilitySingleton:
     return ObservabilitySingleton()
 
 
-@pytest.mark.unit
-async def test_event_noop_when_no_sink(fresh_obs: ObservabilitySingleton):
-    # Must not raise even though no sink is set
+@pytest.fixture
+def sink(fresh_obs: ObservabilitySingleton) -> RecordingSink:
+    sink = RecordingSink()
+    fresh_obs.configure(sink)
+    return sink
+
+
+async def test_without_a_sink_everything_is_a_noop(fresh_obs: ObservabilitySingleton):
     await fresh_obs.event("any.event", foo="bar")
-
-
-@pytest.mark.unit
-async def test_exception_noop_when_no_sink(fresh_obs: ObservabilitySingleton):
     await fresh_obs.exception("any.error", ValueError("oops"))
-
-
-@pytest.mark.unit
-async def test_span_returns_noop_context_manager_when_no_sink(
-    fresh_obs: ObservabilitySingleton,
-):
-    async with fresh_obs.span("test_span") as s:
-        assert hasattr(s, "update")
-
-
-@pytest.mark.unit
-async def test_event_calls_sink_when_configured(fresh_obs: ObservabilitySingleton):
-    sink = MagicMock()
-    sink.event = AsyncMock(return_value=None)
-    fresh_obs.configure(sink)
-
-    await fresh_obs.event("my.event", x=1)
-
-    sink.event.assert_called_once_with("my.event", x=1)
-
-
-@pytest.mark.unit
-async def test_event_suppresses_sink_exception(fresh_obs: ObservabilitySingleton):
-    sink = MagicMock()
-    sink.event = AsyncMock(side_effect=RuntimeError("sink broke"))
-    fresh_obs.configure(sink)
-
-    # Must not propagate
-    await fresh_obs.event("any.event")
-
-
-@pytest.mark.unit
-async def test_exception_suppresses_sink_exception(fresh_obs: ObservabilitySingleton):
-    sink = MagicMock()
-    sink.exception = AsyncMock(side_effect=RuntimeError("sink broke"))
-    fresh_obs.configure(sink)
-
-    await fresh_obs.exception("any.error", ValueError("oops"))
-
-
-@pytest.mark.unit
-async def test_bind_merges_fields_into_event(fresh_obs: ObservabilitySingleton):
-    received: list[dict] = []
-
-    class CaptureSink:
-        async def event(self, name: str, **fields) -> None:
-            received.append(fields)
-
-    fresh_obs.configure(CaptureSink())
-
-    with fresh_obs.bind(session_id="s1"):
-        await fresh_obs.event("step.start")
-
-    assert received[0]["session_id"] == "s1"
-
-
-@pytest.mark.unit
-async def test_bind_restores_context_after_exit(fresh_obs: ObservabilitySingleton):
-    with fresh_obs.bind(key="outer"):
+    async with fresh_obs.span("test_span") as span:
+        span.update(output="x")
+    assert fresh_obs.propagation_headers() == {}
+    with fresh_obs.attach_propagation_context({"traceparent": "x"}):
         pass
 
-    assert fresh_obs._ctx.get() == {}
+
+async def test_bound_fields_reach_events_exceptions_and_spans(fresh_obs, sink):
+    error = ValueError("oops")
+    with fresh_obs.bind(session_id="s1", agent="a"):
+        await fresh_obs.event("step.start", agent="override")
+        await fresh_obs.exception("step.error", error)
+        async with fresh_obs.span("llm", model="m"):
+            pass
+
+    assert sink.calls == [
+        ("event", "step.start", {"session_id": "s1", "agent": "override"}),
+        ("exception", "step.error", error, {"session_id": "s1", "agent": "a"}),
+        ("span", "llm", {"session_id": "s1", "agent": "a", "model": "m"}),
+    ]
 
 
-@pytest.mark.unit
-async def test_bind_nesting_inner_values_do_not_persist_after_exit(
-    fresh_obs: ObservabilitySingleton,
-):
-    received: list[dict] = []
+async def test_nested_bind_restores_the_outer_fields_on_exit(fresh_obs, sink):
+    with fresh_obs.bind(outer="o"):
+        with fresh_obs.bind(inner="i"):
+            await fresh_obs.event("inside")
+        await fresh_obs.event("outside")
+    await fresh_obs.event("unbound")
 
-    class CaptureSink:
-        async def event(self, name: str, **fields) -> None:
-            received.append(dict(fields))
-
-    fresh_obs.configure(CaptureSink())
-
-    with fresh_obs.bind(outer_key="outer"):
-        with fresh_obs.bind(inner_key="inner"):
-            await fresh_obs.event("inside_inner")
-
-        await fresh_obs.event("inside_outer")
-
-    assert received[0].get("inner_key") == "inner"
-    assert received[0].get("outer_key") == "outer"
-
-    assert "inner_key" not in received[1]
-    assert received[1].get("outer_key") == "outer"
+    assert [fields for _, _, fields in sink.calls] == [
+        {"outer": "o", "inner": "i"},
+        {"outer": "o"},
+        {},
+    ]
 
 
-@pytest.mark.unit
-async def test_bind_tolerates_being_left_from_another_task(
-    fresh_obs: ObservabilitySingleton,
-):
-    """An async generator that entered `bind()` can be closed by a different
-    task -- an A2A executor cancelling a stream, or the loop's generator
-    finalizer -- which runs the `finally` in another Context. The reset of
-    the ContextVar token must not raise there: the context being restored
-    belongs to the task that set it, and that task's copy is already gone."""
+async def test_sink_failures_never_reach_the_caller(fresh_obs: ObservabilitySingleton):
+    class Broken(RecordingSink):
+        def propagation_headers(self):
+            raise RuntimeError("broken")
+
+        def attach_propagation_context(self, headers):
+            raise RuntimeError("broken")
+
+    fresh_obs.configure(Broken(fail=True))
+    await fresh_obs.event("any.event")
+    await fresh_obs.exception("any.error", ValueError("oops"))
+    assert fresh_obs.propagation_headers() == {}
+    with fresh_obs.attach_propagation_context({}):
+        pass
+
+
+async def test_bind_can_be_left_from_another_task(fresh_obs, sink):
+    """A stream holding a binding may be closed by another task (A2A cancel, GC finalizer)."""
 
     async def stream():
-        """Hold a binding across a yield, as `BaseAgent.stream` does."""
         with fresh_obs.bind(agent_name="a"):
             yield 1
             yield 2
 
-    async def close_elsewhere() -> dict:
-        """Close the generator and report this task's context afterwards."""
+    async def close_elsewhere() -> None:
         await gen.aclose()
-        return fresh_obs._ctx.get()
+        await fresh_obs.event("after_close")
 
     gen = stream()
     assert await anext(gen) == 1
+    await asyncio.create_task(close_elsewhere())
 
-    # create_task runs in a COPY of the current context, so the token was
-    # made in a different Context from the one the reset runs in. The closing
-    # task's copy carried the binding too and must come back clean; the
-    # entering task's context is not reachable from there and is left alone.
-    seen_after_close = await asyncio.create_task(close_elsewhere())
-
-    assert seen_after_close == {}
+    assert sink.calls == [("event", "after_close", {})]
     with pytest.raises(StopAsyncIteration):
         await anext(gen)

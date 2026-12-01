@@ -1,0 +1,89 @@
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import AsyncIterator
+from unittest.mock import MagicMock
+
+import pytest
+import websockets
+from starlette.applications import Starlette
+
+from ant_ai.acp.server import build_acp_ws_route
+from ant_ai.core.events import FinalAnswerEvent
+from tests.integration.support import bound_socket, serving
+
+
+def _ws_app() -> Starlette:
+    agent = MagicMock()
+    agent.name = "TestAgent"
+    agent.tools = []
+    workflow = MagicMock()
+
+    async def _stream(**_):
+        yield FinalAnswerEvent(content="hi there")
+
+    workflow.stream = _stream
+    return Starlette(routes=[build_acp_ws_route(agent, workflow)])
+
+
+@pytest.fixture
+async def acp_ws_url() -> AsyncIterator[str]:
+    async with serving(_ws_app(), bound_socket()) as port:
+        yield f"ws://127.0.0.1:{port}/acp/ws"
+
+
+async def _rpc(ws, request_id: int, method: str, params: dict) -> tuple[dict, list]:
+    """Send a request; return its response and the notifications before it."""
+    await ws.send(
+        json.dumps(
+            {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}
+        )
+    )
+    notifications: list[dict] = []
+    while True:
+        message = json.loads(await ws.recv())
+        if message.get("id") == request_id:
+            return message, notifications
+        notifications.append(message)
+
+
+async def test_a_prompt_over_websocket_streams_updates_before_its_response(
+    acp_ws_url,
+):
+    async with websockets.connect(acp_ws_url) as ws:
+        init, _ = await _rpc(
+            ws, 1, "initialize", {"protocolVersion": 1, "clientCapabilities": {}}
+        )
+        session, _ = await _rpc(ws, 2, "session/new", {"cwd": "/tmp", "mcpServers": []})
+        response, notifications = await _rpc(
+            ws,
+            3,
+            "session/prompt",
+            {
+                "sessionId": session["result"]["sessionId"],
+                "prompt": [{"type": "text", "text": "hello"}],
+            },
+        )
+
+    assert init["result"]["agentInfo"]["name"] == "TestAgent"
+    assert response["result"]["stopReason"] == "end_turn"
+    assert [n["params"]["update"] for n in notifications] == [
+        {
+            "sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "hi there"},
+        }
+    ]
+
+
+async def test_websocket_closes_when_the_socket_bridge_cannot_start(
+    acp_ws_url, monkeypatch
+):
+    async def _boom(**_):
+        raise OSError("no file descriptors available")
+
+    monkeypatch.setattr(asyncio, "open_connection", _boom)
+
+    async with websockets.connect(acp_ws_url) as ws:
+        with pytest.raises(websockets.exceptions.ConnectionClosed):
+            await ws.recv()

@@ -128,7 +128,7 @@ class ACPAdapter(ACPAgentDefaults):
         mcp_servers: McpServers = None,
         **kwargs: Any,
     ) -> ForkSessionResponse:
-        return self._sessions.fork(session_id)
+        return self._sessions.fork(session_id, cwd)
 
     async def close_session(
         self, session_id: str, **kwargs: Any
