@@ -4,6 +4,8 @@ import asyncio
 from unittest.mock import MagicMock
 
 import pytest
+from a2a.auth.user import User
+from a2a.server.context import ServerCallContext
 from a2a.server.events import EventQueueLegacy
 from a2a.types import (
     InternalError,
@@ -29,6 +31,7 @@ def _request(metadata: dict | None = None, *, message: bool = True) -> MagicMock
     )
     context.current_task = None
     context.metadata = metadata or {}
+    context.call_context = ServerCallContext()
     context.related_tasks = []
     context.get_user_input.return_value = "hi"
     return context
@@ -86,6 +89,28 @@ async def test_the_run_context_is_built_from_request_metadata(
     assert type(ctx) is context_class
     assert ctx.session_id
     assert {k: getattr(ctx, k) for k in fields} == fields
+
+
+class _AgentA(User):
+    is_authenticated = True
+    user_name = "agent-a"
+
+
+async def test_an_authenticated_caller_keeps_the_user_id_it_forwards():
+    """Auth decides who may call; `user_id` is whose behalf the caller acts on,
+    e.g. a colony agent forwarding its end user."""
+    seen: list[InvocationContext] = []
+
+    async def stream(*, agent, ctx, state):
+        seen.append(ctx)
+        return
+        yield
+
+    request = _request({"user_id": "alice"})
+    request.call_context = ServerCallContext(user=_AgentA())
+    await _executor(stream).execute(request, EventQueueLegacy())
+
+    assert [ctx.user_id for ctx in seen] == ["alice"]
 
 
 async def test_execute_without_a_message_is_refused():

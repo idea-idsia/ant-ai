@@ -137,9 +137,7 @@ def test_the_last_collab_config_wins(colony):
 
 def test_an_agent_already_holding_a_tool_for_the_peer_gets_no_second_one(colony):
     beta_card = _card("beta", "http://beta:2222/")
-    existing = A2AAgentTool.from_config(
-        A2AConfig(endpoint="http://beta:2222"), agent_card=beta_card
-    )
+    existing = A2AAgentTool.from_card(A2AConfig(endpoint="http://beta:2222"), beta_card)
     alpha = Agent(name="alpha", system_prompt="s", llm=ScriptedLLM(), tools=[existing])
     colony.agent(
         "alpha", agent=alpha, workflow=_workflow(), card=_card("alpha", "http://a:1/")

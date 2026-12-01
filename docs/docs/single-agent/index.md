@@ -191,8 +191,8 @@ def whoami(ctx: InvocationContext) -> str:
 
 Use this for anything scoped to the caller rather than the conversation — per-user data lookups, multi-tenant isolation, audit logging. [`Mem0Memory`][ant_ai.memory.backends.mem0.Mem0Memory] (see [Agent memory](memory.md)) is a built-in example: its `search`/`add` tool methods take `ctx` this way to scope memories per user.
 
-!!! warning "Scoping is only as safe as the identity behind it"
-    Behind an A2A server, `ctx.user_id` comes from the request metadata, which the client writes. Unless the server sets it from an authenticated identity, any client can claim another user's `user_id` and read or change their data. Before relying on `user_id` to keep users apart, authenticate requests and overwrite or reject a `user_id` that does not belong to the caller, for example in your own `from_metadata`.
+!!! warning "`user_id` is trusted, not verified"
+    An A2A server trusts the `user_id` the client sends, with or without authentication: authentication decides who may call, not which user a caller acts for. Without it any client can call and act as any user, which is intended for local development only. In production, [turn on authentication](../multi-agent/index.md#authentication) so that only your own clients and agents can call.
 
 ### Custom invocation context
 

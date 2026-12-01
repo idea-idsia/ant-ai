@@ -10,6 +10,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from starlette.applications import Starlette
 
+from ant_ai.a2a.protocol import EXTENSION_URI
 from ant_ai.a2a.server import A2AServer
 from ant_ai.agent.agent import Agent
 from ant_ai.workflow.workflow import END, START, Workflow
@@ -56,7 +57,8 @@ def test_both_apps_serve_the_given_agent_card(server, app):
         "1.0",
     )
     assert [s["id"] for s in data["skills"]] == ["echo"]
-    assert data["capabilities"] == {"streaming": True}
+    assert data["capabilities"]["streaming"] is True
+    assert [e["uri"] for e in data["capabilities"]["extensions"]] == [EXTENSION_URI]
     assert data["defaultInputModes"] == data["defaultOutputModes"] == ["text"]
 
 

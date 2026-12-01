@@ -253,4 +253,4 @@ async def test_tool_call_groups_are_never_split(messages, options, expected):
 )
 async def test_checkpoint_baseline_for_a2a_persistence(messages, options, baseline):
     state, _ = await compress(messages, **options)
-    assert labels(state._compression_context) == baseline
+    assert labels(state.compression_context) == baseline

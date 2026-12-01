@@ -10,6 +10,7 @@ from fastapi import FastAPI
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from starlette.applications import Starlette
+from starlette.authentication import AuthenticationBackend
 
 from ant_ai.a2a.client.config import A2AConfig
 from ant_ai.a2a.client.tool import A2AAgentTool
@@ -58,6 +59,7 @@ class Colony(BaseModel):
         workflow: Workflow[Any],
         card: AgentCard,
         stream_artifacts: bool = True,
+        auth: AuthenticationBackend | None = None,
     ) -> Colony:
         """Adds an agent to the colony.
 
@@ -72,6 +74,8 @@ class Colony(BaseModel):
                 always sent regardless) and harmless for peers that ignore
                 it, like `A2AAgentTool`. Set False to skip the wire overhead
                 for an agent that's only ever called by other agents.
+            auth: Authentication backend for calls to this agent. See `A2AServer`.
+                Agents calling it need `A2AConfig.credentials` on their `collab` edge.
 
         Raises:
             ValueError: If the agent is already registered.
@@ -92,6 +96,7 @@ class Colony(BaseModel):
             port=parsed.port or 80,
             card=card,
             stream_artifacts=stream_artifacts,
+            auth=auth,
         )
         return self
 
@@ -168,6 +173,7 @@ class Colony(BaseModel):
             agent_card=spec.card,
             task_store=task_store,
             stream_artifacts=spec.stream_artifacts,
+            auth=spec.auth,
         )
 
     def _add_edge(self, source: str, target: str, *, config: A2AConfig) -> None:
@@ -192,9 +198,7 @@ class Colony(BaseModel):
         for target_key, cfg in outgoing.items():
             target_spec: AgentSpec = self._specs[target_key]
             if not _has_endpoint_tool(agent, target_spec.url):
-                agent.add_tool(
-                    A2AAgentTool.from_config(config=cfg, agent_card=target_spec.card)
-                )
+                agent.add_tool(A2AAgentTool.from_card(cfg, target_spec.card))
 
     def get_agent_host(self, agent_name: str) -> tuple[str, int]:
         """Get the base URL of the specified agent."""
@@ -249,4 +253,5 @@ class AgentSpec(BaseModel):
     port: int
     card: AgentCard
     stream_artifacts: bool = True
+    auth: AuthenticationBackend | None = None
     model_config = ConfigDict(arbitrary_types_allowed=True)

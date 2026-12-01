@@ -3,6 +3,7 @@ from __future__ import annotations
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from a2a.client.errors import A2AClientError
 from a2a.types import (
     CancelTaskRequest,
     Message,
@@ -14,12 +15,13 @@ from a2a.types import (
     TaskStatus,
     TaskStatusUpdateEvent,
 )
-from httpx import HTTPError, Timeout
+from httpx import Timeout
 
 from ant_ai.a2a.client import A2AClient, AgentClientError
 from ant_ai.a2a.client.config import A2AConfig
+from ant_ai.a2a.client.connection import A2AConnection
 from ant_ai.a2a.client.tool import A2AAgentTool
-from ant_ai.a2a.server.types import A2AMetadata
+from ant_ai.a2a.protocol import A2AMetadata
 from ant_ai.core.events import FinalAnswerEvent, ToolResultEvent, UpdateEvent
 
 
@@ -36,7 +38,7 @@ async def test_cancel_task_sends_request_and_returns_task():
     sdk_client = AsyncMock()
     sdk_client.cancel_task.return_value = canceled
 
-    with patch.object(A2AClient, "_ensure_client", return_value=sdk_client):
+    with patch.object(A2AConnection, "open", return_value=sdk_client):
         result = await _client().cancel_task("task-1")
 
     assert result is canceled
@@ -49,11 +51,13 @@ async def test_cancel_task_wraps_transport_errors():
     """Same error contract as `send_message`: transport failures become
     `AgentClientError`."""
     sdk_client = AsyncMock()
-    sdk_client.cancel_task.side_effect = HTTPError("boom")
+    sdk_client.cancel_task.side_effect = A2AClientError(
+        "Network communication error: boom"
+    )
 
     with (
-        patch.object(A2AClient, "_ensure_client", return_value=sdk_client),
-        pytest.raises(AgentClientError, match="HTTP error"),
+        patch.object(A2AConnection, "open", return_value=sdk_client),
+        pytest.raises(AgentClientError, match="boom"),
     ):
         await _client().cancel_task("task-1")
 
@@ -97,7 +101,7 @@ async def _events(*chunks: StreamResponse) -> list:
 
     sdk_client = AsyncMock()
     sdk_client.send_message = stream
-    with patch.object(A2AClient, "_ensure_client", return_value=sdk_client):
+    with patch.object(A2AConnection, "open", return_value=sdk_client):
         return [ev async for ev in _client().send_message("100 EUR?")]
 
 
@@ -182,7 +186,7 @@ def test_config_refuses_an_unknown_timeout():
     "connect",
     [
         lambda config: A2AClient(config=config).get_agent_card(),
-        lambda config: A2AAgentTool.from_config(config),
+        lambda config: A2AAgentTool.connect(config),
     ],
     ids=["client", "agent-tool"],
 )

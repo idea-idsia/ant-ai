@@ -73,8 +73,8 @@ task_client.send_task(
 
 The [`A2AExecutor`][ant_ai.a2a.server.executor.A2AExecutor] forwards it into `InvocationContext` automatically.
 
-!!! warning "The client chooses `user_id`"
-    The metadata comes from the client, so a client can send another user's `user_id` and reach their memories. When users must not see each other's memories, authenticate requests and set `user_id` from the authenticated identity, for example in a [custom `from_metadata`](index.md#custom-invocation-context), rather than trusting the value the client sends.
+!!! warning "`user_id` is trusted, not verified"
+    The server trusts the `user_id` the client sends, with or without authentication: any caller can read or change any user's memories by sending their `user_id`. Without authentication anyone can call, which is intended for local development only. In production, [turn on authentication](../multi-agent/index.md#authentication) so that only your own clients and agents can call.
 
 ### Full example
 

@@ -62,7 +62,7 @@ Under the hood this creates an [`A2AAgentTool`][ant_ai.a2a.client.tool.A2AAgentT
 
 ## Deploying agents
 
-`colony.asgi(agent_name=...)` returns a FastAPI (or Starlette) ASGI application for the named agent, ready to be served with any ASGI server.
+`colony.asgi(agent_name=...)` returns a FastAPI (or Starlette) ASGI application for the named agent, ready to be served with any ASGI server. It serves the agent card at `/.well-known/agent-card.json` and both A2A bindings: JSON-RPC at `/` and HTTP+JSON (`/message:send`, `/tasks/{id}`, …). List each binding the agent should be reached through in the card's `supported_interfaces`.
 
 ```python
 import uvicorn
@@ -81,6 +81,60 @@ python -m myapp start quality   # listens on port 9003
 ```
 
 The `Colony` object must be constructed identically in every process so that each agent knows the full collaboration graph and can route calls correctly.
+
+## Authentication
+
+Authentication is off unless you turn it on. To turn it on, give the server a standard Starlette [`AuthenticationBackend`](https://www.starlette.io/authentication/), declare the scheme on the agent card, and give the callers an a2a-sdk `a2a.client.auth.CredentialService` that supplies the token.
+
+```python
+import os
+
+from a2a.client.auth import CredentialService
+from ant_ai.a2a import A2AConfig
+from a2a.types import HTTPAuthSecurityScheme, SecurityRequirement, SecurityScheme
+from starlette.authentication import AuthCredentials, AuthenticationBackend, SimpleUser
+
+
+class TokenBackend(AuthenticationBackend):
+    async def authenticate(self, conn):
+        token = conn.headers.get("Authorization", "").removeprefix("Bearer ")
+        user = lookup_user(token)  # your token check
+        return (AuthCredentials(["authenticated"]), SimpleUser(user)) if user else None
+
+
+class Token(CredentialService):
+    async def get_credentials(self, security_scheme_name, context):
+        return os.environ["CODEGEN_TOKEN"]
+
+
+card.security_schemes["bearer"].CopyFrom(
+    SecurityScheme(http_auth_security_scheme=HTTPAuthSecurityScheme(scheme="bearer"))
+)
+card.security_requirements.append(SecurityRequirement(schemes={"bearer": {}}))
+
+colony.agent(
+    "codegen",
+    agent=codegen_agent,
+    workflow=codegen_workflow,
+    card=card,
+    auth=TokenBackend(),
+)
+colony.collab(
+    "quality",
+    "codegen",
+    config=A2AConfig(endpoint="http://codegen-agent:9001/", credentials=Token()),
+)
+```
+
+With `A2AServer` directly, pass `auth=TokenBackend()` to the server, and on the client pass `credentials` in `A2AConfig`.
+
+With `auth` set:
+
+- the agent card stays public, and calls the backend does not authenticate get `401`;
+- `InvocationContext.user_id` still comes from the request metadata: authenticated callers are trusted to say which user they act for, so a colony agent can forward its end user;
+- the task store keeps each user's tasks apart, so one caller cannot load another caller's tasks by id.
+
+On the client, the credential goes in the header that the card's scheme names: `Authorization: Bearer …` for HTTP bearer, OAuth2 and OpenID Connect, and the named header for an API key.
 
 ## AgentCard URL convention
 
@@ -101,6 +155,8 @@ http://quality-agent:9003/
 5. The source agent incorporates the result as a tool result and continues its ReAct loop.
 
 If the target agent [asks for clarification](../single-agent/index.md#asking-the-user-for-input), its task stays `input-required` and the call fails with the question, as for a local subagent: the source agent's model answers it from what it knows, or asks the user itself. The next call to the same collaborator in that session continues the waiting task (it sends the task's `task_id`, as A2A specifies), so the target agent resumes with its own history and reads the new message as the answer.
+
+Agents exchange their events (tool calls, results, answers, questions) as metadata defined by the [ant-ai A2A extension](a2a-extension.md), which every ant-ai server declares in its card.
 
 See [Architecture](../architecture/index.md) for the full event-streaming sequence diagram, and [Streaming](../single-agent/streaming.md#over-a2a) for how live token deltas are forwarded (or not) between agents in a colony.
 

@@ -166,4 +166,4 @@ class HistoryCompressionHook(AgentHook, BaseModel):
         # sanitize_messages removes any tool-call group whose result is the trigger
         # (the last message), which would otherwise leave an orphaned ToolCallMessage
         # in the persisted checkpoint and cause a 400 on the next turn.
-        state._compression_context = sanitize_messages(list(state.messages[:-1]))
+        state.compression_context = sanitize_messages(list(state.messages[:-1]))

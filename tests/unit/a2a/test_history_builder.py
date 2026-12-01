@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from a2a.types import Message as A2AMessage, Part, Role
 
+from ant_ai.a2a.protocol import A2AMetadata
 from ant_ai.a2a.server.history import HistoryBuilder
-from ant_ai.a2a.server.types import A2AMetadata
 from ant_ai.core.events import (
     ClarificationNeededEvent,
     FinalAnswerEvent,

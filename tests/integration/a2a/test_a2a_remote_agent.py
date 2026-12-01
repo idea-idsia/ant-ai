@@ -20,7 +20,7 @@ async def test_a_remote_agent_answers_through_the_tool(single_agent_hive, script
 
     scripted_llm.install(dispatch)
 
-    tool = await A2AAgentTool.from_config(_config(single_agent_hive))
+    tool = await A2AAgentTool.connect(_config(single_agent_hive))
 
     assert tool.model_dump()["function"]["name"] == "sticky"
     assert await tool.ainvoke(message="ping") == "pong to ping"
@@ -46,7 +46,7 @@ async def test_a_failing_remote_run_reaches_the_caller(
         raise raised
 
     scripted_llm.install(dispatch)
-    tool = await A2AAgentTool.from_config(_config(single_agent_hive))
+    tool = await A2AAgentTool.connect(_config(single_agent_hive))
 
     with pytest.raises(AgentClientError) as info:
         await tool.ainvoke(message="ping")

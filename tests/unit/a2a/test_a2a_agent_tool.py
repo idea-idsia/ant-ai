@@ -6,13 +6,14 @@ from typing import Any
 
 import httpx
 import pytest
+from a2a.client.errors import A2AClientError
 from a2a.types import AgentCard, AgentSkill
 from a2a.utils.errors import TaskNotFoundError
 
 from ant_ai.a2a.client import AgentClientError
 from ant_ai.a2a.client.config import A2AConfig
-from ant_ai.a2a.client.session import current_session_id
 from ant_ai.a2a.client.tool import A2AAgentTool
+from ant_ai.a2a.protocol import current_session_id
 from ant_ai.core.events import (
     ClarificationNeededEvent,
     ContentDeltaEvent,
@@ -87,7 +88,12 @@ def fake_remote(monkeypatch):
 
     def make(*replies) -> FakeRemote:
         remote = FakeRemote(list(replies))
-        monkeypatch.setattr(MODULE, "A2AClient", lambda config: remote)
+
+        def client(config, *, agent_card=None) -> FakeRemote:
+            remote.config = config
+            return remote
+
+        monkeypatch.setattr(MODULE, "A2AClient", client)
         return remote
 
     return make
@@ -101,10 +107,24 @@ def _asks(task_id: str = "t1") -> list:
     ]
 
 
-def _transport_failure(cause: Exception) -> AgentClientError:
-    error = AgentClientError(f"Agent client error: {cause}")
+def _caused[E: Exception](error: E, cause: Exception) -> E:
     error.__cause__ = cause
     return error
+
+
+def _client_error(cause: Exception) -> AgentClientError:
+    """`cause` as `A2AClient` raises it."""
+    return _caused(AgentClientError(f"Agent client error: {cause}"), cause)
+
+
+def _http_error(status: int) -> A2AClientError:
+    request = httpx.Request("POST", "http://remote/")
+    return _caused(
+        A2AClientError(f"HTTP Error {status}"),
+        httpx.HTTPStatusError(
+            "error", request=request, response=httpx.Response(status, request=request)
+        ),
+    )
 
 
 # --- the tool as the model sees it -------------------------------------------
@@ -137,7 +157,7 @@ EXPECTED_SPEC = {
 async def test_spec_is_built_from_the_fetched_agent_card(fake_remote):
     remote = fake_remote()
 
-    tool = await A2AAgentTool.from_config(CONFIG)
+    tool = await A2AAgentTool.connect(CONFIG)
     await tool.ainvoke(message="hi")
     await tool.ainvoke(message="hi again")
 
@@ -148,10 +168,28 @@ async def test_spec_is_built_from_the_fetched_agent_card(fake_remote):
 def test_spec_is_built_from_a_given_agent_card_without_fetching(fake_remote):
     remote = fake_remote()
 
-    tool = A2AAgentTool.from_config(CONFIG, agent_card=_card())
+    tool = A2AAgentTool.from_card(CONFIG, _card())
 
     assert tool.model_dump() == EXPECTED_SPEC
     assert remote.card_fetches == 0
+
+
+def test_name_and_description_can_be_overridden(fake_remote):
+    fake_remote()
+
+    tool = A2AAgentTool.from_card(
+        CONFIG, _card(), name="weather", description="Asks the weather agent."
+    )
+
+    assert (tool.name, tool.description) == ("weather", "Asks the weather agent.")
+
+
+async def test_a_tool_built_without_a_card_says_how_to_build_it():
+    tool = A2AAgentTool(name="t", description="d", config=CONFIG)
+    tool._func = tool._call_remote
+
+    with pytest.raises(RuntimeError, match="from_card"):
+        await tool.ainvoke(message="hi")
 
 
 # --- answers ------------------------------------------------------------------
@@ -183,14 +221,14 @@ def test_spec_is_built_from_a_given_agent_card_without_fetching(fake_remote):
 )
 async def test_the_answer_is_the_last_text_before_the_end(fake_remote, events, result):
     fake_remote(events)
-    tool = await A2AAgentTool.from_config(CONFIG)
+    tool = await A2AAgentTool.connect(CONFIG)
 
     assert await tool.ainvoke(message="hi there") == result
 
 
 async def test_remote_errors_reach_the_caller(fake_remote):
     fake_remote(RuntimeError("boom"))
-    tool = await A2AAgentTool.from_config(CONFIG)
+    tool = await A2AAgentTool.connect(CONFIG)
 
     with pytest.raises(RuntimeError, match="boom"):
         await tool.ainvoke(message="hello")
@@ -229,9 +267,7 @@ async def test_caller_context_crosses_only_to_a_trusted_agent(
     fake_remote, trusted, ctx, metadata
 ):
     remote = fake_remote()
-    tool = await A2AAgentTool.from_config(
-        CONFIG.model_copy(update={"trusted": trusted})
-    )
+    tool = await A2AAgentTool.connect(CONFIG.model_copy(update={"trusted": trusted}))
 
     await tool.ainvoke(message="hi", ctx=ctx)
 
@@ -244,7 +280,7 @@ async def test_caller_context_crosses_only_to_a_trusted_agent(
 
 async def test_answer_resumes_the_remote_task_that_asked_once(fake_remote):
     remote = fake_remote(_asks(), [FinalAnswerEvent(content="sunny")])
-    tool = await A2AAgentTool.from_config(CONFIG)
+    tool = await A2AAgentTool.connect(CONFIG)
     token = current_session_id.set("s1")
     try:
         with pytest.raises(
@@ -267,7 +303,7 @@ async def test_answer_resumes_the_remote_task_that_asked_once(fake_remote):
 @pytest.mark.parametrize("session_from", ["executor", "ctx"])
 async def test_a_waiting_task_is_kept_per_session(fake_remote, session_from):
     remote = fake_remote(_asks())
-    tool = await A2AAgentTool.from_config(CONFIG)
+    tool = await A2AAgentTool.connect(CONFIG)
 
     for session, message in [("s1", "weather?"), ("s2", "hello"), ("s1", "Lugano")]:
         ctx = InvocationContext(session_id=session) if session_from == "ctx" else None
@@ -288,7 +324,7 @@ async def test_a_waiting_task_is_kept_per_session(fake_remote, session_from):
 
 async def test_without_a_session_no_task_is_kept_waiting(fake_remote):
     remote = fake_remote(_asks())
-    tool = await A2AAgentTool.from_config(CONFIG)
+    tool = await A2AAgentTool.connect(CONFIG)
 
     with pytest.raises(ToolError, match="Which city"):
         await tool.ainvoke(message="weather?", ctx=None)
@@ -297,17 +333,49 @@ async def test_without_a_session_no_task_is_kept_waiting(fake_remote):
     assert [c["task_id"] for c in remote.calls] == [None, None]
 
 
+KEPT = [None, "t1", "t1", None]
+DROPPED = [None, "t1", None, None]
+
+
 @pytest.mark.parametrize(
     ("cause", "task_ids"),
     [
-        (httpx.ConnectError("connection refused"), [None, "t1", "t1", None]),
-        (TaskNotFoundError("Task t1 not found"), [None, "t1", None, None]),
+        (httpx.ConnectError("connection refused"), KEPT),
+        (
+            _caused(
+                A2AClientError("Network communication error: connection refused"),
+                httpx.ConnectError("connection refused"),
+            ),
+            KEPT,
+        ),
+        (_http_error(503), KEPT),
+        (_http_error(429), KEPT),
+        (
+            A2AClientError(
+                "Invalid JSON-RPC response: it has neither 'result' nor 'error'"
+            ),
+            KEPT,
+        ),
+        (TaskNotFoundError("Task t1 not found"), DROPPED),
+        (A2AClientError("JSON-RPC Error -32099: task rejected"), DROPPED),
+        (_http_error(403), DROPPED),
     ],
-    ids=["transport-failure-keeps-it", "rejected-task-drops-it"],
+    ids=[
+        "network-error-keeps-it",
+        "sdk-network-error-keeps-it",
+        "http-503-keeps-it",
+        "http-429-keeps-it",
+        "unparseable-response-keeps-it",
+        "task-not-found-drops-it",
+        "unmapped-json-rpc-error-drops-it",
+        "http-403-drops-it",
+    ],
 )
 async def test_a_failed_resume(fake_remote, cause, task_ids):
-    remote = fake_remote(_asks(), _transport_failure(cause))
-    tool = await A2AAgentTool.from_config(CONFIG)
+    """A transport failure keeps the waiting task so a retry continues it; a
+    rejection by the remote agent drops it, since retrying it cannot work."""
+    remote = fake_remote(_asks(), _client_error(cause))
+    tool = await A2AAgentTool.connect(CONFIG)
     ctx = InvocationContext(session_id="s1")
 
     with pytest.raises(ToolError, match="Which city"):
@@ -318,3 +386,17 @@ async def test_a_failed_resume(fake_remote, cause, task_ids):
     await tool.ainvoke(message="and tomorrow?", ctx=ctx)
 
     assert [c["task_id"] for c in remote.calls] == task_ids
+
+
+async def test_waiting_tasks_are_capped(fake_remote, monkeypatch):
+    """Sessions that never answer do not grow the tool without bound: past the
+    cap, the oldest waiting task is forgotten."""
+    monkeypatch.setattr(MODULE, "_MAX_PENDING_TASKS", 2)
+    remote = fake_remote(_asks("t1"), _asks("t2"), _asks("t3"))
+    tool = await A2AAgentTool.connect(CONFIG)
+
+    for session in ["s1", "s2", "s3", "s1", "s2"]:
+        with contextlib.suppress(ToolError):
+            await tool.ainvoke(message="hi", ctx=InvocationContext(session_id=session))
+
+    assert [c["task_id"] for c in remote.calls] == [None, None, None, None, "t2"]

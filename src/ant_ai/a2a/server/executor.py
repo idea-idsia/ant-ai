@@ -5,11 +5,12 @@ from a2a.server.agent_execution import AgentExecutor, RequestContext
 from a2a.server.events import EventQueue
 from a2a.server.tasks import TaskUpdater
 from a2a.types import Task
+from a2a.utils.errors import InvalidParamsError, TaskNotFoundError
 
 from ant_ai.a2a.server.history import HistoryBuilder, without_message
 from ant_ai.a2a.server.observability import observe_cancel, observe_execution
 from ant_ai.a2a.server.runner import forward_events
-from ant_ai.a2a.server.translator import HVEventToA2A
+from ant_ai.a2a.server.translator import EventToA2A
 from ant_ai.agent.agent import Agent
 from ant_ai.core.events import BaseEvent
 from ant_ai.core.message import BaseMessage
@@ -39,14 +40,14 @@ class A2AExecutor(AgentExecutor):
             agent: Agent that will be used to execute the workflow.
             workflow: Workflow that will be executed.
             stream_artifacts: Whether to translate ContentDeltaEvent into A2A
-                artifact-update chunks. See `HVEventToA2A`.
+                artifact-update chunks. See `EventToA2A`.
             context_class: The `InvocationContext` (sub)class built for each
                 request from the message metadata via `from_metadata`.
         """
         self.workflow: Workflow = workflow
         self.agent: Agent = agent
         self.context_class: type[InvocationContext] = context_class
-        self._translator: HVEventToA2A = HVEventToA2A(stream_artifacts=stream_artifacts)
+        self._translator: EventToA2A = EventToA2A(stream_artifacts=stream_artifacts)
         self._history: HistoryBuilder = HistoryBuilder()
 
     async def execute(
@@ -62,7 +63,7 @@ class A2AExecutor(AgentExecutor):
         """
 
         if not context.message:
-            raise Exception("No message provided")
+            raise InvalidParamsError(message="No message provided")
 
         task: Task = context.current_task or new_task_from_user_message(context.message)
         if not context.current_task:
@@ -86,7 +87,7 @@ class A2AExecutor(AgentExecutor):
         """
         task: Task | None = context.current_task
         if task is None:
-            raise Exception("No task to cancel.")
+            raise TaskNotFoundError(message="No task to cancel")
 
         await observe_cancel(task)
         await TaskUpdater(event_queue, task.id, task.context_id).cancel()

@@ -5,7 +5,7 @@ from contextvars import Token
 
 from a2a.server.tasks import TaskUpdater
 
-from ant_ai.a2a.client.session import current_session_id
+from ant_ai.a2a.protocol import current_session_id
 from ant_ai.a2a.server.compression import persist_compression_checkpoint
 from ant_ai.a2a.server.observability import observe_workflow
 from ant_ai.core.events import BaseEvent, ClarificationNeededEvent, CompletedEvent

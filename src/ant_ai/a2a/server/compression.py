@@ -3,30 +3,42 @@ from __future__ import annotations
 from typing import Any
 
 from a2a.server.tasks import TaskUpdater
-from a2a.types import Part, Task, TaskState
-from google.protobuf import json_format as _json_format
-from pydantic import TypeAdapter
+from a2a.types import Part, Role, Task, TaskState
+from pydantic import TypeAdapter, ValidationError
 
-from ant_ai.core.message import AnyMessage
+from ant_ai.a2a.protocol import (
+    CHECKPOINT_KEY,
+    LEGACY_CHECKPOINT_KEY,
+    metadata_value,
+)
+from ant_ai.core.message import (
+    AnyMessage,
+    Message,
+    ToolCallMessage,
+    ToolCallResultMessage,
+)
 from ant_ai.core.types import State
-
-_CHECKPOINT_KEY = "compressionCheckpoint"
+from ant_ai.observer import obs
 
 _any_message_adapter: TypeAdapter[AnyMessage] = TypeAdapter(AnyMessage)
 
 
-def _get_checkpoint_data(msg: Any) -> Any:
-    md = _json_format.MessageToDict(msg.metadata) if msg.metadata else {}
-    return md.get(_CHECKPOINT_KEY)
+def _get_checkpoint_data(msg: Any) -> list[Any] | None:
+    """The checkpoint an agent message carries; callers cannot write one."""
+    if msg.role != Role.ROLE_AGENT:
+        return None
+    cp = metadata_value(msg.metadata, CHECKPOINT_KEY, LEGACY_CHECKPOINT_KEY)
+    return cp if isinstance(cp, list) else None
 
 
-def find_compression_checkpoint(
+async def find_compression_checkpoint(
     related_tasks: list[Task],
 ) -> tuple[list[AnyMessage] | None, int]:
     """Return (baseline_messages, task_index) for the most-recent compression checkpoint.
 
     Scans all tasks in chronological order, keeping the last checkpoint found.
-    Returns (None, 0) when no checkpoint exists in the chain.
+    Returns (None, 0) when no checkpoint exists in the chain. A checkpoint
+    that no longer validates is skipped and reported.
     """
     result: list[AnyMessage] | None = None
     idx = 0
@@ -35,10 +47,14 @@ def find_compression_checkpoint(
             cp = _get_checkpoint_data(msg)
             if cp:
                 try:
-                    result = [_any_message_adapter.validate_python(m) for m in cp]
+                    result: list[Message | ToolCallMessage | ToolCallResultMessage] = [
+                        _any_message_adapter.validate_python(m) for m in cp
+                    ]
                     idx = i
-                except Exception:
-                    pass
+                except ValidationError as exc:
+                    await obs.event(
+                        "a2a.checkpoint.invalid", task_id=task.id, error=str(exc)
+                    )
     return result, idx
 
 
@@ -55,10 +71,10 @@ async def persist_compression_checkpoint(state: State, updater: TaskUpdater) -> 
     compressed baseline without replaying the full BFS history.
     Does nothing when compression did not fire this turn.
     """
-    baseline = state._compression_context
+    baseline = state.compression_context
     if baseline is None:
         return
     data = [m.model_dump(mode="json") for m in baseline]
     msg = updater.new_agent_message(parts=[Part(text="")])
-    msg.metadata.update({_CHECKPOINT_KEY: data})
+    msg.metadata.update({CHECKPOINT_KEY: data})
     await updater.update_status(state=TaskState.TASK_STATE_WORKING, message=msg)

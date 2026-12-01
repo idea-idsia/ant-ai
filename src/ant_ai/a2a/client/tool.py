@@ -1,24 +1,27 @@
 from __future__ import annotations
 
-from collections.abc import Awaitable
-from typing import Literal, overload
+from typing import Literal
 
 from a2a.types import AgentCard
-from a2a.utils.errors import A2AError
-from pydantic import Field, PrivateAttr, model_validator
+from pydantic import Field, PrivateAttr
 
 from ant_ai.a2a.client.client import A2AClient
 from ant_ai.a2a.client.config import A2AConfig
 from ant_ai.a2a.client.connection import AgentClientError
-from ant_ai.a2a.client.session import current_session_id
+from ant_ai.a2a.protocol import current_session_id
 from ant_ai.core.events import ClarificationNeededEvent, FinalAnswerEvent
 from ant_ai.core.types import InvocationContext
 from ant_ai.tools.tool import Tool, ToolError
+
+_MAX_PENDING_TASKS = 1024
 
 
 class A2AAgentTool(Tool):
     """
     A tool that provides an interface to interact with the Agent via the A2A protocol.
+
+    Build it with `from_card` when the remote agent's card is known, or with
+    `await A2AAgentTool.connect(config)` to fetch it.
     """
 
     config: A2AConfig = Field(..., description="Configuration for the A2A client.")
@@ -27,81 +30,107 @@ class A2AAgentTool(Tool):
         description="Description of the input to the agent. This description will be used by the agent to generate the prompt for remote agent request.",
     )
 
-    _a2a: A2AClient | None = PrivateAttr(default=None)
-    _initialized: bool = PrivateAttr(default=False)
-    _agent_card: AgentCard | None = PrivateAttr(default=None)
+    _client: A2AClient | None = PrivateAttr(default=None)
     # Remote tasks waiting on an answer, by caller session. The tool instance is
     # shared by every session, so one slot would hand a task to the wrong one.
-    _pending_tasks: dict[str | None, str] = PrivateAttr(default_factory=dict)
+    _pending_tasks: dict[str, str] = PrivateAttr(default_factory=dict)
 
-    @model_validator(mode="after")
-    def _set_defaults(self) -> A2AAgentTool:
-        return self
+    @classmethod
+    def from_card(
+        cls,
+        config: A2AConfig,
+        agent_card: AgentCard,
+        *,
+        name: str | None = None,
+        description: str | None = None,
+    ) -> A2AAgentTool:
+        """Build a tool that calls the agent `agent_card` describes.
 
-    def _ensure_a2a(self) -> None:
-        if self._a2a is None:
-            self._a2a = A2AClient(config=self.config)
-            self._a2a._agent_card = self._agent_card
+        Args:
+            config: How to reach the remote agent.
+            agent_card: The remote agent's card.
+            name: The tool's name; the card's name by default.
+            description: The tool's description; built from the card by default.
 
-    def _init_metadata(self, agent_card: AgentCard) -> None:
-        """Set Tool metadata exactly once from an AgentCard."""
-        if not self.name:
-            self.name = agent_card.name
-        if not self.description:
-            self.description = self._create_agent_description(agent_card)
+        Returns:
+            The tool.
+        """
+        return cls._for(
+            A2AClient(config, agent_card=agent_card), agent_card, name, description
+        )
 
-        self.parameters = {
+    @classmethod
+    async def connect(
+        cls,
+        config: A2AConfig,
+        *,
+        name: str | None = None,
+        description: str | None = None,
+    ) -> A2AAgentTool:
+        """Fetch the card of the agent at `config.endpoint` and build a tool calling it.
+
+        Args:
+            config: How to reach the remote agent.
+            name: The tool's name; the card's name by default.
+            description: The tool's description; built from the card by default.
+
+        Returns:
+            The tool.
+
+        Raises:
+            AgentClientError: The card could not be fetched.
+        """
+        client = A2AClient(config)
+        return cls._for(client, await client.get_agent_card(), name, description)
+
+    @classmethod
+    def _for(
+        cls,
+        client: A2AClient,
+        agent_card: AgentCard,
+        name: str | None,
+        description: str | None,
+    ) -> A2AAgentTool:
+        tool = cls(
+            name=name or agent_card.name,
+            description=description or _describe(agent_card),
+            config=client.config,
+        )
+        tool.parameters = {
             "type": "object",
             "properties": {
                 "message": {
                     "type": "string",
-                    "description": (self.agent_input_description),
+                    "description": tool.agent_input_description,
                 }
             },
             "required": ["message"],
         }
+        tool._client = client
+        tool._func = tool._call_remote
+        tool._wants_ctx = True
+        return tool
 
-    async def _ensure_initialized(self) -> None:
-        """Fetch AgentCard (if needed) and set metadata/_func exactly once."""
-        if self._initialized:
-            return
+    @property
+    def is_namespace(self) -> Literal[False]:
+        return False
 
-        self._ensure_a2a()
-        if self._a2a is None:
-            raise RuntimeError("A2A client not initialized")
+    async def _call_remote(
+        self, message: str, ctx: InvocationContext | None = None
+    ) -> str:
+        """Send `message` to the remote agent and return its answer.
 
-        agent_card: AgentCard = self._agent_card or await self._a2a.get_agent_card()
-        self._agent_card: AgentCard = agent_card
-        self._init_metadata(agent_card)
-
-        self._attach_func()
-        self._initialized = True
-
-    def _attach_func(self) -> None:
-        """Attach the call function to the _func (single callable Tool)."""
-
-        async def _call_remote(
-            message: str, ctx: InvocationContext | None = None
-        ) -> str:
-            """Send `message` to the remote agent and return its answer.
-
-            When the remote agent asks a question instead (its task ends
-            `input-required`), the call fails with a `ToolError` carrying the
-            question, as `as_tool()` does: the calling model answers it or
-            asks the user. The next call in the same session continues that
-            task (its `task_id`), so the remote agent resumes with its own
-            history and reads the message as the answer.
-            """
-            await self._ensure_initialized()
-            return await self._ask_remote(message, ctx)
-
-        self._func = _call_remote
-        self._wants_ctx = True
-
-    async def _ask_remote(self, message: str, ctx: InvocationContext | None) -> str:
-        self._ensure_a2a()
-        if self._a2a is None:
-            raise RuntimeError("A2A client not initialized")
+        When the remote agent asks a question instead (its task ends
+        `input-required`), the call fails with a `ToolError` carrying the
+        question, as `as_tool()` does: the calling model answers it or
+        asks the user. The next call in the same session continues that
+        task (its `task_id`), so the remote agent resumes with its own
+        history and reads the message as the answer.
+        """
+        if self._client is None:
+            raise RuntimeError(
+                "A2AAgentTool has no client: build it with `from_card` or `connect`."
+            )
 
         # The A2A executor sets the ambient session; a caller run anywhere
         # else (in-process, ACP) carries it only in its `ctx`.
@@ -115,13 +144,13 @@ class A2AAgentTool(Tool):
         )
         try:
             last_text: str = await self._last_answer(
-                self._a2a, message, ctx, session_id=session_id, task_id=pending
+                self._client, message, ctx, session_id=session_id, task_id=pending
             )
         except AgentClientError as exc:
             # A failed request keeps the waiting task, so a retry still
             # continues it, unless the remote agent rejected the task
             # (gone, finished, other context): retrying it cannot work.
-            if pending and isinstance(exc.__cause__, A2AError):
+            if pending and exc.rejected_by_agent:
                 self._pending_tasks.pop(session_id, None)
             raise
         if session_id:
@@ -160,7 +189,7 @@ class A2AAgentTool(Tool):
     ) -> ToolError:
         hint: str = ""
         if session_id and ev.task_id:
-            self._pending_tasks[session_id] = ev.task_id
+            self._keep_pending(session_id, ev.task_id)
             hint = "\nCall it again with the answer; it continues where it stopped."
         elif session_id:
             self._pending_tasks.pop(session_id, None)
@@ -168,85 +197,28 @@ class A2AAgentTool(Tool):
             f"{self.name} needs more information: {ev.content or last_text}{hint}"
         )
 
-    @overload
-    @classmethod
-    def from_config(cls, config: A2AConfig, agent_card: AgentCard) -> A2AAgentTool:
-        """Creates an A2A agent tool from a configuration and an agent card.
+    def _keep_pending(self, session_id: str, task_id: str) -> None:
+        """Remember the task waiting in `session_id`, forgetting the oldest
+        when too many sessions left a question unanswered."""
+        self._pending_tasks.pop(session_id, None)
+        self._pending_tasks[session_id] = task_id
+        if len(self._pending_tasks) > _MAX_PENDING_TASKS:
+            del self._pending_tasks[next(iter(self._pending_tasks))]
 
-        Returns:
-            An A2A agent tool.
-        """
-        ...
 
-    @overload
-    @classmethod
-    def from_config(
-        cls, config: A2AConfig, agent_card: None = None
-    ) -> Awaitable[A2AAgentTool]:
-        """Creates an A2A agent tool from a configuration.
+def _describe(agent_card: AgentCard) -> str:
+    parts: list[str] = [agent_card.description]
 
-        Args:
-            config: _description_
-            agent_card: _description_. Defaults to None.
+    if agent_card.skills:
+        parts += ["", "### Available Skills", ""]
+        for skill in agent_card.skills:
+            parts.append(f"**{skill.name}**")
+            parts.append(skill.description)
+            if skill.tags:
+                parts.append(f"Tags: {', '.join(skill.tags)}")
+            if skill.examples:
+                parts.append("Examples:")
+                parts += [f"  - {ex}" for ex in skill.examples]
+            parts.append("")
 
-        Returns:
-            An awaitable of an A2A agent tool.
-        """
-        ...
-
-    @classmethod
-    def from_config(
-        cls, config: A2AConfig, agent_card: AgentCard | None = None
-    ) -> A2AAgentTool | Awaitable[A2AAgentTool]:
-        """Creates an A2A agent tool from a configuration and an optional agent card. If no agent card is provided, the tool will be initialized asynchronously and the tool will be returned as an awaitable tool.
-
-        Args:
-            config: _description_
-            agent_card: _description_. Defaults to None.
-
-        Returns:
-            An A2A agent tool or an awaitable of an A2A agent tool.
-        """
-        tool: A2AAgentTool = cls(name=None, description=None, config=config)
-
-        if agent_card is not None:
-            tool._agent_card = agent_card
-            tool._ensure_a2a()
-            tool._init_metadata(agent_card)
-            tool._attach_func()
-            tool._initialized = True
-            return tool
-
-        async def _build() -> A2AAgentTool:
-            await tool._ensure_initialized()
-            return tool
-
-        return _build()
-
-    def _create_agent_description(self, agent_card: AgentCard) -> str:
-        parts: list[str] = [
-            agent_card.description,
-        ]
-
-        if agent_card.skills:
-            parts += ["", "### Available Skills", ""]
-            for skill in agent_card.skills:
-                parts.append(f"**{skill.name}**")
-                parts.append(skill.description)
-                if skill.tags:
-                    parts.append(f"Tags: {', '.join(skill.tags)}")
-                examples = list(skill.examples) if skill.examples else []
-                if examples:
-                    parts.append("Examples:")
-                    for ex in examples:
-                        parts.append(f"  - {ex}")
-                parts.append("")
-
-        return "\n".join(parts)
-
-    @property
-    def is_namespace(self) -> Literal[False]:
-        return False
-
-    def _sid(self) -> str:
-        return current_session_id.get()
+    return "\n".join(parts)

@@ -34,7 +34,7 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "a2a-sdk[sql,http-server,grpc,encryption,telemetry]>=1.3.0",
+    "a2a-sdk[sql,http-server,telemetry]>=1.3.0",
     "agent-client-protocol>=1.0.0",
     "fastapi>=0.162.2",
     "litellm>=1.108.4",
