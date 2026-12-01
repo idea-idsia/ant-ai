@@ -16,8 +16,10 @@ from ant_ai.a2a.client.tool import A2AAgentTool
 from ant_ai.a2a.protocol import current_session_id
 from ant_ai.core.events import (
     ClarificationNeededEvent,
+    CompletedEvent,
     ContentDeltaEvent,
     FinalAnswerEvent,
+    MaxStepsReachedEvent,
     UpdateEvent,
 )
 from ant_ai.core.types import InvocationContext
@@ -48,6 +50,7 @@ class FakeRemote:
         self.replies = replies
         self.calls: list[dict[str, Any]] = []
         self.card_fetches = 0
+        self.open = 0
 
     async def get_agent_card(self) -> AgentCard:
         self.card_fetches += 1
@@ -75,8 +78,12 @@ class FakeRemote:
         )
         if isinstance(reply, BaseException):
             raise reply
-        for event in reply:
-            yield event
+        self.open += 1
+        try:
+            for event in reply:
+                yield event
+        finally:
+            self.open -= 1
 
 
 @pytest.fixture
@@ -196,34 +203,107 @@ async def test_a_tool_built_without_a_card_says_how_to_build_it():
 
 
 @pytest.mark.parametrize(
-    ("events", "result"),
+    "events",
     [
-        (
-            [
-                UpdateEvent(content="Hello "),
-                UpdateEvent(content="Hello world"),
-                FinalAnswerEvent(content="Hello world"),
-                UpdateEvent(content="after the end"),
-            ],
-            "Hello world",
-        ),
-        (
-            [
-                ContentDeltaEvent(delta="Hel", stream_id="s1", is_first=True),
-                ContentDeltaEvent(delta="lo", stream_id="s1"),
-                FinalAnswerEvent(content="Hello", stream_id="s1"),
-            ],
-            "Hello",
-        ),
-        ([], ""),
+        [
+            UpdateEvent(content="Hello "),
+            UpdateEvent(content="partial"),
+            FinalAnswerEvent(content="Hello world"),
+            UpdateEvent(content="after the end"),
+        ],
+        [
+            ContentDeltaEvent(delta="Hel", stream_id="s1", is_first=True),
+            ContentDeltaEvent(delta="lo", stream_id="s1"),
+            FinalAnswerEvent(content="Hello world", stream_id="s1"),
+        ],
+        [
+            FinalAnswerEvent(content="draft"),
+            FinalAnswerEvent(content="Hello world"),
+            CompletedEvent(content="Hello world"),
+        ],
+        [
+            UpdateEvent(content="Completed action 'x'"),
+            CompletedEvent(content="Hello world", answer="Hello world"),
+        ],
+        [
+            MaxStepsReachedEvent(),
+            FinalAnswerEvent(content="Hello world"),
+            CompletedEvent(content="Hello world"),
+        ],
+        [
+            FinalAnswerEvent(content="Hello world"),
+            MaxStepsReachedEvent(),
+            CompletedEvent(content="tool output"),
+        ],
+        [
+            MaxStepsReachedEvent(),
+            CompletedEvent(content="Hello world", answer="Hello world"),
+        ],
+        [
+            FinalAnswerEvent(content="draft"),
+            CompletedEvent(content="Hello world", answer="Hello world"),
+        ],
     ],
-    ids=["last-text-until-final", "deltas-ignored", "no-events"],
+    ids=[
+        "updates-ignored",
+        "deltas-ignored",
+        "last-of-a-workflow",
+        "workflow-without-agent",
+        "later-agent-answers",
+        "later-agent-out-of-steps",
+        "node-answers-after-step-limit",
+        "node-rewrites-the-answer",
+    ],
 )
-async def test_the_answer_is_the_last_text_before_the_end(fake_remote, events, result):
+async def test_the_answer_is_the_final_answer(fake_remote, events):
     fake_remote(events)
     tool = await A2AAgentTool.connect(CONFIG)
 
-    assert await tool.ainvoke(message="hi there") == result
+    assert await tool.ainvoke(message="hi there") == "Hello world"
+
+
+@pytest.mark.parametrize(
+    ("events", "error"),
+    [
+        (
+            [
+                UpdateEvent(content="partial reasoning"),
+                MaxStepsReachedEvent(),
+                UpdateEvent(content="Completed"),
+                CompletedEvent(content="partial reasoning"),
+            ],
+            "remote-agent stopped after its step limit without an answer",
+        ),
+        (
+            [UpdateEvent(content="partial reasoning")],
+            "remote-agent ended without an answer",
+        ),
+        (
+            [CompletedEvent(content="hi there")],
+            "remote-agent ended without an answer",
+        ),
+        ([], "remote-agent ended without an answer"),
+    ],
+    ids=["step-limit", "no-final-answer", "no-assistant-message", "no-events"],
+)
+async def test_a_remote_agent_stopping_without_an_answer_fails(
+    fake_remote, events, error
+):
+    fake_remote(events)
+    tool = await A2AAgentTool.connect(CONFIG)
+
+    with pytest.raises(ToolError, match=f"^{error}$"):
+        await tool.ainvoke(message="hi there")
+
+
+async def test_a_call_ended_early_closes_the_remote_stream(fake_remote):
+    remote = fake_remote(_asks())
+    tool = await A2AAgentTool.connect(CONFIG)
+
+    with pytest.raises(ToolError, match="needs more information"):
+        await tool.ainvoke(message="weather?")
+
+    assert remote.open == 0
 
 
 async def test_remote_errors_reach_the_caller(fake_remote):
@@ -298,6 +378,27 @@ async def test_answer_resumes_the_remote_task_that_asked_once(fake_remote):
         ("s1", "t1", None),
         ("s1", None, None),
     ]
+
+
+@pytest.mark.parametrize(
+    "ending", [[MaxStepsReachedEvent()], []], ids=["step-limit", "no-final-answer"]
+)
+async def test_a_resumed_task_ending_without_an_answer_is_not_resumed_again(
+    fake_remote, ending
+):
+    remote = fake_remote(_asks(), ending)
+    tool = await A2AAgentTool.connect(CONFIG)
+    token = current_session_id.set("s1")
+    try:
+        with pytest.raises(ToolError, match="needs more information"):
+            await tool.ainvoke(message="weather?")
+        with pytest.raises(ToolError, match="without an answer"):
+            await tool.ainvoke(message="Lugano")
+        await tool.ainvoke(message="weather?")
+    finally:
+        current_session_id.reset(token)
+
+    assert [c["task_id"] for c in remote.calls] == [None, "t1", None]
 
 
 @pytest.mark.parametrize("session_from", ["executor", "ctx"])

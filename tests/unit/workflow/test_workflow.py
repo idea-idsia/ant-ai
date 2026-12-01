@@ -215,6 +215,22 @@ async def test_a_run_without_state_starts_from_an_empty_state_of_the_workflow():
     assert events[-1].content == "Workflow completed"
 
 
+@pytest.mark.parametrize(
+    ("role", "answer"),
+    [("assistant", "done"), ("user", None)],
+    ids=["assistant", "user"],
+)
+async def test_the_completed_event_answers_only_with_an_assistant_message(role, answer):
+    async def last(agent, state: State, ctx):
+        state.messages.append(Message(role=role, content="done"))
+
+    wf = Workflow().add_node("A", last).add_edge(START, "A").add_edge("A", END)
+
+    events = await _stream(wf, state=_seed())
+
+    assert (events[-1].content, events[-1].answer) == ("done", answer)
+
+
 def test_create_state_builds_the_state_type_of_the_workflow():
     state = Workflow(state=CountState).create_state(messages=[_msg("hi")])
 

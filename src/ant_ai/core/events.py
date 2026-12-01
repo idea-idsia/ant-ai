@@ -180,6 +180,10 @@ class CompletedEvent(WorkflowEvent):
     """Emitted when a workflow completes successfully."""
 
     kind: Literal["completed"] = "completed"
+    answer: str | None = Field(
+        default=None,
+        description="The workflow's final message, when it ended on an assistant's answer.",
+    )
 
 
 class ContentDeltaEvent(AgentEvent):

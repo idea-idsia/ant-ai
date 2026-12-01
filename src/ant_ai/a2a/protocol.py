@@ -26,7 +26,13 @@ from pydantic import (
     model_serializer,
 )
 
-from ant_ai.core.events import AnyEvent, BaseEvent, ContentDeltaEvent, event_to_message
+from ant_ai.core.events import (
+    AnyEvent,
+    BaseEvent,
+    CompletedEvent,
+    ContentDeltaEvent,
+    event_to_message,
+)
 from ant_ai.core.message import AnyMessage, Message
 
 EXTENSION_URI = "https://idea.idsia.ch/ant-ai/docs/multi-agent/a2a-extension/"
@@ -76,6 +82,11 @@ def metadata_value(metadata: Any, key: str, legacy_key: str) -> Any:
     """The value of `key` in A2A `metadata`, else of its pre-namespacing `legacy_key`."""
     md: dict[str, Any] = json_format.MessageToDict(metadata) if metadata else {}
     return md.get(key, md.get(legacy_key))
+
+
+def carries_event(metadata: Any) -> bool:
+    """Whether A2A `metadata` holds an ant-ai event."""
+    return metadata_value(metadata, EVENT_KEY, LEGACY_EVENT_KEY) is not None
 
 
 def with_extension(card: AgentCard) -> AgentCard:
@@ -137,7 +148,7 @@ class A2AToEvent:
             The events, oldest first.
         """
         events: list[BaseEvent] = []
-        for msg in _task_messages(task):
+        for msg in task_messages(task):
             if msg.role != Role.ROLE_AGENT:
                 continue
             if seen is not None:
@@ -154,7 +165,7 @@ class A2AToEvent:
 
     def has_events(self, task: Task) -> bool:
         """Whether any of the task's messages carries ant-ai event metadata."""
-        return any(self.translate(m) is not None for m in _task_messages(task))
+        return any(self.translate(m) is not None for m in task_messages(task))
 
     @staticmethod
     def task_text(task: Task) -> str:
@@ -163,7 +174,7 @@ class A2AToEvent:
         text = "".join(t for a in task.artifacts for t in get_text_parts(a.parts))
         if text:
             return text
-        agent = [m for m in _task_messages(task) if m.role == Role.ROLE_AGENT]
+        agent = [m for m in task_messages(task) if m.role == Role.ROLE_AGENT]
         return get_message_text(agent[-1]) if agent else ""
 
     def to_history_message(self, raw: A2AMessage) -> AnyMessage | None:
@@ -180,6 +191,9 @@ class A2AToEvent:
             if raw.role != Role.ROLE_AGENT:
                 return Message(role="user", content=text)
             return Message(role="assistant", content=text) if text else None
+        if isinstance(event, CompletedEvent) and event.answer is not None:
+            # The server sends an answer here only when no final answer gave it.
+            return Message(role="assistant", content=event.answer)
         return event_to_message(event)
 
 
@@ -216,9 +230,13 @@ def _metadata_event(metadata: Any, task_id: str, session_id: str) -> BaseEvent |
         return None
 
 
-def _task_messages(task: Task) -> list[A2AMessage]:
-    """A task's history followed by its status message, if it has one."""
+def task_messages(task: Task) -> list[A2AMessage]:
+    """A task's history followed by its status message, if it has one and the
+    history does not hold it already."""
     messages: list[A2AMessage] = list(task.history)
-    if task.status.HasField("message"):
-        messages.append(task.status.message)
+    status: A2AMessage = task.status.message
+    if task.status.HasField("message") and all(
+        m.message_id != status.message_id for m in messages
+    ):
+        messages.append(status)
     return messages

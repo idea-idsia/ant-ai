@@ -1,28 +1,36 @@
 from __future__ import annotations
 
+from contextlib import aclosing
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from a2a.client.errors import A2AClientError
 from a2a.types import (
+    Artifact,
     CancelTaskRequest,
     Message,
     Part,
     Role,
     StreamResponse,
     Task,
+    TaskArtifactUpdateEvent,
     TaskState,
     TaskStatus,
     TaskStatusUpdateEvent,
 )
 from httpx import Timeout
 
-from ant_ai.a2a.client import A2AClient, AgentClientError
+from ant_ai.a2a.client import A2AClient, AgentClientError, AgentTaskFailedError
 from ant_ai.a2a.client.config import A2AConfig
 from ant_ai.a2a.client.connection import A2AConnection
 from ant_ai.a2a.client.tool import A2AAgentTool
 from ant_ai.a2a.protocol import A2AMetadata
-from ant_ai.core.events import FinalAnswerEvent, ToolResultEvent, UpdateEvent
+from ant_ai.core.events import (
+    ClarificationNeededEvent,
+    FinalAnswerEvent,
+    ToolResultEvent,
+    UpdateEvent,
+)
 
 
 def _client() -> A2AClient:
@@ -154,6 +162,150 @@ async def test_an_ant_ai_task_without_an_answer_gets_no_made_up_one():
     )
     events = await _events(StreamResponse(task=task))
     assert [type(e) for e in events] == [ToolResultEvent]
+
+
+def _status(state, message: Message | None = None) -> StreamResponse:
+    return StreamResponse(
+        status_update=TaskStatusUpdateEvent(
+            task_id="task-1",
+            context_id="ctx-1",
+            status=TaskStatus(state=state, message=message),
+        )
+    )
+
+
+def _plain_artifact(text: str, *, append: bool) -> StreamResponse:
+    return StreamResponse(
+        artifact_update=TaskArtifactUpdateEvent(
+            task_id="task-1",
+            context_id="ctx-1",
+            artifact=Artifact(artifact_id="a1", parts=[Part(text=text)]),
+            append=append,
+        )
+    )
+
+
+def _plain_message(text: str) -> Message:
+    return Message(role=Role.ROLE_AGENT, message_id="p", parts=[Part(text=text)])
+
+
+@pytest.mark.parametrize(
+    "chunks",
+    [
+        [
+            _status(TaskState.TASK_STATE_WORKING),
+            _plain_artifact("94 ", append=False),
+            _plain_artifact("CHF", append=True),
+            _status(TaskState.TASK_STATE_COMPLETED),
+        ],
+        [
+            _status(TaskState.TASK_STATE_WORKING),
+            _status(TaskState.TASK_STATE_COMPLETED, _plain_message("94 CHF")),
+        ],
+        [StreamResponse(message=_plain_message("94 CHF"))],
+    ],
+    ids=["artifacts", "status-message", "message"],
+)
+async def test_a_streaming_peer_without_event_metadata_still_gives_its_answer(chunks):
+    events = await _events(*chunks)
+    answers = [e for e in events if isinstance(e, FinalAnswerEvent)]
+    assert [a.content for a in answers] == ["94 CHF"]
+
+
+async def test_a_plain_peers_progress_is_not_its_answer():
+    events = await _events(
+        _status(TaskState.TASK_STATE_WORKING, _plain_message("Searching flights...")),
+        _status(TaskState.TASK_STATE_COMPLETED),
+    )
+    assert not [e for e in events if isinstance(e, FinalAnswerEvent)]
+
+
+def _plain_task(state, text: str) -> StreamResponse:
+    return StreamResponse(
+        task=Task(
+            id="task-1",
+            context_id="ctx-1",
+            status=TaskStatus(state=state, message=_plain_message(text)),
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "chunk",
+    [
+        _status(TaskState.TASK_STATE_INPUT_REQUIRED, _plain_message("Which city?")),
+        _plain_task(TaskState.TASK_STATE_INPUT_REQUIRED, "Which city?"),
+    ],
+    ids=["streaming", "whole-task"],
+)
+async def test_a_plain_peers_question_is_a_clarification(chunk):
+    (event,) = await _events(chunk)
+    assert isinstance(event, ClarificationNeededEvent)
+    assert (event.content, event.task_id) == ("Which city?", "task-1")
+
+
+@pytest.mark.parametrize(
+    "chunk",
+    [
+        _status(TaskState.TASK_STATE_FAILED, _plain_message("No such city")),
+        _plain_task(TaskState.TASK_STATE_REJECTED, "No such city"),
+    ],
+    ids=["streaming-failed", "whole-task-rejected"],
+)
+async def test_a_failed_task_raises_with_its_reason(chunk):
+    with pytest.raises(AgentTaskFailedError, match=r"\w+: No such city$"):
+        await _events(chunk)
+
+
+async def test_an_ant_ai_stream_without_an_answer_gets_no_made_up_one():
+    working = TaskStatusUpdateEvent(
+        task_id="task-1",
+        context_id="ctx-1",
+        status=TaskStatus(
+            state=TaskState.TASK_STATE_WORKING,
+            message=_agent_message("m1", ToolResultEvent(content="100 EUR = 94 CHF")),
+        ),
+    )
+    working.metadata.update(working.status.message.metadata)
+    events = await _events(
+        StreamResponse(status_update=working), _status(TaskState.TASK_STATE_COMPLETED)
+    )
+    assert [type(e) for e in events] == [ToolResultEvent]
+
+
+async def test_a_status_after_an_ant_ai_task_is_not_its_answer():
+    task = Task(
+        id="task-1",
+        context_id="ctx-1",
+        status=TaskStatus(state=TaskState.TASK_STATE_WORKING),
+    )
+    task.history.append(
+        _agent_message("m1", ToolResultEvent(content="100 EUR = 94 CHF"))
+    )
+    events = await _events(
+        StreamResponse(task=task),
+        _status(TaskState.TASK_STATE_COMPLETED, _plain_message("Done.")),
+    )
+    assert [type(e) for e in events] == [ToolResultEvent]
+
+
+async def test_stopping_early_closes_the_request():
+    closed: list[bool] = []
+
+    async def stream(_request):
+        try:
+            yield StreamResponse(message=_plain_message("94 CHF"))
+            yield StreamResponse(message=_plain_message("more"))
+        finally:
+            closed.append(True)
+
+    sdk_client = AsyncMock()
+    sdk_client.send_message = stream
+    with patch.object(A2AConnection, "open", return_value=sdk_client):
+        async with aclosing(_client().send_message("100 EUR?")) as events:
+            async for _ in events:
+                break
+    assert closed == [True]
 
 
 # -- configuration and connection failures -------------------------------------

@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-from a2a.types import Message as A2AMessage, Part, Role
+from a2a.types import Message as A2AMessage, Part, Role, Task, TaskState, TaskStatus
 
 from ant_ai.a2a.protocol import A2AMetadata
 from ant_ai.a2a.server.history import HistoryBuilder
 from ant_ai.core.events import (
     ClarificationNeededEvent,
+    CompletedEvent,
     FinalAnswerEvent,
     ReasoningEvent,
     ToolCallingEvent,
@@ -122,3 +123,37 @@ def test_a_task_that_asked_rebuilds_with_the_question_once():
         "ToolCallResultMessage",
     ]
     assert history[1].content == "Which one?"
+
+
+async def test_a_workflow_answer_in_the_final_status_is_kept():
+    answer = _agent(CompletedEvent(answer="It is 94 CHF."), text="It is 94 CHF.")
+    task = Task(
+        id="t1",
+        status=TaskStatus(state=TaskState.TASK_STATE_COMPLETED, message=answer),
+        history=[_user("convert 100 EUR")],
+    )
+
+    history = await HistoryBuilder().build([task], "and 200?")
+
+    assert _summary(history) == [
+        ("Message", "user", None, "convert 100 EUR", None),
+        ("Message", "assistant", None, "It is 94 CHF.", None),
+        ("Message", "user", None, "and 200?", None),
+    ]
+
+
+async def test_a_status_message_already_in_the_history_is_kept_once():
+    answer = _agent(FinalAnswerEvent(content="It is 94 CHF."))
+    task = Task(
+        id="t1",
+        status=TaskStatus(state=TaskState.TASK_STATE_COMPLETED, message=answer),
+        history=[_user("convert 100 EUR"), answer],
+    )
+
+    history = await HistoryBuilder().build([task], "and 200?")
+
+    assert [m.content for m in history] == [
+        "convert 100 EUR",
+        "It is 94 CHF.",
+        "and 200?",
+    ]

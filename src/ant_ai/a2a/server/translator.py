@@ -55,10 +55,13 @@ class EventToA2A:
         match event:
             case StartEvent():
                 await updater.start_work()
-            case UpdateEvent() | MaxStepsReachedEvent():
+            case UpdateEvent():
                 await updater.update_status(
                     state=TaskState.TASK_STATE_WORKING, metadata=_metadata(event)
                 )
+            case MaxStepsReachedEvent():
+                # A message, so a whole (non-streaming) task still carries it.
+                await _status_message(event, updater, TaskState.TASK_STATE_WORKING)
             case (
                 ToolCallingEvent()
                 | ToolResultEvent()
@@ -72,8 +75,16 @@ class EventToA2A:
                 await _status_message(
                     event, updater, TaskState.TASK_STATE_INPUT_REQUIRED
                 )
+            case CompletedEvent() if event.answer is not None:
+                # A message, so a whole task still carries an answer no
+                # `FinalAnswerEvent` gave.
+                await _status_message(
+                    event, updater, TaskState.TASK_STATE_COMPLETED, event.answer
+                )
             case CompletedEvent():
-                await updater.complete()
+                await updater.update_status(
+                    state=TaskState.TASK_STATE_COMPLETED, metadata=_metadata(event)
+                )
             case _:
                 raise ValueError(
                     f"No handler registered for event type: {type(event).__name__}"
@@ -121,14 +132,20 @@ class EventToA2A:
 
 
 async def _status_message(
-    event: AgentMessageEvent | ClarificationNeededEvent,
+    event: AgentMessageEvent
+    | ClarificationNeededEvent
+    | MaxStepsReachedEvent
+    | CompletedEvent,
     updater: TaskUpdater,
     state: TaskState,
+    text: str | None = None,
 ) -> None:
-    """A status update carrying `event` as an agent message, in both the
-    message's and the update's metadata."""
+    """A status update carrying `event` as an agent message (`text`, the
+    event's content by default), in both the message's and the update's metadata."""
     metadata: dict[str, Any] = _metadata(event)
-    msg = updater.new_agent_message(parts=[Part(text=event.content)])
+    msg = updater.new_agent_message(
+        parts=[Part(text=event.content if text is None else text)]
+    )
     msg.metadata.update(metadata)
     await updater.update_status(state=state, message=msg, metadata=metadata)
 

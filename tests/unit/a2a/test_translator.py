@@ -11,6 +11,8 @@ from a2a.types import (
     SendMessageRequest,
     Task,
     TaskArtifactUpdateEvent,
+    TaskState,
+    TaskStatusUpdateEvent,
 )
 
 from ant_ai.a2a.protocol import (
@@ -28,8 +30,10 @@ from ant_ai.a2a.server.compression import (
 )
 from ant_ai.a2a.server.translator import EventToA2A
 from ant_ai.core.events import (
+    CompletedEvent,
     ContentDeltaEvent,
     FinalAnswerEvent,
+    MaxStepsReachedEvent,
     ReasoningEvent,
     ToolCallingEvent,
     UpdateEvent,
@@ -307,3 +311,39 @@ async def test_clarification_survives_a2a_round_trip():
     assert back.metadata == {"tool_call_id": "c-1", "name": "fs"}
     assert back.task_id == "task-1"
     assert back.session_id == "ctx-1"
+
+
+@pytest.mark.parametrize(
+    ("event", "state"),
+    [
+        (MaxStepsReachedEvent(), TaskState.TASK_STATE_WORKING),
+        (
+            CompletedEvent(content="PING!", answer="PING!"),
+            TaskState.TASK_STATE_COMPLETED,
+        ),
+    ],
+    ids=["step-limit", "completed"],
+)
+async def test_run_endings_are_agent_messages_a_whole_task_keeps(event, state):
+    raw = await _applied(event)
+    assert raw.status.state == state
+    task = Task(id="task-1", context_id="ctx-1", status=raw.status)
+    (back,) = A2AToEvent().task_events(task)
+    assert back == event.model_copy(update={"task_id": "task-1", "session_id": "ctx-1"})
+
+
+async def test_a_completion_without_an_answer_sends_no_message():
+    raw = await _applied(CompletedEvent(content="Workflow completed"))
+    assert raw.status.state == TaskState.TASK_STATE_COMPLETED
+    assert not raw.status.HasField("message")
+
+
+async def _applied(event) -> TaskStatusUpdateEvent:
+    from a2a.server.events import EventQueueLegacy
+    from a2a.server.tasks import TaskUpdater
+
+    queue = EventQueueLegacy()
+    await EventToA2A().apply(event, TaskUpdater(queue, "task-1", "ctx-1"))
+    raw = await queue.dequeue_event()
+    assert isinstance(raw, TaskStatusUpdateEvent)
+    return raw
