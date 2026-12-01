@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from a2a.types import Message as A2AMessage, Task
 
-from ant_ai.a2a.protocol import A2AToEvent
+from ant_ai.a2a.protocol import A2AToEvent, task_messages
 from ant_ai.a2a.server.compression import (
     find_compression_checkpoint,
     is_checkpoint_message,
@@ -36,13 +36,13 @@ class HistoryBuilder:
             post_a2a = [
                 m
                 for r_task in related_tasks[cp_idx:]
-                for m in r_task.history or []
+                for m in task_messages(r_task)
                 if not is_checkpoint_message(m)
             ]
             history = list(checkpoint) + self.convert(post_a2a)
         else:
             history = self.convert(
-                [m for r_task in related_tasks for m in r_task.history or []]
+                [m for r_task in related_tasks for m in task_messages(r_task)]
             )
         history.append(Message(role="user", content=user_input))
         await obs.event("a2a.history", history_messages=len(history))
