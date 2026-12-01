@@ -125,10 +125,13 @@ class ResponseReader:
         _raise_if_failed(task.status)
         events: list[BaseEvent] = self._translator.task_events(task, seen=self._seen)
         if self._translator.has_events(task):
+            self._extended = True
             return events
         match task.status.state:
-            case TaskState.TASK_STATE_COMPLETED if not self._answered and not any(
-                isinstance(e, FinalAnswerEvent) for e in events
+            case TaskState.TASK_STATE_COMPLETED if (
+                not self._extended
+                and not self._answered
+                and not any(isinstance(e, FinalAnswerEvent) for e in events)
             ):
                 text: str = self._translator.task_text(task)
                 if text:
