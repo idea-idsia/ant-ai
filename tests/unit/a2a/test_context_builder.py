@@ -5,8 +5,18 @@ from unittest.mock import MagicMock
 
 import pytest
 from a2a.server.tasks import InMemoryTaskStore
-from a2a.types import Message, Part, Role, Task, TaskState, TaskStatus
+from a2a.types import (
+    Message,
+    Part,
+    Role,
+    SendMessageRequest,
+    Task,
+    TaskState,
+    TaskStatus,
+)
+from google.protobuf.timestamp_pb2 import Timestamp
 
+from ant_ai.a2a.protocol import CHECKPOINT_KEY
 from ant_ai.a2a.server.context_builder import HistoryRequestContextBuilder
 from ant_ai.observer import obs
 
@@ -191,3 +201,153 @@ async def test_tasks_referencing_each_other_are_all_kept():
     turns = [_turn("t-1", ["t-2"]), _turn("t-2", ["t-1"]), _turn("t-3", ["t-2"])]
 
     assert await _collect(turns, ["t-3"]) == ["t-1", "t-2", "t-3"]
+
+
+# --- the conversation of a context ---------------------------------------------
+
+
+def _in_context(
+    task_id: str,
+    updated: int,
+    *,
+    context_id: str = "ctx-1",
+    state: TaskState = TaskState.TASK_STATE_COMPLETED,
+    references: list[str] | None = None,
+    checkpoint: bool = False,
+) -> Task:
+    """A task of `context_id`, last updated at second `updated`."""
+    task = _turn(task_id, references or [])
+    task.context_id = context_id
+    task.status.state = state
+    task.status.timestamp.CopyFrom(Timestamp(seconds=updated))
+    if checkpoint:
+        cp = Message(message_id=f"cp-{task_id}", role=Role.ROLE_AGENT)
+        cp.metadata.update({CHECKPOINT_KEY: [{"role": "user", "content": "S"}]})
+        task.history.append(cp)
+    return task
+
+
+async def _related(
+    tasks: list[Task],
+    *,
+    context_id: str = "ctx-1",
+    task_id: str | None = None,
+    references: list[str] | None = None,
+) -> list[str]:
+    """The ids of the tasks a new message in `context_id` is given as history."""
+    store = InMemoryTaskStore()
+    ctx = MagicMock()
+    for task in tasks:
+        await store.save(task, context=ctx)
+    message = Message(
+        message_id="new",
+        role=Role.ROLE_USER,
+        parts=[Part(text="new")],
+        context_id=context_id,
+        reference_task_ids=references or [],
+    )
+    request = await HistoryRequestContextBuilder(task_store=store).build(
+        context=ctx,
+        params=SendMessageRequest(message=message),
+        task_id=task_id,
+        context_id=context_id,
+    )
+    return [t.id for t in request.related_tasks]
+
+
+async def test_the_earlier_tasks_of_the_context_come_oldest_first():
+    tasks = [_in_context("t-2", 2), _in_context("t-1", 1), _in_context("t-3", 3)]
+
+    assert await _related(tasks) == ["t-1", "t-2", "t-3"]
+
+
+async def test_other_contexts_are_left_out():
+    tasks = [_in_context("t-1", 1), _in_context("t-other", 2, context_id="ctx-2")]
+
+    assert await _related(tasks) == ["t-1"]
+
+
+async def test_without_a_context_nothing_is_listed():
+    assert await _related([_in_context("t-1", 1)], context_id="") == []
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        TaskState.TASK_STATE_COMPLETED,
+        TaskState.TASK_STATE_FAILED,
+        TaskState.TASK_STATE_CANCELED,
+        TaskState.TASK_STATE_REJECTED,
+        TaskState.TASK_STATE_INPUT_REQUIRED,
+        TaskState.TASK_STATE_AUTH_REQUIRED,
+    ],
+)
+async def test_a_task_that_stopped_running_is_part_of_the_conversation(state):
+    assert await _related([_in_context("t-1", 1, state=state)]) == ["t-1"]
+
+
+@pytest.mark.parametrize(
+    "state", [TaskState.TASK_STATE_SUBMITTED, TaskState.TASK_STATE_WORKING]
+)
+async def test_a_task_still_running_in_the_context_is_left_out(state):
+    tasks = [_in_context("t-1", 1), _in_context("t-running", 2, state=state)]
+
+    assert await _related(tasks) == ["t-1"]
+
+
+async def test_the_task_of_the_request_is_not_its_own_history():
+    tasks = [
+        _in_context("t-1", 1),
+        _in_context("t-own", 2, state=TaskState.TASK_STATE_INPUT_REQUIRED),
+    ]
+
+    assert await _related(tasks, task_id="t-own") == ["t-1"]
+
+
+async def test_tasks_before_the_newest_checkpoint_are_not_loaded():
+    tasks = [
+        _in_context("t-1", 1),
+        _in_context("t-2", 2, checkpoint=True),
+        _in_context("t-3", 3),
+        _in_context("t-4", 4, checkpoint=True),
+        _in_context("t-5", 5),
+    ]
+
+    assert await _related(tasks) == ["t-4", "t-5"]
+
+
+async def test_every_page_of_a_long_conversation_is_loaded():
+    tasks = [_in_context(f"t-{i}", i) for i in range(120)]
+
+    assert await _related(tasks) == [f"t-{i}" for i in range(120)]
+
+
+async def test_a_reference_to_another_context_comes_after_the_conversation():
+    tasks = [
+        _in_context("t-1", 1),
+        _in_context("t-other", 2, context_id="ctx-2"),
+    ]
+
+    assert await _related(tasks, references=["t-other"]) == ["t-1", "t-other"]
+
+
+async def test_a_task_of_another_context_comes_before_the_turn_referencing_it():
+    tasks = [
+        _in_context("t-other", 1, context_id="ctx-2"),
+        _in_context("t-1", 2),
+        _in_context("t-2", 3, references=["t-other"]),
+    ]
+
+    assert await _related(tasks) == ["t-1", "t-other", "t-2"]
+
+
+@pytest.mark.parametrize(
+    "references", [["t-1"], ["t-running"]], ids=["settled", "running"]
+)
+async def test_a_reference_into_the_same_context_adds_nothing(references):
+    tasks = [
+        _in_context("t-1", 1),
+        _in_context("t-running", 2, state=TaskState.TASK_STATE_WORKING),
+    ]
+
+    assert await _related(tasks, references=references) == ["t-1"]

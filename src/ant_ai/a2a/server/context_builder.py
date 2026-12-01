@@ -11,9 +11,22 @@ from a2a.server.agent_execution import (
 from a2a.server.context import ServerCallContext
 from a2a.server.id_generator import IDGenerator
 from a2a.server.tasks import TaskStore
-from a2a.types import SendMessageRequest, Task
+from a2a.types import ListTasksRequest, SendMessageRequest, Task, TaskState
 
+from ant_ai.a2a.server.compression import is_checkpoint_message
 from ant_ai.observer import obs
+
+# States in which a task has stopped running, for now or for good.
+_SETTLED: frozenset[TaskState] = frozenset(
+    {
+        TaskState.TASK_STATE_COMPLETED,
+        TaskState.TASK_STATE_FAILED,
+        TaskState.TASK_STATE_CANCELED,
+        TaskState.TASK_STATE_REJECTED,
+        TaskState.TASK_STATE_INPUT_REQUIRED,
+        TaskState.TASK_STATE_AUTH_REQUIRED,
+    }
+)
 
 
 class HistoryRequestContextBuilder(RequestContextBuilder):
@@ -27,8 +40,9 @@ class HistoryRequestContextBuilder(RequestContextBuilder):
         """Initializes the HistoryRequestContextBuilder.
 
         Args:
-            should_populate_referred_tasks: If True (should always be True), the builder will fetch tasks
-                referenced in `params.message.reference_task_ids` and populate the
+            should_populate_referred_tasks: If True (should always be True), the builder will fetch the
+                earlier tasks of the message's context and the tasks referenced in
+                `params.message.reference_task_ids`, and populate the
                 `related_tasks` field in the RequestContext. Kept to match interface of SimpleRequestContextBuilder. Defaults to True.
             task_store: The TaskStore instance to use for fetching referred tasks.
                 Required if `should_populate_referred_tasks` is True.
@@ -76,18 +90,38 @@ class HistoryRequestContextBuilder(RequestContextBuilder):
         if continued is None and task_id and self._task_store:
             continued = await self._task_store.get(task_id, context=context)
         if continued is not None:
-            reference_ids += [
-                tid for msg in continued.history for tid in msg.reference_task_ids
-            ]
+            reference_ids += _referenced_ids(continued)
 
-        if self._task_store and self._should_populate_referred_tasks and reference_ids:
-            related_tasks: list[Task] = await self.collect_all_referenced_tasks(
-                context,
-                self._task_store,
-                reference_ids,
-                # The task being continued is not related to itself.
-                visited={continued.id} if continued is not None else None,
+        if self._task_store and self._should_populate_referred_tasks:
+            # The task being continued is not related to itself.
+            own: set[str] = {task_id} if task_id else set()
+            if continued is not None:
+                own.add(continued.id)
+            earlier: list[Task] = (
+                await self.collect_context_tasks(
+                    context, self._task_store, context_id, exclude=own
+                )
+                if context_id
+                else []
             )
+            for item in earlier:
+                reference_ids += _referenced_ids(item)
+            referenced: list[Task] = (
+                await self.collect_all_referenced_tasks(
+                    context,
+                    self._task_store,
+                    reference_ids,
+                    visited=own | {item.id for item in earlier},
+                    context_id=context_id,
+                )
+                if reference_ids
+                else []
+            )
+            if earlier or referenced:
+                related_tasks = _in_conversation_order(
+                    [*earlier, *referenced],
+                    [*(item.id for item in earlier), *reference_ids],
+                )
 
         return RequestContext(
             call_context=context,
@@ -100,12 +134,53 @@ class HistoryRequestContextBuilder(RequestContextBuilder):
             context_id_generator=self._context_id_generator,
         )
 
+    async def collect_context_tasks(
+        self,
+        context: ServerCallContext,
+        task_store: TaskStore,
+        context_id: str,
+        exclude: set[str],
+    ) -> list[Task]:
+        """The earlier tasks of the conversation `context_id`, oldest first.
+
+        Only tasks that stopped running count: a task still running in the same
+        context has no settled history to share yet. The listing stops at the
+        newest task holding a compression checkpoint, which already sums up the
+        turns before it.
+
+        Args:
+            context: The server call context; the store lists only its owner's tasks.
+            task_store: The task store to list the tasks from.
+            context_id: The conversation whose tasks are collected.
+            exclude: Task IDs to leave out, such as the task of the request itself.
+
+        Returns:
+            The tasks, in the order they were last updated, oldest first.
+        """
+        newest_first: list[Task] = []
+        page_token: str = ""
+        while True:
+            page = await task_store.list(
+                ListTasksRequest(context_id=context_id, page_token=page_token),
+                context,
+            )
+            for item in page.tasks:
+                if item.id in exclude or item.status.state not in _SETTLED:
+                    continue
+                newest_first.append(item)
+                if any(is_checkpoint_message(m) for m in item.history):
+                    return newest_first[::-1]
+            if not page.next_page_token:
+                return newest_first[::-1]
+            page_token = page.next_page_token
+
     async def collect_all_referenced_tasks(
         self,
         context: ServerCallContext,
         task_store: TaskStore,
         initial_ids: Sequence[str],
         visited: set[str] | None = None,
+        context_id: str | None = None,
     ) -> list[Task]:
         """
         Recursively collects all tasks referenced by the given list of task IDs.
@@ -118,6 +193,8 @@ class HistoryRequestContextBuilder(RequestContextBuilder):
             initial_ids: The list of initial task IDs to start the search from.
             visited: A set of task IDs that have already been visited during the search to avoid cycles.
                 This is used internally during the recursion and should not be provided by the caller.
+            context_id: The conversation of the request. Its own tasks are left out:
+                they come from `collect_context_tasks`, which knows which of them count.
 
         Returns:
             A list of Task objects that are referenced by the initial task IDs, including the tasks corresponding to the initial IDs themselves.
@@ -138,6 +215,8 @@ class HistoryRequestContextBuilder(RequestContextBuilder):
                 if item.id in visited:
                     continue
                 visited.add(item.id)
+                if context_id and item.context_id == context_id:
+                    continue
                 tasks.append(item)
                 queue.extend(_referenced_ids(item))
 
