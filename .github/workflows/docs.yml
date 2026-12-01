@@ -7,8 +7,6 @@ on:
 
 permissions:
     contents: read
-    pages: write
-    id-token: write
 
 concurrency:
     group: pages
@@ -17,17 +15,19 @@ concurrency:
 jobs:
     build:
         runs-on: ubuntu-latest
+        timeout-minutes: 15
         steps:
             - uses: actions/checkout@v7.0.1
               with:
                   fetch-depth: 0
+                  persist-credentials: false
 
             - uses: astral-sh/setup-uv@v10.4.0
               with:
                   python-version: "3.14"
                   enable-cache: true
 
-            - run: uv sync --group docs --extra viz
+            - run: uv sync --locked --group docs --extra viz
 
             - run: uv run mkdocs build
               env:
@@ -41,6 +41,10 @@ jobs:
     deploy:
         needs: build
         runs-on: ubuntu-latest
+        timeout-minutes: 10
+        permissions:
+            pages: write
+            id-token: write
         environment:
             name: github-pages
             url: ${{ steps.deployment.outputs.page_url }}

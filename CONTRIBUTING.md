@@ -240,7 +240,7 @@ Releases are fully automated and triggered by a label on the merged PR. We relea
 
 ### Labels
 
-Most PRs carry **no** bump label and merge without cutting a release. When a batch of changes is ready to ship, put exactly one bump label on the **last PR of the batch**, sized for the largest change in the batch since the last tag (any `feat` → `bump:minor`, any breaking change → `bump:major`, otherwise `bump:patch`). The release is cut from `main` as it is when the Release workflow starts, so it also includes any PR merged in the meantime, including PRs merged together by the merge queue: size the label for all of them, and hold other merges until the `chore(release)` commit lands.
+Most PRs carry **no** bump label and merge without cutting a release. When a batch of changes is ready to ship, put exactly one bump label on the **last PR of the batch**, sized for the largest change in the batch since the last tag (any `feat` → `bump:minor`, any breaking change → `bump:major`, otherwise `bump:patch`). The release waits for CI on `main` to pass and is cut from the commit CI tested. When the merge queue merges several PRs together, CI runs once on the last of them, so the label must be on that PR, and it is sized for all of them. Hold other merges until the `chore(release)` commit lands: if `main` moves on before then, the release push is rejected and nothing is released. If CI fails on `main`, nothing is released; after the fix, run the Release workflow manually.
 
 | Label        | Semver segment bumped | When to use                            |
 | ------------ | --------------------- | -------------------------------------- |
@@ -253,14 +253,16 @@ The label only works on a PR that targets `main`; on a stacked PR, put it on the
 ### What happens on merge
 
 ```
-PR merged with bump:* label (or Release workflow run manually)
+PR merged with bump:* label
         ↓
+ci.yml — runs on the push to main
+        ↓ (only if it passes; or Release workflow run manually)
 release.yml — bumps version in pyproject.toml + uv.lock, commits to main, pushes a vX.Y.Z tag
         ↓
 publish.yml — triggered by the tag push → builds → PyPI → creates the GitHub Release with generated notes
 ```
 
-The version bump commit uses the message `chore(release): bump version to vX.Y.Z` and is pushed directly to `main` by the `github-actions[bot]`.
+The version bump commit uses the message `chore(release): bump version to vX.Y.Z` and is pushed directly to `main` by the `github-actions[bot]`. Release runs from a `workflow_run` event, so it has the repository secrets for PRs merged from a fork too. It must never check out a PR's own code, only commits already on `main`.
 
 ### Label management
 
