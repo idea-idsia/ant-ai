@@ -11,12 +11,16 @@ permissions:
 jobs:
     build:
         runs-on: ubuntu-latest
+        timeout-minutes: 10
         steps:
             - uses: actions/checkout@v7.0.1
+              with:
+                  persist-credentials: false
 
+            # No cache: the released build must not depend on what other runs stored.
             - uses: astral-sh/setup-uv@v10.3.3
               with:
-                  enable-cache: true
+                  enable-cache: false
 
             - name: Build distributions
               run: uv build
@@ -28,6 +32,7 @@ jobs:
 
     publish:
         runs-on: ubuntu-latest
+        timeout-minutes: 10
         needs: build
         permissions:
             contents: write
@@ -51,8 +56,5 @@ jobs:
             - name: Create GitHub Release
               env:
                   GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-              run: |
-                  gh release create "${{ github.ref_name }}" \
-                    --repo "${{ github.repository }}" \
-                    --title "${{ github.ref_name }}" \
-                    --generate-notes
+                  TAG: ${{ github.ref_name }}
+              run: gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" --generate-notes

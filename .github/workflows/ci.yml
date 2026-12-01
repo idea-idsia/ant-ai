@@ -17,8 +17,11 @@ concurrency:
 jobs:
     lint:
         runs-on: ubuntu-latest
+        timeout-minutes: 10
         steps:
             - uses: actions/checkout@v7.0.1
+              with:
+                  persist-credentials: false
 
             - uses: astral-sh/setup-uv@v10.3.3
               with:
@@ -33,9 +36,11 @@ jobs:
 
     type-check:
         runs-on: ubuntu-latest
-        continue-on-error: true
+        timeout-minutes: 10
         steps:
             - uses: actions/checkout@v7.0.1
+              with:
+                  persist-credentials: false
 
             - uses: astral-sh/setup-uv@v10.3.3
               with:
@@ -46,17 +51,37 @@ jobs:
 
             - run: uv run ty check
 
-    run-pytest:
+    docs:
         runs-on: ubuntu-latest
+        timeout-minutes: 10
         steps:
             - uses: actions/checkout@v7.0.1
+              with:
+                  persist-credentials: false
 
             - uses: astral-sh/setup-uv@v10.3.3
               with:
                   python-version: "3.14"
                   enable-cache: true
 
-            - run: sudo apt-get install -y graphviz
+            - run: uv sync --locked --group docs --extra viz
+
+            - run: uv run mkdocs build --strict
+
+    run-pytest:
+        runs-on: ubuntu-latest
+        timeout-minutes: 20
+        steps:
+            - uses: actions/checkout@v7.0.1
+              with:
+                  persist-credentials: false
+
+            - uses: astral-sh/setup-uv@v10.3.3
+              with:
+                  python-version: "3.14"
+                  enable-cache: true
+
+            - run: sudo apt-get install -y --no-install-recommends graphviz
 
             - run: uv sync --locked --all-packages --all-groups --all-extras
 
@@ -82,6 +107,7 @@ jobs:
 
     run-pytest-postgres:
         runs-on: ubuntu-latest
+        timeout-minutes: 20
         services:
             postgres:
                 image: postgres:18.1
@@ -98,6 +124,8 @@ jobs:
                     - 5432:5432
         steps:
             - uses: actions/checkout@v7.0.1
+              with:
+                  persist-credentials: false
 
             - uses: astral-sh/setup-uv@v10.3.3
               with:
