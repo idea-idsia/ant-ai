@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Generator
+from collections.abc import AsyncGenerator, Generator
 from contextlib import contextmanager
 from uuid import uuid4
 
@@ -58,7 +58,7 @@ class A2AClient:
         context_id: str | None = None,
         task_id: str | None = None,
         reference_task_ids: list[str] | None = None,
-    ) -> AsyncIterator[BaseEvent]:
+    ) -> AsyncGenerator[BaseEvent]:
         """Sends a message to the agent and yields events as responses are received.
 
         Args:

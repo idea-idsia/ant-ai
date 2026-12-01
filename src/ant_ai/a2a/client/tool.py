@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import aclosing
 from typing import Literal
 
 from a2a.types import AgentCard
@@ -9,7 +10,12 @@ from ant_ai.a2a.client.client import A2AClient
 from ant_ai.a2a.client.config import A2AConfig
 from ant_ai.a2a.client.connection import AgentClientError
 from ant_ai.a2a.protocol import current_session_id
-from ant_ai.core.events import ClarificationNeededEvent, FinalAnswerEvent
+from ant_ai.core.events import (
+    ClarificationNeededEvent,
+    CompletedEvent,
+    FinalAnswerEvent,
+    MaxStepsReachedEvent,
+)
 from ant_ai.core.types import InvocationContext
 from ant_ai.tools.tool import Tool, ToolError
 
@@ -143,7 +149,7 @@ class A2AAgentTool(Tool):
             self._pending_tasks.get(session_id) if session_id else None
         )
         try:
-            last_text: str = await self._last_answer(
+            answer: str = await self._answer(
                 self._client, message, ctx, session_id=session_id, task_id=pending
             )
         except AgentClientError as exc:
@@ -155,9 +161,9 @@ class A2AAgentTool(Tool):
             raise
         if session_id:
             self._pending_tasks.pop(session_id, None)
-        return last_text
+        return answer
 
-    async def _last_answer(
+    async def _answer(
         self,
         client: A2AClient,
         message: str,
@@ -167,22 +173,44 @@ class A2AAgentTool(Tool):
         task_id: str | None,
     ) -> str:
         last_text: str = ""
-        async for ev in client.send_message(
-            message,
-            context_id=session_id,
-            # Only an agent marked `trusted` receives the caller's context.
-            request_metadata=ctx.outbound_metadata()
-            if ctx and self.config.trusted
-            else None,
-            task_id=task_id,
-        ):
-            if ev.content:
-                last_text = ev.content
-            if isinstance(ev, ClarificationNeededEvent):
-                raise self._clarification_error(ev, session_id, last_text)
-            if isinstance(ev, FinalAnswerEvent):
-                break
-        return last_text
+        answer: str | None = None
+        stopped: bool = False
+        # aclosing: an early exit closes the request now, not at garbage collection.
+        async with aclosing(
+            client.send_message(
+                message,
+                context_id=session_id,
+                # Only an agent marked `trusted` receives the caller's context.
+                request_metadata=ctx.outbound_metadata()
+                if ctx and self.config.trusted
+                else None,
+                task_id=task_id,
+            )
+        ) as events:
+            # Read to the end: a workflow's later agents answer after the first.
+            async for ev in events:
+                if ev.content:
+                    last_text = ev.content
+                if isinstance(ev, ClarificationNeededEvent):
+                    raise self._clarification_error(ev, session_id, last_text)
+                if isinstance(ev, FinalAnswerEvent):
+                    answer = ev.content
+                elif isinstance(ev, MaxStepsReachedEvent):
+                    stopped = True
+                elif isinstance(ev, CompletedEvent) and ev.answer is not None:
+                    # The workflow's final message, when no final answer said it.
+                    answer = ev.answer
+        if answer is not None:
+            return answer
+        if stopped:
+            raise self._no_answer(session_id, "stopped after its step limit")
+        raise self._no_answer(session_id, "ended")
+
+    def _no_answer(self, session_id: str | None, how: str) -> ToolError:
+        # The task is over: the next call starts a new one.
+        if session_id:
+            self._pending_tasks.pop(session_id, None)
+        return ToolError(f"{self.name} {how} without an answer")
 
     def _clarification_error(
         self, ev: ClarificationNeededEvent, session_id: str | None, last_text: str
