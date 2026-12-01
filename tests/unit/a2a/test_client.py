@@ -15,10 +15,12 @@ from a2a.types import (
     TaskStatus,
     TaskStatusUpdateEvent,
 )
+from httpx import Timeout
 
 from ant_ai.a2a.client import A2AClient, AgentClientError
 from ant_ai.a2a.client.config import A2AConfig
 from ant_ai.a2a.client.connection import A2AConnection
+from ant_ai.a2a.client.tool import A2AAgentTool
 from ant_ai.a2a.protocol import A2AMetadata
 from ant_ai.core.events import FinalAnswerEvent, ToolResultEvent, UpdateEvent
 
@@ -27,7 +29,6 @@ def _client() -> A2AClient:
     return A2AClient(config=A2AConfig(endpoint="http://127.0.0.1:1/"))
 
 
-@pytest.mark.unit
 async def test_cancel_task_sends_request_and_returns_task():
     canceled = Task(
         id="task-1",
@@ -46,7 +47,6 @@ async def test_cancel_task_sends_request_and_returns_task():
     assert request.id == "task-1"
 
 
-@pytest.mark.unit
 async def test_cancel_task_wraps_transport_errors():
     """Same error contract as `send_message`: transport failures become
     `AgentClientError`."""
@@ -105,7 +105,6 @@ async def _events(*chunks: StreamResponse) -> list:
         return [ev async for ev in _client().send_message("100 EUR?")]
 
 
-@pytest.mark.unit
 async def test_a_finished_task_answers_with_its_agent_messages():
     events = await _events(StreamResponse(task=_finished_task()))
     assert [type(e) for e in events] == [ToolResultEvent, FinalAnswerEvent]
@@ -113,7 +112,6 @@ async def test_a_finished_task_answers_with_its_agent_messages():
     assert (events[-1].task_id, events[-1].session_id) == ("task-1", "ctx-1")
 
 
-@pytest.mark.unit
 async def test_a_task_after_streamed_messages_does_not_repeat_them():
     streamed = TaskStatusUpdateEvent(
         task_id="task-1",
@@ -132,7 +130,6 @@ async def test_a_task_after_streamed_messages_does_not_repeat_them():
     assert [type(e) for e in events] == [FinalAnswerEvent, ToolResultEvent]
 
 
-@pytest.mark.unit
 async def test_a_peer_without_event_metadata_still_gives_its_answer():
     task = Task(
         id="task-1",
@@ -146,7 +143,6 @@ async def test_a_peer_without_event_metadata_still_gives_its_answer():
     assert isinstance(event, FinalAnswerEvent) and event.content == "94 CHF"
 
 
-@pytest.mark.unit
 async def test_an_ant_ai_task_without_an_answer_gets_no_made_up_one():
     task = Task(
         id="task-1",
@@ -158,3 +154,43 @@ async def test_an_ant_ai_task_without_an_answer_gets_no_made_up_one():
     )
     events = await _events(StreamResponse(task=task))
     assert [type(e) for e in events] == [ToolResultEvent]
+
+
+# -- configuration and connection failures -------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("timeout", "expected"),
+    [
+        (5, Timeout(5.0)),
+        (2.5, Timeout(2.5)),
+        ((1, 2, 3, 4), Timeout((1, 2, 3, 4))),
+        (
+            {"connect": 1, "read": None, "write": 2, "pool": 3},
+            Timeout(1, read=None, write=2, pool=3),
+        ),
+        (Timeout(7), Timeout(7)),
+    ],
+    ids=["int", "float", "tuple", "dict", "timeout"],
+)
+def test_config_accepts_every_timeout_form(timeout, expected):
+    assert A2AConfig(endpoint="http://x/", timeout=timeout).timeout == expected
+
+
+def test_config_refuses_an_unknown_timeout():
+    with pytest.raises(TypeError, match="Invalid timeout value: 'soon'"):
+        A2AConfig(endpoint="http://x/", timeout="soon")
+
+
+@pytest.mark.parametrize(
+    "connect",
+    [
+        lambda config: A2AClient(config=config).get_agent_card(),
+        lambda config: A2AAgentTool.connect(config),
+    ],
+    ids=["client", "agent-tool"],
+)
+async def test_an_unreachable_agent_is_reported_as_a_client_error(connect):
+    config = A2AConfig(endpoint="http://127.0.0.1:1/", timeout=2)
+    with pytest.raises(AgentClientError, match="Failed to resolve AgentCard"):
+        await connect(config)
