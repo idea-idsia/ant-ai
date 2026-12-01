@@ -90,5 +90,4 @@ jobs:
                   git add pyproject.toml uv.lock
                   git commit -m "chore(release): bump version to v$NEW"
                   git tag "v$NEW"
-                  git push origin HEAD:main
-                  git push origin "v$NEW"
+                  git push --atomic origin HEAD:main "v$NEW"
