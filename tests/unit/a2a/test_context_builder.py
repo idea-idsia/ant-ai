@@ -177,3 +177,14 @@ async def test_a_long_chain_comes_back_in_order():
     collected = await _collect(turns, ["t-1499"])
 
     assert collected == [f"t-{i}" for i in range(1500)]
+
+
+@pytest.mark.unit
+async def test_unrelated_references_keep_the_caller_order():
+    turns = [_turn("t-a", []), _turn("t-b", []), _turn("t-merge", ["t-b", "t-a"])]
+
+    assert await _collect(turns, ["t-merge", "t-a", "t-b"]) == [
+        "t-a",
+        "t-b",
+        "t-merge",
+    ]

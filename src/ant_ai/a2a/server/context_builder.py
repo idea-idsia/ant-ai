@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterator, Sequence
+import heapq
+from collections.abc import Sequence
 from typing import override
 
 from a2a.server.agent_execution import (
@@ -171,25 +172,28 @@ def _in_conversation_order(tasks: list[Task], initial_ids: Sequence[str]) -> lis
 
     A message can only reference a task that already exists, so this is the order of
     the conversation, whether each turn references the turn before it or every
-    earlier turn. Iterative, so a long chain of turns cannot exhaust the stack.
+    earlier turn. Ties go to `initial_ids` order, then to the order of collection.
     """
     by_id: dict[str, Task] = {task.id: task for task in tasks}
+    rank: dict[str, int] = {}
+    for tid in [*initial_ids, *by_id]:
+        if tid in by_id:
+            rank.setdefault(tid, len(rank))
+    referenced_by: dict[str, list[str]] = {tid: [] for tid in by_id}
+    pending: dict[str, int] = {}
+    for tid, task in by_id.items():
+        refs: set[str] = {r for r in _referenced_ids(task) if r in by_id and r != tid}
+        pending[tid] = len(refs)
+        for ref in refs:
+            referenced_by[ref].append(tid)
+    ready: list[tuple[int, str]] = [(rank[t], t) for t, n in pending.items() if n == 0]
+    heapq.heapify(ready)
     ordered: list[Task] = []
-    placed: set[str] = set()
-    for root in initial_ids:
-        if root in placed or root not in by_id:
-            continue
-        placed.add(root)
-        stack: list[tuple[str, Iterator[str]]] = [
-            (root, iter(_referenced_ids(by_id[root])))
-        ]
-        while stack:
-            task_id, references = stack[-1]
-            reference: str | None = next(references, None)
-            if reference is None:
-                stack.pop()
-                ordered.append(by_id[task_id])
-            elif reference not in placed and reference in by_id:
-                placed.add(reference)
-                stack.append((reference, iter(_referenced_ids(by_id[reference]))))
+    while ready:
+        _, tid = heapq.heappop(ready)
+        ordered.append(by_id[tid])
+        for later in referenced_by[tid]:
+            pending[later] -= 1
+            if pending[later] == 0:
+                heapq.heappush(ready, (rank[later], later))
     return ordered
