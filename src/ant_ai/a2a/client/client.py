@@ -1,13 +1,20 @@
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator, Generator
+from collections.abc import AsyncGenerator, AsyncIterator, Generator
 from contextlib import contextmanager
 from uuid import uuid4
 
 from a2a.client import Client
 from a2a.client.errors import A2AClientTimeoutError
 from a2a.helpers import new_text_message
-from a2a.types import AgentCard, CancelTaskRequest, Message, Role, SendMessageRequest
+from a2a.types import (
+    AgentCard,
+    CancelTaskRequest,
+    Message,
+    Role,
+    SendMessageRequest,
+    StreamResponse,
+)
 from a2a.types.a2a_pb2 import Task
 
 from ant_ai.a2a.client.config import A2AConfig
@@ -87,10 +94,16 @@ class A2AClient:
             request.metadata.update(request_metadata)
 
         reader = ResponseReader()
-        with _client_errors():
-            async for chunk in client.send_message(request):
-                for ev in reader.read(chunk):
-                    yield ev
+        chunks: AsyncIterator[StreamResponse] = client.send_message(request)
+        try:
+            with _client_errors():
+                async for chunk in chunks:
+                    for ev in reader.read(chunk):
+                        yield ev
+        finally:
+            # A caller that stops early closes the request now.
+            if isinstance(chunks, AsyncGenerator):
+                await chunks.aclose()
 
     async def cancel_task(self, task_id: str) -> Task:
         """Ask the agent to cancel a running task and return its final state.

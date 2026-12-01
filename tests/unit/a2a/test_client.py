@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import aclosing
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -270,6 +271,41 @@ async def test_an_ant_ai_stream_without_an_answer_gets_no_made_up_one():
         StreamResponse(status_update=working), _status(TaskState.TASK_STATE_COMPLETED)
     )
     assert [type(e) for e in events] == [ToolResultEvent]
+
+
+async def test_a_status_after_an_ant_ai_task_is_not_its_answer():
+    task = Task(
+        id="task-1",
+        context_id="ctx-1",
+        status=TaskStatus(state=TaskState.TASK_STATE_WORKING),
+    )
+    task.history.append(
+        _agent_message("m1", ToolResultEvent(content="100 EUR = 94 CHF"))
+    )
+    events = await _events(
+        StreamResponse(task=task),
+        _status(TaskState.TASK_STATE_COMPLETED, _plain_message("Done.")),
+    )
+    assert [type(e) for e in events] == [ToolResultEvent]
+
+
+async def test_stopping_early_closes_the_request():
+    closed: list[bool] = []
+
+    async def stream(_request):
+        try:
+            yield StreamResponse(message=_plain_message("94 CHF"))
+            yield StreamResponse(message=_plain_message("more"))
+        finally:
+            closed.append(True)
+
+    sdk_client = AsyncMock()
+    sdk_client.send_message = stream
+    with patch.object(A2AConnection, "open", return_value=sdk_client):
+        async with aclosing(_client().send_message("100 EUR?")) as events:
+            async for _ in events:
+                break
+    assert closed == [True]
 
 
 # -- configuration and connection failures -------------------------------------
