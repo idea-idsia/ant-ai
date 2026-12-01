@@ -5,12 +5,14 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from a2a.client.errors import A2AClientError
 from a2a.types import (
+    Artifact,
     CancelTaskRequest,
     Message,
     Part,
     Role,
     StreamResponse,
     Task,
+    TaskArtifactUpdateEvent,
     TaskState,
     TaskStatus,
     TaskStatusUpdateEvent,
@@ -153,6 +155,78 @@ async def test_an_ant_ai_task_without_an_answer_gets_no_made_up_one():
         _agent_message("m1", ToolResultEvent(content="100 EUR = 94 CHF"))
     )
     events = await _events(StreamResponse(task=task))
+    assert [type(e) for e in events] == [ToolResultEvent]
+
+
+def _status(state, message: Message | None = None) -> StreamResponse:
+    return StreamResponse(
+        status_update=TaskStatusUpdateEvent(
+            task_id="task-1",
+            context_id="ctx-1",
+            status=TaskStatus(state=state, message=message),
+        )
+    )
+
+
+def _plain_artifact(text: str, *, append: bool) -> StreamResponse:
+    return StreamResponse(
+        artifact_update=TaskArtifactUpdateEvent(
+            task_id="task-1",
+            context_id="ctx-1",
+            artifact=Artifact(artifact_id="a1", parts=[Part(text=text)]),
+            append=append,
+        )
+    )
+
+
+def _plain_message(text: str) -> Message:
+    return Message(role=Role.ROLE_AGENT, message_id="p", parts=[Part(text=text)])
+
+
+@pytest.mark.parametrize(
+    "chunks",
+    [
+        [
+            _status(TaskState.TASK_STATE_WORKING),
+            _plain_artifact("94 ", append=False),
+            _plain_artifact("CHF", append=True),
+            _status(TaskState.TASK_STATE_COMPLETED),
+        ],
+        [
+            _status(TaskState.TASK_STATE_WORKING),
+            _status(TaskState.TASK_STATE_COMPLETED, _plain_message("94 CHF")),
+        ],
+        [StreamResponse(message=_plain_message("94 CHF"))],
+    ],
+    ids=["artifacts", "status-message", "message"],
+)
+async def test_a_streaming_peer_without_event_metadata_still_gives_its_answer(chunks):
+    events = await _events(*chunks)
+    answers = [e for e in events if isinstance(e, FinalAnswerEvent)]
+    assert [a.content for a in answers] == ["94 CHF"]
+
+
+async def test_a_plain_peers_progress_is_not_its_answer():
+    events = await _events(
+        _status(TaskState.TASK_STATE_WORKING, _plain_message("Searching flights...")),
+        _status(TaskState.TASK_STATE_COMPLETED),
+    )
+    assert not [e for e in events if isinstance(e, FinalAnswerEvent)]
+
+
+async def test_an_ant_ai_stream_without_an_answer_gets_no_made_up_one():
+    working = TaskStatusUpdateEvent(
+        task_id="task-1",
+        context_id="ctx-1",
+        status=TaskStatus(
+            state=TaskState.TASK_STATE_WORKING,
+            message=_agent_message("m1", ToolResultEvent(content="100 EUR = 94 CHF")),
+        ),
+    )
+    working.metadata.update(working.status.message.metadata)
+    events = await _events(
+        StreamResponse(status_update=working), _status(TaskState.TASK_STATE_COMPLETED)
+    )
     assert [type(e) for e in events] == [ToolResultEvent]
 
 

@@ -1,9 +1,15 @@
 from __future__ import annotations
 
-from a2a.types import Message, StreamResponse, TaskState
-from a2a.types.a2a_pb2 import Task, TaskArtifactUpdateEvent, TaskStatusUpdateEvent
+from a2a.helpers import get_message_text, get_text_parts
+from a2a.types import Message, Role, StreamResponse, TaskState
+from a2a.types.a2a_pb2 import (
+    Task,
+    TaskArtifactUpdateEvent,
+    TaskStatus,
+    TaskStatusUpdateEvent,
+)
 
-from ant_ai.a2a.protocol import A2AToEvent
+from ant_ai.a2a.protocol import A2AToEvent, carries_event
 from ant_ai.core.events import BaseEvent, FinalAnswerEvent
 
 type _Update = Message | TaskStatusUpdateEvent | TaskArtifactUpdateEvent
@@ -18,6 +24,10 @@ class ResponseReader:
         # stream repeats them in its history.
         self._seen: set[str] = set()
         self._answered: bool = False
+        # Whether the peer sends ant-ai event metadata; until it does, its
+        # artifacts' text, by id, may be its answer.
+        self._extended: bool = False
+        self._artifacts: dict[str, str] = {}
 
     def read(self, chunk: StreamResponse) -> list[BaseEvent]:
         """The events a response carries that were not received before."""
@@ -37,7 +47,14 @@ class ResponseReader:
         if raw is None:
             return []
         ev: BaseEvent | None = self._translator.translate(raw)
-        return [ev] if ev is not None else []
+        events: list[BaseEvent] = [ev] if ev is not None else []
+        if not self._extended:
+            # A plain artifact still translates, to a best-effort delta.
+            self._extended = ev is not None and (
+                not isinstance(raw, TaskArtifactUpdateEvent)
+                or carries_event(raw.artifact.metadata)
+            )
+        return events if self._extended else events + self._plain_events(raw)
 
     def _update(self, chunk: StreamResponse) -> _Update | None:
         if chunk.HasField("status_update"):
@@ -51,6 +68,37 @@ class ResponseReader:
         if chunk.HasField("artifact_update"):
             return chunk.artifact_update
         return None
+
+    def _plain_events(self, raw: _Update) -> list[BaseEvent]:
+        """The events of a peer that sends no ant-ai event metadata: its answer
+        (its artifacts' text, else its final message's) once its task completes."""
+        match raw:
+            case TaskArtifactUpdateEvent():
+                text = "".join(get_text_parts(raw.artifact.parts))
+                prior = self._artifacts.get(raw.artifact.artifact_id, "")
+                self._artifacts[raw.artifact.artifact_id] = (
+                    prior + text if raw.append else text
+                )
+                return []
+            case Message() if raw.role == Role.ROLE_AGENT:
+                # A message alone is the peer's whole reply.
+                return self._answer(get_message_text(raw), raw.task_id, raw.context_id)
+            case TaskStatusUpdateEvent() if (
+                raw.status.state == TaskState.TASK_STATE_COMPLETED
+            ):
+                return self._answer(
+                    _status_text(raw.status), raw.task_id, raw.context_id
+                )
+            case _:
+                return []
+
+    def _answer(self, reply: str, task_id: str, context_id: str) -> list[BaseEvent]:
+        if self._answered:
+            return []
+        text: str = "".join(self._artifacts.values()) or reply
+        if not text:
+            return []
+        return [FinalAnswerEvent(content=text, task_id=task_id, session_id=context_id)]
 
     def _task_events(self, task: Task) -> list[BaseEvent]:
         """A task's events not yet received, plus its answer as a final answer when
@@ -71,3 +119,9 @@ class ResponseReader:
                     )
                 )
         return events
+
+
+def _status_text(status: TaskStatus) -> str:
+    if not status.HasField("message") or status.message.role != Role.ROLE_AGENT:
+        return ""
+    return get_message_text(status.message)

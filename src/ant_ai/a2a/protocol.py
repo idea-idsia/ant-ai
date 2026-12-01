@@ -78,6 +78,11 @@ def metadata_value(metadata: Any, key: str, legacy_key: str) -> Any:
     return md.get(key, md.get(legacy_key))
 
 
+def carries_event(metadata: Any) -> bool:
+    """Whether A2A `metadata` holds an ant-ai event."""
+    return metadata_value(metadata, EVENT_KEY, LEGACY_EVENT_KEY) is not None
+
+
 def with_extension(card: AgentCard) -> AgentCard:
     """`card`, declaring the ant-ai extension if it does not already.
 
