@@ -18,7 +18,7 @@ jobs:
                   persist-credentials: false
 
             # No cache: the released build must not depend on what other runs stored.
-            - uses: astral-sh/setup-uv@v10.3.3
+            - uses: astral-sh/setup-uv@v10.4.0
               with:
                   enable-cache: false
 

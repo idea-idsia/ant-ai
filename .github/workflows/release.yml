@@ -63,7 +63,7 @@ jobs:
                   ref: ${{ github.event.workflow_run.head_sha || 'main' }}
                   token: ${{ secrets.RELEASE_PAT }}
 
-            - uses: astral-sh/setup-uv@v10.3.3
+            - uses: astral-sh/setup-uv@v10.4.0
               if: steps.bump.outputs.type
               with:
                   python-version: "3.14"
