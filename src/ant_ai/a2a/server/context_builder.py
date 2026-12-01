@@ -1,8 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-import heapq
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from typing import override
 
 from a2a.server.agent_execution import (
@@ -179,21 +178,25 @@ def _in_conversation_order(tasks: list[Task], initial_ids: Sequence[str]) -> lis
     for tid in [*initial_ids, *by_id]:
         if tid in by_id:
             rank.setdefault(tid, len(rank))
-    referenced_by: dict[str, list[str]] = {tid: [] for tid in by_id}
-    pending: dict[str, int] = {}
-    for tid, task in by_id.items():
-        refs: set[str] = {r for r in _referenced_ids(task) if r in by_id and r != tid}
-        pending[tid] = len(refs)
-        for ref in refs:
-            referenced_by[ref].append(tid)
-    ready: list[tuple[int, str]] = [(rank[t], t) for t, n in pending.items() if n == 0]
-    heapq.heapify(ready)
+
+    def references(tid: str) -> Iterator[str]:
+        refs: set[str] = {r for r in _referenced_ids(by_id[tid]) if r in by_id}
+        return iter(sorted(refs, key=rank.__getitem__))
+
     ordered: list[Task] = []
-    while ready:
-        _, tid = heapq.heappop(ready)
-        ordered.append(by_id[tid])
-        for later in referenced_by[tid]:
-            pending[later] -= 1
-            if pending[later] == 0:
-                heapq.heappush(ready, (rank[later], later))
+    placed: set[str] = set()
+    for root in sorted(rank, key=rank.__getitem__):
+        if root in placed:
+            continue
+        placed.add(root)
+        stack: list[tuple[str, Iterator[str]]] = [(root, references(root))]
+        while stack:
+            tid, refs = stack[-1]
+            ref: str | None = next((r for r in refs if r not in placed), None)
+            if ref is None:
+                stack.pop()
+                ordered.append(by_id[tid])
+            else:
+                placed.add(ref)
+                stack.append((ref, references(ref)))
     return ordered

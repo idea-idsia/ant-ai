@@ -188,3 +188,17 @@ async def test_unrelated_references_keep_the_caller_order():
         "t-b",
         "t-merge",
     ]
+
+
+@pytest.mark.unit
+async def test_references_of_an_earlier_task_come_before_a_later_task():
+    turns = [_turn("t-x", []), _turn("t-a", ["t-x"]), _turn("t-b", [])]
+
+    assert await _collect(turns, ["t-a", "t-b"]) == ["t-x", "t-a", "t-b"]
+
+
+@pytest.mark.unit
+async def test_tasks_referencing_each_other_are_all_kept():
+    turns = [_turn("t-1", ["t-2"]), _turn("t-2", ["t-1"]), _turn("t-3", ["t-2"])]
+
+    assert await _collect(turns, ["t-3"]) == ["t-1", "t-2", "t-3"]
