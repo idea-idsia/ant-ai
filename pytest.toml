@@ -1,7 +1,7 @@
 [pytest]
 asyncio_mode = "auto"
 pythonpath = ["."]
-addopts = ["-ra", "--strict-markers", "--dist=loadgroup"]
+addopts = ["-ra", "--strict-markers", "--dist=loadgroup", "--maxprocesses=4"]
 
 filterwarnings = [
     "ignore:::litellm",
