@@ -156,6 +156,8 @@ http://quality-agent:9003/
 
 If the target agent [asks for clarification](../single-agent/index.md#asking-the-user-for-input), its task stays `input-required` and the call fails with the question, as for a local subagent: the source agent's model answers it from what it knows, or asks the user itself. The next call to the same collaborator in that session continues the waiting task (it sends the task's `task_id`, as A2A specifies), so the target agent resumes with its own history and reads the new message as the answer.
 
+The target agent rebuilds each request's history from its conversation, the A2A `contextId`: the earlier tasks of that context that are no longer running, oldest first, plus any tasks the message names in `referenceTaskIds`. `A2AAgentTool` sends the caller's session as the `contextId`, so a collaborator remembers the earlier calls of the same session. To start a separate conversation, or a branch of one, send a new `contextId` and reference the tasks it should build on.
+
 Agents exchange their events (tool calls, results, answers, questions) as metadata defined by the [ant-ai A2A extension](a2a-extension.md), which every ant-ai server declares in its card.
 
 See [Architecture](../architecture/index.md) for the full event-streaming sequence diagram, and [Streaming](../single-agent/streaming.md#over-a2a) for how live token deltas are forwarded (or not) between agents in a colony.

@@ -1,4 +1,4 @@
-"""What the model sees on each A2A turn: history rebuilt from referenced tasks."""
+"""What the model sees on each A2A turn: history rebuilt from the context and referenced tasks."""
 
 from __future__ import annotations
 
@@ -78,37 +78,38 @@ def _recording(scripted_llm, reply=None) -> list[list]:
 
 
 async def _chain(
-    client: A2AClient, ctx: str, *questions: str, reference_all: bool = False
+    client: A2AClient, ctx: str, *questions: str, references: str = "previous"
 ) -> list[str]:
     """Send `questions` as one conversation, each turn referencing the previous
-    (or, with `reference_all`, every earlier turn oldest first)."""
+    one (`"previous"`), every earlier turn oldest first (`"all"`), or none
+    (`"none"`)."""
     task_ids: list[str] = []
     for question in questions:
-        references = task_ids if reference_all else task_ids[-1:]
+        refs = {"previous": task_ids[-1:], "all": task_ids, "none": []}[references]
         _, task_id = await _send_turn(
             client,
             question,
             context_id=ctx,
-            reference_task_ids=list(references) or None,
+            reference_task_ids=list(refs) or None,
         )
         task_ids.append(task_id)
     return task_ids
 
 
-# --- references -----------------------------------------------------------------
+# --- context and references -----------------------------------------------------
 
 
 @pytest.mark.parametrize(
-    "reference_all", [False, True], ids=["previous-turn", "every-earlier-turn"]
+    "references",
+    ["none", "previous", "all"],
+    ids=["context-only", "previous-turn", "every-earlier-turn"],
 )
-async def test_each_turn_sees_the_whole_chain_in_order(
-    single_agent_hive, scripted_llm, reference_all
+async def test_each_turn_sees_the_whole_conversation_in_order(
+    single_agent_hive, scripted_llm, references
 ):
     seen = _recording(scripted_llm)
     async with a2a_client(single_agent_hive["port"]) as client:
-        await _chain(
-            client, str(uuid4()), "Q1", "Q2", "Q3", reference_all=reference_all
-        )
+        await _chain(client, str(uuid4()), "Q1", "Q2", "Q3", references=references)
 
     assert [len(s) for s in seen] == [2, 4, 6]
     assert _transcript(seen[2]) == [
@@ -121,42 +122,49 @@ async def test_each_turn_sees_the_whole_chain_in_order(
     ]
 
 
-@pytest.mark.parametrize(
-    "reference",
-    [None, "unknown-task"],
-    ids=["same-context-no-reference", "unknown-reference"],
-)
-async def test_without_a_valid_reference_a_turn_starts_fresh(
-    single_agent_hive, scripted_llm, reference
-):
+async def test_a_new_context_starts_fresh(single_agent_hive, scripted_llm):
     seen = _recording(scripted_llm)
-    ctx = str(uuid4())
     async with a2a_client(single_agent_hive["port"]) as client:
-        await _chain(client, ctx, "Earlier turn one.", "Earlier turn two.")
-        await _send_turn(
-            client,
-            "New question.",
-            context_id=ctx,
-            reference_task_ids=[reference] if reference else None,
-        )
+        await _chain(client, str(uuid4()), "Earlier turn one.", "Earlier turn two.")
+        await _send_turn(client, "New question.", context_id=str(uuid4()))
 
     assert _transcript(seen[-1]) == [SYSTEM, ("user", "New question.")]
 
 
-async def test_a_shared_ancestor_is_included_once_when_branches_merge(
-    single_agent_hive, scripted_llm
-):
+async def test_an_unknown_reference_is_ignored(single_agent_hive, scripted_llm):
     seen = _recording(scripted_llm)
     ctx = str(uuid4())
     async with a2a_client(single_agent_hive["port"]) as client:
-        _, a = await _send_turn(client, "Ancestor.", context_id=ctx)
+        await _send_turn(client, "Earlier turn.", context_id=ctx)
+        await _send_turn(
+            client, "New question.", context_id=ctx, reference_task_ids=["unknown"]
+        )
+
+    assert _transcript(seen[-1]) == [
+        SYSTEM,
+        ("user", "Earlier turn."),
+        ("assistant", "Reply 1."),
+        ("user", "New question."),
+    ]
+
+
+async def test_branches_in_their_own_contexts_stay_apart_until_merged(
+    single_agent_hive, scripted_llm
+):
+    seen = _recording(scripted_llm)
+    async with a2a_client(single_agent_hive["port"]) as client:
+        _, a = await _send_turn(client, "Ancestor.", context_id=str(uuid4()))
         _, b = await _send_turn(
-            client, "Branch B.", context_id=ctx, reference_task_ids=[a]
+            client, "Branch B.", context_id=str(uuid4()), reference_task_ids=[a]
         )
         _, c = await _send_turn(
-            client, "Branch C.", context_id=ctx, reference_task_ids=[a]
+            client, "Branch C.", context_id=str(uuid4()), reference_task_ids=[a]
         )
-        await _send_turn(client, "Merge.", context_id=ctx, reference_task_ids=[b, c])
+        await _send_turn(
+            client, "Merge.", context_id=str(uuid4()), reference_task_ids=[b, c]
+        )
+
+    assert "Branch B." not in _all_text(seen[2])
 
     assert _transcript(seen[3]) == [
         SYSTEM,
@@ -327,7 +335,10 @@ class _SummaryLLM:
         return SimpleNamespace(message=Message(role="assistant", content="SUMMARY"))
 
 
-async def test_compression_keeps_the_history_bounded_across_turns(scripted_llm):
+@pytest.mark.parametrize("references", ["none", "previous"])
+async def test_compression_keeps_the_history_bounded_across_turns(
+    scripted_llm, references
+):
     seen = _recording(scripted_llm)
     hook = HistoryCompressionHook(llm=_SummaryLLM(), max_messages=4, keep_last=2)
     colony, _, sock = make_colony(hooks=[hook])
@@ -335,7 +346,12 @@ async def test_compression_keeps_the_history_bounded_across_turns(scripted_llm):
         serving(colony.asgi(agent_name="sticky"), sock) as port,
         a2a_client(port) as client,
     ):
-        await _chain(client, str(uuid4()), *[f"Turn {n}." for n in range(8)])
+        await _chain(
+            client,
+            str(uuid4()),
+            *[f"Turn {n}." for n in range(8)],
+            references=references,
+        )
 
     counts = [len(s) for s in seen]
     assert max(counts) <= 6, counts

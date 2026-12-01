@@ -29,25 +29,30 @@ async def forward_events(
 ) -> None:
     """Apply a workflow's events to its A2A task, with `session_id` as the ambient session.
 
-    A run that asked a question keeps its task `input-required`: its
-    `CompletedEvent` is not applied, so the answer continues the task. Its
-    `answer` is dropped when the last final answer already said it.
+    A run that asked a question keeps its task `input-required`: its questions
+    are applied last, once the run is over, so no later update sets the task
+    back to working, and its `CompletedEvent` is not applied, so the answer
+    continues the task. A run's `answer` is dropped when the last final answer
+    already said it.
     """
     token: Token[str] = current_session_id.set(session_id)
-    asked: bool = False
+    questions: list[ClarificationNeededEvent] = []
     last_answer: str | None = None
     try:
         async for event in observe_workflow(events):
             if isinstance(event, ClarificationNeededEvent):
-                asked = True
+                questions.append(event)
+                continue
             if isinstance(event, FinalAnswerEvent):
                 last_answer = event.content
             if isinstance(event, CompletedEvent):
                 await persist_compression_checkpoint(state, updater)
-                if asked:
+                if questions:
                     continue
                 if event.answer is not None and event.answer == last_answer:
                     event = event.model_copy(update={"answer": None})
             await apply(event, updater)
+        for question in questions:
+            await apply(question, updater)
     finally:
         current_session_id.reset(token)
