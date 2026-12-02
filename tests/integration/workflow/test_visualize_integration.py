@@ -15,7 +15,7 @@ pytestmark = pytest.mark.graphviz
     ("fmt", "suffix", "magic"),
     [
         ("png", ".png", b"\x89PNG"),
-        ("jpg", ".jpeg", b"\xff\xd8\xff"),
+        ("jpg", ".jpg", b"\xff\xd8\xff"),
         ("pdf", ".pdf", b"%PDF"),
         ("svg", ".svg", b"<?xml"),
     ],
