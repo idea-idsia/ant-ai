@@ -152,7 +152,7 @@ class ACPAdapter(ACPAgentDefaults):
         self, session_id: str, **kwargs: Any
     ) -> CloseSessionResponse | None:
         self._turns.cancel(session_id)
-        self._sessions.drop(session_id)
+        await self._sessions.drop(session_id)
         self._commands.sent.discard(session_id)
         return None
 
@@ -160,7 +160,7 @@ class ACPAdapter(ACPAgentDefaults):
         self, session_id: str, **kwargs: Any
     ) -> DeleteSessionResponse:
         self._commands.sent.discard(session_id)
-        return self._sessions.delete(session_id)
+        return await self._sessions.delete(session_id)
 
     async def cancel(self, session_id: str, **kwargs: Any) -> None:
         self._turns.cancel(session_id)

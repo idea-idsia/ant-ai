@@ -20,7 +20,7 @@ from acp.schema import (
 )
 from loguru import logger
 
-from ant_ai.tools.tool import mcp_tools_from_url
+from ant_ai.tools.tool import MCPStdioServer, mcp_tools_from_url
 
 if TYPE_CHECKING:
     from ant_ai.agent.agent import Agent
@@ -47,12 +47,19 @@ def _headers(srv: HttpMcpServer | SseMcpServer) -> dict[str, str]:
     return {name: ", ".join(vals) for name, vals in values.items()}
 
 
-async def _server_tools(srv: McpServer) -> list[Tool]:
+async def _server_tools(
+    srv: McpServer, cwd: str, started: list[MCPStdioServer]
+) -> list[Tool]:
     if isinstance(srv, SseMcpServer):
         return await mcp_tools_from_url(srv.url, headers=_headers(srv), transport="sse")
     if isinstance(srv, HttpMcpServer):
         return await mcp_tools_from_url(srv.url, headers=_headers(srv))
-    # stdio and acp transports: subprocess / client-side management out of scope
+    if isinstance(srv, McpServerStdio):
+        env: dict[str, str] = {e.name: e.value for e in srv.env or []}
+        server = MCPStdioServer(srv.command, srv.args, env=env, cwd=cwd)
+        started.append(server)
+        return await server.open()
+    # MCP over ACP is not advertised in `mcp_capabilities`.
     logger.warning(
         "acp: MCP server '{}' ({}) is not supported; its tools are skipped",
         srv.name,
@@ -61,13 +68,28 @@ async def _server_tools(srv: McpServer) -> list[Tool]:
     return []
 
 
-async def with_mcp_tools(agent: Agent, mcp_servers: McpServers) -> Agent:
-    """Return `agent` extended with the tools of the session's MCP servers."""
+async def _close(servers: list[MCPStdioServer]) -> None:
+    for server in servers:
+        await server.close()
+
+
+async def with_mcp_tools(
+    agent: Agent, mcp_servers: McpServers, cwd: str
+) -> tuple[Agent, list[MCPStdioServer]]:
+    """Return `agent` extended with the tools of the session's MCP servers.
+
+    Also returns the stdio servers started for it, which the caller must close.
+    """
     extra_tools: list[Tool] = []
-    for srv in mcp_servers or []:
-        extra_tools.extend(await _server_tools(srv))
+    started: list[MCPStdioServer] = []
+    try:
+        for srv in mcp_servers or []:
+            extra_tools.extend(await _server_tools(srv, cwd, started))
+    except BaseException:
+        await _close(started)
+        raise
     if not extra_tools:
-        return agent
+        return agent, started
     # Not model_copy: it skips validators, so the copy would keep
     # the base agent's registry and loop.
     session_agent: Agent = agent.model_validate(
@@ -79,7 +101,7 @@ async def with_mcp_tools(agent: Agent, mcp_servers: McpServers) -> Agent:
     for tool in agent.registry.tools:
         if tool.name not in known:
             session_agent.add_tool(tool)
-    return session_agent
+    return session_agent, started
 
 
 class ACPSessions:
@@ -91,6 +113,8 @@ class ACPSessions:
         self.agents: dict[str, Agent] = {}
         self.cwds: dict[str, str] = {}
         self.updated: dict[str, str] = {}
+        # A fork without MCP servers of its own shares its parent's processes.
+        self.stdio: dict[str, list[MCPStdioServer]] = {}
         self.permissions: dict[str, dict[str, PermissionOptionKind]] = {}
 
     def agent(self, session_id: str) -> Agent:
@@ -108,24 +132,40 @@ class ACPSessions:
     def touch(self, session_id: str) -> None:
         self.updated[session_id] = _now()
 
-    def _add(self, cwd: str, agent: Agent, history: list[BaseMessage]) -> str:
+    def _add(
+        self,
+        cwd: str,
+        agent: Agent,
+        history: list[BaseMessage],
+        stdio: list[MCPStdioServer],
+    ) -> str:
         session_id = str(uuid.uuid4())
         self.histories[session_id] = history
         self.cwds[session_id] = cwd
         self.agents[session_id] = agent
+        self.stdio[session_id] = stdio
         self.touch(session_id)
         return session_id
 
+    async def _release(self, servers: list[MCPStdioServer]) -> None:
+        """Stop the stdio servers no session uses any more."""
+        in_use = {id(s) for held in self.stdio.values() for s in held}
+        await _close([s for s in servers if id(s) not in in_use])
+
     async def new(self, cwd: str, mcp_servers: McpServers) -> NewSessionResponse:
         logger.debug("acp: new_session cwd='{}'", cwd)
-        agent: Agent = await with_mcp_tools(self.base_agent, mcp_servers)
-        return NewSessionResponse(session_id=self._add(cwd, agent, []))
+        agent, stdio = await with_mcp_tools(self.base_agent, mcp_servers, cwd)
+        return NewSessionResponse(session_id=self._add(cwd, agent, [], stdio))
 
     async def reopen(self, session_id: str, cwd: str, mcp_servers: McpServers) -> None:
         """Take the cwd and MCP servers a `session/load` or `session/resume` sends."""
         self.require(session_id)
         if mcp_servers:
-            self.agents[session_id] = await with_mcp_tools(self.base_agent, mcp_servers)
+            agent, stdio = await with_mcp_tools(self.base_agent, mcp_servers, cwd)
+            self.agents[session_id] = agent
+            old: list[MCPStdioServer] = self.stdio.get(session_id, [])
+            self.stdio[session_id] = stdio
+            await self._release(old)
         self.cwds[session_id] = cwd
 
     def list_all(
@@ -149,23 +189,23 @@ class ACPSessions:
         self, session_id: str, cwd: str, mcp_servers: McpServers
     ) -> ForkSessionResponse:
         history: list[BaseMessage] = self.require(session_id)
-        agent: Agent = (
-            await with_mcp_tools(self.base_agent, mcp_servers)
-            if mcp_servers
-            else self.agent(session_id)
-        )
-        new_id: str = self._add(cwd, agent, list(history))
+        if mcp_servers:
+            agent, stdio = await with_mcp_tools(self.base_agent, mcp_servers, cwd)
+        else:
+            agent, stdio = self.agent(session_id), list(self.stdio.get(session_id, []))
+        new_id: str = self._add(cwd, agent, list(history), stdio)
         self.permissions[new_id] = dict(self.permissions.get(session_id, {}))
         return ForkSessionResponse(session_id=new_id)
 
-    def drop(self, session_id: str) -> None:
+    async def drop(self, session_id: str) -> None:
+        await self._release(self.stdio.pop(session_id, []))
         self.histories.pop(session_id, None)
         self.agents.pop(session_id, None)
         self.cwds.pop(session_id, None)
         self.updated.pop(session_id, None)
         self.permissions.pop(session_id, None)
 
-    def delete(self, session_id: str) -> DeleteSessionResponse:
+    async def delete(self, session_id: str) -> DeleteSessionResponse:
         # Sessions live only in memory, so deleting one is the same as closing it.
-        self.drop(session_id)
+        await self.drop(session_id)
         return DeleteSessionResponse()

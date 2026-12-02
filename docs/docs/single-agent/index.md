@@ -136,6 +136,17 @@ tools = await mcp_tools_from_url("http://localhost:8000/mcp", namespace="remote"
 agent = Agent(..., tools=tools)
 ```
 
+A server that runs locally over stdio is started with [`MCPStdioServer`][ant_ai.tools.tool.MCPStdioServer]. The process keeps running, and keeps its state, until you close it:
+
+```python
+from ant_ai.tools import MCPStdioServer
+
+server = MCPStdioServer("npx", ["-y", "@modelcontextprotocol/server-memory"])
+agent = Agent(..., tools=await server.open())
+...
+await server.close()
+```
+
 ### Agents as tools (subagents)
 
 An agent in the `tools` of another agent becomes one of its tools, in the same process. Each call runs the agent on a new conversation that holds only the task, so the files it reads and the tools it calls stay out of the caller's conversation: the caller sees one tool call and the final answer.

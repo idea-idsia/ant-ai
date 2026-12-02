@@ -10,6 +10,7 @@ from acp.schema import (
     AvailableCommandsUpdate,
     ClientCapabilities,
     EmbeddedResourceContentBlock,
+    EnvVariable,
     FileSystemCapabilities,
     HttpHeader,
     HttpMcpServer,
@@ -580,23 +581,88 @@ async def test_prompt_text_reaching_the_model(make_adapter, workflow, text, mode
                 {"headers": {"Authorization": "Bearer t"}, "transport": "sse"},
             ),
         ),
-        (
-            McpServerStdio(type="stdio", name="m", command="run", args=[], env=[]),
-            None,
-        ),
     ],
-    ids=["http", "http-repeated-header", "sse", "stdio-ignored"],
+    ids=["http", "http-repeated-header", "sse"],
 )
 async def test_mcp_servers_are_loaded_with_their_transport(
     adapter, mcp_loader, server, expected_call
 ):
     await adapter.new_session(cwd="/tmp", mcp_servers=[server])
 
-    if expected_call is None:
-        mcp_loader.assert_not_awaited()
-    else:
-        args, kwargs = expected_call
-        mcp_loader.assert_awaited_once_with(*args, **kwargs)
+    args, kwargs = expected_call
+    mcp_loader.assert_awaited_once_with(*args, **kwargs)
+
+
+class FakeStdioServer:
+    def __init__(self, command, args=None, *, env=None, cwd=None) -> None:
+        self.spawned = (command, args, env, cwd)
+        self.open = AsyncMock(return_value=[])
+        self.close = AsyncMock()
+
+
+@pytest.fixture
+def stdio_servers(monkeypatch) -> list[FakeStdioServer]:
+    started: list[FakeStdioServer] = []
+
+    def spawn(*args, **kwargs) -> FakeStdioServer:
+        started.append(FakeStdioServer(*args, **kwargs))
+        return started[-1]
+
+    monkeypatch.setattr(sessions_mod, "MCPStdioServer", spawn)
+    return started
+
+
+def _stdio(command: str = "run") -> McpServerStdio:
+    return McpServerStdio(
+        type="stdio",
+        name="m",
+        command=command,
+        args=["--flag"],
+        env=[EnvVariable(name="TOKEN", value="t")],
+    )
+
+
+async def test_stdio_mcp_server_runs_in_the_session_cwd(adapter, stdio_servers):
+    await new_session(adapter, cwd="/project", mcp_servers=[_stdio()])
+
+    [server] = stdio_servers
+    assert server.spawned == ("run", ["--flag"], {"TOKEN": "t"}, "/project")
+    server.open.assert_awaited_once()
+
+
+async def test_stdio_servers_stop_when_no_session_uses_them(adapter, stdio_servers):
+    parent = await new_session(adapter, mcp_servers=[_stdio()])
+    forked = (await adapter.fork_session(session_id=parent, cwd="/tmp")).session_id
+    [server] = stdio_servers
+
+    await adapter.close_session(session_id=parent)
+    server.close.assert_not_awaited()
+
+    await adapter.delete_session(session_id=forked)
+    server.close.assert_awaited_once()
+
+
+async def test_reloading_with_new_servers_stops_the_old_ones(adapter, stdio_servers):
+    sid = await new_session(adapter, mcp_servers=[_stdio("old")])
+
+    await adapter.load_session(cwd="/tmp", session_id=sid, mcp_servers=[_stdio("new")])
+
+    old, new = stdio_servers
+    old.close.assert_awaited_once()
+    new.close.assert_not_awaited()
+
+
+async def test_a_failed_new_session_stops_the_stdio_servers_it_started(
+    adapter, mcp_loader, stdio_servers
+):
+    mcp_loader.side_effect = ConnectionError("mcp server down")
+    http = HttpMcpServer(type="http", name="m", url="http://x/mcp", headers=[])
+
+    with pytest.raises(ConnectionError):
+        await adapter.new_session(cwd="/tmp", mcp_servers=[_stdio(), http])
+
+    stdio_servers[0].close.assert_awaited_once()
+    assert (await adapter.list_sessions()).sessions == []
 
 
 async def test_new_session_fails_when_an_mcp_server_cannot_be_loaded(
