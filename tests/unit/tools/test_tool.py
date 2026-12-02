@@ -9,8 +9,9 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
+from ant_ai.core.message import ToolCall, ToolFunction
 from ant_ai.tools.registry import ToolRegistry
-from ant_ai.tools.tool import Tool, tool
+from ant_ai.tools.tool import Tool, current_tool_call, tool
 
 
 class Color(StrEnum):
@@ -115,6 +116,20 @@ async def test_ainvoke_runs_a_sync_tool_off_the_event_loop_thread():
         return threading.get_ident()
 
     assert await where.ainvoke() != threading.get_ident()
+
+
+async def test_ainvoke_runs_a_sync_tool_with_the_callers_context():
+    call = ToolCall(id="c1", function=ToolFunction(name="seen", arguments="{}"))
+
+    @tool
+    def seen() -> ToolCall | None:
+        return current_tool_call.get()
+
+    token = current_tool_call.set(call)
+    try:
+        assert await seen.ainvoke() is call
+    finally:
+        current_tool_call.reset(token)
 
 
 class Math(Tool):
