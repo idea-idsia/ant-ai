@@ -6,6 +6,7 @@ from ant_ai.core.events import EventOrigin, FinalAnswerEvent, MaxStepsReachedEve
 from ant_ai.core.message import Message, ToolCallMessage, ToolCallResultMessage
 
 if TYPE_CHECKING:
+    from ant_ai.core.response import TokenUsage
     from ant_ai.core.result import LLMOutput, ToolOutput
     from ant_ai.core.types import State
 
@@ -34,13 +35,17 @@ def record_answer(state: State, content: str) -> None:
 
 
 def final_answer_event(
-    content: str, loop_step: int, stream_id: str | None
+    content: str,
+    loop_step: int,
+    stream_id: str | None,
+    usage: TokenUsage | None = None,
 ) -> FinalAnswerEvent:
     """The `FinalAnswerEvent` of an answer given at `loop_step`."""
     return FinalAnswerEvent(
         origin=EventOrigin(layer="agent", run_step=loop_step),
         content=content,
         stream_id=stream_id,
+        usage=usage,
     )
 
 

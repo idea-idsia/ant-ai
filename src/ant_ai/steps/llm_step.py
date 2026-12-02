@@ -6,6 +6,7 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field, SkipValidation
 
 from ant_ai.core.message import Message
+from ant_ai.core.response import TokenUsage
 from ant_ai.llm.protocol import ChatLLM
 from ant_ai.steps.llm_response import StreamedResponse, response_items
 from ant_ai.steps.tracing import generation_span
@@ -42,6 +43,18 @@ class LLMStep(BaseModel):
 
     def _build_llm_input(self, state: State) -> list[BaseMessage]:
         return [self.system_message, *state.messages]
+
+    def _token_usage(self, usage: dict | None) -> TokenUsage | None:
+        usage = usage or {}
+        input_tokens = usage.get("prompt_tokens")
+        output_tokens = usage.get("completion_tokens")
+        if input_tokens is None or output_tokens is None:
+            return None
+        return TokenUsage(
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            context_window=getattr(self.llm, "context_window", None),
+        )
 
     def _generation_span(self, llm_input: list[BaseMessage], state: State):
         return generation_span(
@@ -90,7 +103,8 @@ class LLMStep(BaseModel):
             span.update(**update_payload)
 
         reasoning = getattr(response, "reasoning", None)
-        for item in response_items(raw, tool_calls, reasoning, stream_id=None):
+        usage = self._token_usage(usage_details)
+        for item in response_items(raw, tool_calls, reasoning, None, usage):
             yield item
 
     async def stream(
@@ -119,13 +133,19 @@ class LLMStep(BaseModel):
                     yield event
             tool_calls: list[ToolCall] = response.tool_calls()
 
-            # ChatLLMStreamChunk carries no usage/model fields, unlike
-            # ChatLLMResponse, so those span attributes are unavailable here.
-            span.update(
-                output=response.raw, metadata={"tool_call_count": len(tool_calls)}
-            )
+            update_payload: dict[str, object] = {
+                "output": response.raw,
+                "metadata": {"tool_call_count": len(tool_calls)},
+            }
+            if response.usage is not None:
+                update_payload["usage"] = response.usage
+            span.update(**update_payload)
 
         for item in response_items(
-            response.raw, tool_calls, response.reasoning, stream_id=response.stream_id
+            response.raw,
+            tool_calls,
+            response.reasoning,
+            response.stream_id,
+            self._token_usage(response.usage),
         ):
             yield item

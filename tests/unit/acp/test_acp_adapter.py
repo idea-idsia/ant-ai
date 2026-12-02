@@ -17,6 +17,7 @@ from acp.schema import (
     McpServerStdio,
     SseMcpServer,
     TextResourceContents,
+    Usage,
 )
 
 import ant_ai.acp.server.sessions as sessions_mod
@@ -36,6 +37,7 @@ from ant_ai.core.message import (
     ToolCall,
     ToolFunction,
 )
+from ant_ai.core.response import TokenUsage
 from ant_ai.tools.tool import tool
 from ant_ai.workflow.workflow import END, START, Workflow
 from tests.fakes import ScriptedLLM, call
@@ -240,8 +242,32 @@ async def test_prompt_streams_the_answer_and_ends_the_turn(adapter, workflow, cl
     result = await prompt(adapter, sid, "Hi")
 
     assert result.stop_reason == "end_turn"
+    assert result.usage is None
     assert [s for s, _ in client.updates] == [sid]
     assert client.messages == ["Hello!"]
+
+
+async def test_prompt_sums_usage_once_per_model_call(adapter, workflow):
+    workflow.turns.append(
+        [
+            ToolCallingEvent(
+                tool_calls=(_ask_call(), _ask_call("c2")),
+                usage=TokenUsage(input_tokens=10, output_tokens=2, context_window=100),
+            ),
+            FinalAnswerEvent(
+                content="Done.",
+                usage=TokenUsage(input_tokens=19, output_tokens=3),
+            ),
+        ]
+    )
+    sid = await new_session(adapter)
+
+    result = await prompt(adapter, sid, "Count the tokens")
+    following = await prompt(adapter, sid, "Thanks")
+
+    assert result.stop_reason == "end_turn"
+    assert result.usage == Usage(input_tokens=29, output_tokens=5, total_tokens=34)
+    assert following.usage is None
 
 
 async def test_a_turn_with_tool_calls_is_kept_for_the_next_prompt(adapter, workflow):
@@ -805,7 +831,38 @@ async def test_cancel_stops_the_running_prompt(adapter, workflow):
     await asyncio.wait_for(started.wait(), 1)
     await adapter.cancel(session_id=sid)
 
-    assert (await asyncio.wait_for(turn, 1)).stop_reason == "cancelled"
+    result = await asyncio.wait_for(turn, 1)
+    assert result.stop_reason == "cancelled"
+    assert result.usage is None
+
+
+async def test_cancel_keeps_usage_received_before_sending_the_update(
+    adapter, workflow, client, monkeypatch
+):
+    sending = asyncio.Event()
+
+    async def slow_update(**_):
+        sending.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(client, "session_update", slow_update)
+    workflow.turns.append(
+        [
+            ToolCallingEvent(
+                tool_calls=(_ask_call(),),
+                usage=TokenUsage(input_tokens=13, output_tokens=2),
+            )
+        ]
+    )
+    sid = await new_session(adapter)
+
+    turn = asyncio.create_task(prompt(adapter, sid, "Hi"))
+    await asyncio.wait_for(sending.wait(), 1)
+    await adapter.cancel(session_id=sid)
+
+    result = await asyncio.wait_for(turn, 1)
+    assert result.stop_reason == "cancelled"
+    assert result.usage == Usage(input_tokens=13, output_tokens=2, total_tokens=15)
 
 
 async def test_closing_a_session_stops_its_running_prompt(adapter, workflow):

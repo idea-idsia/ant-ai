@@ -32,6 +32,11 @@ class ChatLLM(Protocol):
     api_key: str | None
     api_base: str | None
 
+    @property
+    def context_window(self) -> int | None:
+        """Maximum input tokens, when known."""
+        return None
+
     def invoke(
         self,
         messages: list[BaseMessage],
@@ -123,6 +128,11 @@ class ChatLLM(Protocol):
                         "name": tool_call.function.name,
                         "arguments": tool_call.function.arguments,
                     },
+                )
+            if response.usage:
+                yield ChatLLMStreamChunk(
+                    delta=MessageChunk(role="assistant", delta=""),
+                    usage=response.usage,
                 )
 
         return gen()

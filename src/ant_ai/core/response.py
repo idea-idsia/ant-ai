@@ -41,3 +41,23 @@ class ChatLLMStreamChunk(BaseModel):
         default=None,
         description="Partial tool call data streamed incrementally alongside the delta.",
     )
+    usage: dict | None = Field(
+        default=None,
+        description="Token usage statistics of the whole response, on the chunk that reports them (usually the last).",
+    )
+
+
+class TokenUsage(BaseModel):
+    """The tokens of one model call, and the size of the model's context window."""
+
+    input_tokens: int = Field(description="Tokens of the prompt sent to the model.")
+    output_tokens: int = Field(description="Tokens the model generated.")
+    context_window: int | None = Field(
+        default=None,
+        description="Maximum input tokens of the model, when known.",
+    )
+
+    @property
+    def used(self) -> int:
+        """Tokens in the conversation after this call: the prompt and the reply."""
+        return self.input_tokens + self.output_tokens

@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import os
-from collections.abc import AsyncIterator, Generator
+from collections.abc import AsyncIterator, Generator, Iterator
 from contextlib import contextmanager
-from typing import cast
+from typing import Any, cast
 
 import litellm
 from litellm import CustomStreamWrapper, ModelResponse, acompletion, completion
@@ -19,6 +19,7 @@ from ant_ai.core.message import BaseMessage, Message, MessageChunk, ToolFunction
 from ant_ai.core.response import ChatLLMResponse, ChatLLMStreamChunk, ToolCall
 from ant_ai.core.types import InvocationContext
 from ant_ai.llm.exceptions import ContextWindowExceededError
+from ant_ai.llm.integrations._model_info import model_context_window
 from ant_ai.llm.protocol import ChatLLM
 
 
@@ -64,6 +65,32 @@ def to_chatllm_response(
     )
 
 
+def _delta_chunks(choice_delta: Any) -> Iterator[ChatLLMStreamChunk]:
+    """The text, reasoning and tool-call fragments of one streamed delta."""
+    delta = choice_delta.content or ""
+    reasoning_delta = getattr(choice_delta, "reasoning_content", None) or None
+    if delta or reasoning_delta:
+        yield ChatLLMStreamChunk(
+            delta=MessageChunk(role="assistant", delta=delta),
+            reasoning_delta=reasoning_delta,
+        )
+
+    for tc in getattr(choice_delta, "tool_calls", None) or []:
+        if isinstance(tc, ChatCompletionDeltaCustomToolCall):
+            if tc.id:  # only the first fragment carries the ID
+                _skip_custom_call(tc.id)
+            continue
+        yield ChatLLMStreamChunk(
+            delta=MessageChunk(role="assistant", delta=""),
+            tool_calls={
+                "index": tc.index,
+                "id": tc.id,
+                "name": getattr(tc.function, "name", None),
+                "arguments": getattr(tc.function, "arguments", None) or "",
+            },
+        )
+
+
 @contextmanager
 def _translate_errors(model: str) -> Generator[None]:
     """Raise the library's own exception for conditions callers may act on."""
@@ -101,6 +128,10 @@ class LiteLLMChat(ChatLLM):
         )
         self.default_params: dict = {}
 
+    @property
+    def context_window(self) -> int | None:
+        return model_context_window(self.model)
+
     @staticmethod
     def _to_litellm_messages(messages: list[BaseMessage]) -> list[dict[str, str]]:
         """Convert Message objects into LiteLLM-compatible dicts."""
@@ -124,6 +155,11 @@ class LiteLLMChat(ChatLLM):
         }
 
         kwargs["stream"] = stream
+        if stream:
+            kwargs["stream_options"] = {
+                **(kwargs.get("stream_options") or {}),
+                "include_usage": True,
+            }
         if tools:
             kwargs["tools"] = tools
         if response_format is not None:
@@ -181,32 +217,16 @@ class LiteLLMChat(ChatLLM):
                 messages, tools, response_format, stream=True
             ) as kwargs:
                 stream = cast(CustomStreamWrapper, await acompletion(**kwargs))
+                usage = None
                 async for chunk in stream:
-                    choice_delta = chunk.choices[0].delta
-                    delta = choice_delta.content or ""
-                    reasoning_delta = (
-                        getattr(choice_delta, "reasoning_content", None) or None
+                    if chunk.choices:
+                        for item in _delta_chunks(chunk.choices[0].delta):
+                            yield item
+                    usage = getattr(chunk, "usage", None) or usage
+                if usage is not None:
+                    yield ChatLLMStreamChunk(
+                        delta=MessageChunk(role="assistant", delta=""),
+                        usage=usage.model_dump(),
                     )
-                    if delta or reasoning_delta:
-                        yield ChatLLMStreamChunk(
-                            delta=MessageChunk(role="assistant", delta=delta),
-                            reasoning_delta=reasoning_delta,
-                        )
-
-                    for tc in getattr(choice_delta, "tool_calls", None) or []:
-                        if isinstance(tc, ChatCompletionDeltaCustomToolCall):
-                            if tc.id:  # only the first fragment carries the ID
-                                _skip_custom_call(tc.id)
-                            continue
-                        yield ChatLLMStreamChunk(
-                            delta=MessageChunk(role="assistant", delta=""),
-                            tool_calls={
-                                "index": tc.index,
-                                "id": tc.id,
-                                "name": getattr(tc.function, "name", None),
-                                "arguments": getattr(tc.function, "arguments", None)
-                                or "",
-                            },
-                        )
 
         return gen()

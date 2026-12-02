@@ -9,6 +9,7 @@ from acp.schema import (
     PromptResponse,
     TextContentBlock,
     TextResourceContents,
+    Usage,
 )
 from loguru import logger
 
@@ -20,7 +21,11 @@ from ant_ai.acp.tools import (
     _acp_permissions,
     _acp_session_id,
 )
-from ant_ai.core.events import event_to_message
+from ant_ai.core.events import (
+    FinalAnswerEvent,
+    ToolCallingEvent,
+    event_to_message,
+)
 from ant_ai.core.message import Message
 
 if TYPE_CHECKING:
@@ -102,9 +107,19 @@ class ACPTurnRunner:
         # included), so a turn that stopped on a clarification still holds the
         # question when the user's reply arrives as the next prompt.
         turn: list[BaseMessage] = [Message(role="user", content=text)]
+        input_tokens = output_tokens = 0
+        has_usage = False
 
         async def run() -> PromptResponse:
+            nonlocal input_tokens, output_tokens, has_usage
             async for event in self._workflow.stream(agent=agent, ctx=ctx, state=state):
+                if (
+                    isinstance(event, (ToolCallingEvent, FinalAnswerEvent))
+                    and (usage := event.usage) is not None
+                ):
+                    input_tokens += usage.input_tokens
+                    output_tokens += usage.output_tokens
+                    has_usage = True
                 if client:
                     await self._translator.apply(event, client, session_id)
                 if (message := event_to_message(event)) is not None:
@@ -114,7 +129,14 @@ class ACPTurnRunner:
                 sessions.touch(session_id)
             return PromptResponse(stop_reason="end_turn")
 
-        return await self.cancellable(session_id, run())
+        response = await self.cancellable(session_id, run())
+        if has_usage:
+            response.usage = Usage(
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                total_tokens=input_tokens + output_tokens,
+            )
+        return response
 
     async def cancellable(
         self, session_id: str, work: Coroutine[Any, Any, PromptResponse]

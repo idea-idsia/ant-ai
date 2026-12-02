@@ -11,6 +11,7 @@ from acp.schema import (
     TextContentBlock,
     ToolCallProgress,
     ToolCallStart,
+    UsageUpdate,
     UserMessageChunk,
 )
 
@@ -81,6 +82,21 @@ async def _send_unstreamed(
     if getattr(event, "stream_id", None):
         return
     await client.session_update(session_id=session_id, update=chunk(event.content))
+
+
+async def _send_usage(event: BaseEvent, client: Client, session_id: str) -> None:
+    """Tell the client how full the context is, when the model reported its usage."""
+    usage = getattr(event, "usage", None)
+    if usage is None or not usage.context_window:
+        return
+    await client.session_update(
+        session_id=session_id,
+        update=UsageUpdate(
+            session_update="usage_update",
+            used=usage.used,
+            size=usage.context_window,
+        ),
+    )
 
 
 def _arguments(raw: str) -> Any:
@@ -178,6 +194,7 @@ class HVEventToACP:
         self, event: BaseEvent, client: Client, session_id: str
     ) -> None:
         await _send_unstreamed(event, client, session_id, _message_chunk)
+        await _send_usage(event, client, session_id)
 
     @handler(ReasoningEvent)
     async def _agent_thought(
@@ -215,6 +232,7 @@ class HVEventToACP:
             await client.session_update(
                 session_id=session_id, update=_tool_call_start(tool_call)
             )
+        await _send_usage(event, client, session_id)
 
     @handler(ToolResultEvent)
     async def _tool_call_done(

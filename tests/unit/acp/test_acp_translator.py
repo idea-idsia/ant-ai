@@ -6,6 +6,7 @@ from acp.schema import (
     AgentThoughtChunk,
     ToolCallProgress,
     ToolCallStart,
+    UsageUpdate,
 )
 
 from ant_ai.acp.server.translator import HVEventToACP
@@ -23,6 +24,7 @@ from ant_ai.core.events import (
     UpdateEvent,
 )
 from ant_ai.core.message import ToolCall, ToolFunction
+from ant_ai.core.response import TokenUsage
 from tests.unit.acp.support import FakeClient
 
 SESSION = "test-session"
@@ -148,3 +150,28 @@ async def test_tool_result_reports_progress(is_error, status):
 async def test_unknown_event_raises():
     with pytest.raises(ValueError, match="No handler registered"):
         await _sent(Event())
+
+
+async def test_usage_with_a_known_context_window_is_sent_to_the_client():
+    usage = TokenUsage(input_tokens=1200, output_tokens=30, context_window=200_000)
+    reason, start, tool_usage = await _sent(
+        ToolCallingEvent(tool_calls=(_call("tc1", "search"),), usage=usage)
+    )
+    answer, final_usage = await _sent(FinalAnswerEvent(content="done", usage=usage))
+
+    assert isinstance(reason, AgentMessageChunk)
+    assert isinstance(start, ToolCallStart)
+    assert isinstance(answer, AgentMessageChunk)
+    for update in (tool_usage, final_usage):
+        assert isinstance(update, UsageUpdate)
+        assert (update.used, update.size) == (1230, 200_000)
+
+
+@pytest.mark.parametrize(
+    "usage",
+    [None, TokenUsage(input_tokens=10, output_tokens=2)],
+    ids=["none", "no size"],
+)
+async def test_no_usage_update_without_usage_or_context_window(usage):
+    (update,) = await _sent(FinalAnswerEvent(content="done", usage=usage))
+    assert isinstance(update, AgentMessageChunk)

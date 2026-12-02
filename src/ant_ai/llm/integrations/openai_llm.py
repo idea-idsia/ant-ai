@@ -1,5 +1,5 @@
 import os
-from collections.abc import AsyncIterator, Generator
+from collections.abc import AsyncIterator, Generator, Iterator
 from contextlib import contextmanager
 from typing import Any, cast
 
@@ -12,6 +12,7 @@ from ant_ai.core.message import BaseMessage, Message, MessageChunk, ToolFunction
 from ant_ai.core.response import ChatLLMResponse, ChatLLMStreamChunk, ToolCall
 from ant_ai.core.types import InvocationContext
 from ant_ai.llm.exceptions import ContextWindowExceededError
+from ant_ai.llm.integrations._model_info import model_context_window
 from ant_ai.llm.protocol import ChatLLM
 
 
@@ -60,6 +61,25 @@ def _to_chatllm_response(response: ChatCompletion) -> ChatLLMResponse:
     )
 
 
+def _delta_chunks(choice_delta: Any) -> Iterator[ChatLLMStreamChunk]:
+    """The text and tool-call fragments of one streamed delta."""
+    if choice_delta.content:
+        yield ChatLLMStreamChunk(
+            delta=MessageChunk(role="assistant", delta=choice_delta.content)
+        )
+
+    for tc in getattr(choice_delta, "tool_calls", None) or []:
+        yield ChatLLMStreamChunk(
+            delta=MessageChunk(role="assistant", delta=""),
+            tool_calls={
+                "index": tc.index,
+                "id": tc.id,
+                "name": getattr(tc.function, "name", None),
+                "arguments": getattr(tc.function, "arguments", None) or "",
+            },
+        )
+
+
 @contextmanager
 def _translate_errors(model: str) -> Generator[None]:
     """Raise the library's own exception for conditions callers may act on."""
@@ -100,6 +120,10 @@ class OpenAIChat(ChatLLM):
         )
         self.client = OpenAI(api_key=self.api_key, base_url=self.api_base)
         self.async_client = AsyncOpenAI(api_key=self.api_key, base_url=self.api_base)
+
+    @property
+    def context_window(self) -> int | None:
+        return model_context_window(self.model)
 
     @staticmethod
     def _to_openai_messages(
@@ -169,30 +193,23 @@ class OpenAIChat(ChatLLM):
                     model=self.model,
                     messages=openai_messages,
                     stream=True,
+                    stream_options={"include_usage": True},
                     **_drop_none(
                         tools=tools,
                         response_format=_to_response_format(response_format),
                     ),
                 )
 
+                usage = None
                 async for chunk in stream:
-                    choice_delta = chunk.choices[0].delta
-                    delta = choice_delta.content
-                    if delta:
-                        yield ChatLLMStreamChunk(
-                            delta=MessageChunk(role="assistant", delta=delta)
-                        )
-
-                    for tc in getattr(choice_delta, "tool_calls", None) or []:
-                        yield ChatLLMStreamChunk(
-                            delta=MessageChunk(role="assistant", delta=""),
-                            tool_calls={
-                                "index": tc.index,
-                                "id": tc.id,
-                                "name": getattr(tc.function, "name", None),
-                                "arguments": getattr(tc.function, "arguments", None)
-                                or "",
-                            },
-                        )
+                    if chunk.choices:
+                        for item in _delta_chunks(chunk.choices[0].delta):
+                            yield item
+                    usage = chunk.usage or usage
+                if usage is not None:
+                    yield ChatLLMStreamChunk(
+                        delta=MessageChunk(role="assistant", delta=""),
+                        usage=usage.model_dump(),
+                    )
 
         return gen()

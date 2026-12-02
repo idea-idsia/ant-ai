@@ -20,7 +20,7 @@ from ant_ai.core.result import (
 
 if TYPE_CHECKING:
     from ant_ai.core.events import BaseEvent
-    from ant_ai.core.response import ChatLLMStreamChunk
+    from ant_ai.core.response import ChatLLMStreamChunk, TokenUsage
 
 
 @dataclass
@@ -94,6 +94,7 @@ class StreamedResponse:
         self.stream_id: str = stream_id
         self.raw: str = ""
         self.reasoning: str | None = None
+        self.usage: dict | None = None
         self._tool_calls = ToolCallAssembler()
 
     def add(self, chunk: ChatLLMStreamChunk) -> list[ContentDeltaEvent]:
@@ -109,6 +110,8 @@ class StreamedResponse:
             self.raw += chunk.delta.delta
         if chunk.tool_calls:
             events.append(self._tool_calls.add(chunk.tool_calls, self.stream_id))
+        if chunk.usage:
+            self.usage = chunk.usage
         return events
 
     def tool_calls(self) -> list[ToolCall]:
@@ -127,17 +130,23 @@ class StreamedResponse:
 
 
 def _terminal_event(
-    raw: str, tool_calls: list[ToolCall], stream_id: str | None
+    raw: str,
+    tool_calls: list[ToolCall],
+    stream_id: str | None,
+    usage: TokenUsage | None = None,
 ) -> tuple[ToolCallingEvent | FinalAnswerEvent, Transition]:
     if tool_calls:
         return (
             ToolCallingEvent(
-                content=raw, tool_calls=tuple(tool_calls), stream_id=stream_id
+                content=raw,
+                tool_calls=tuple(tool_calls),
+                stream_id=stream_id,
+                usage=usage,
             ),
             Transition(action=TransitionAction.CONTINUE, next_step="tool"),
         )
     return (
-        FinalAnswerEvent(content=raw, stream_id=stream_id),
+        FinalAnswerEvent(content=raw, stream_id=stream_id, usage=usage),
         Transition(action=TransitionAction.END),
     )
 
@@ -147,6 +156,7 @@ def response_items(
     tool_calls: list[ToolCall],
     reasoning: str | None,
     stream_id: str | None,
+    usage: TokenUsage | None = None,
 ) -> Iterator[BaseEvent | StepResult]:
     """Yield the optional `ReasoningEvent`, terminal event, and `StepResult` of a
     fully collected response.
@@ -154,7 +164,7 @@ def response_items(
     if reasoning:
         yield ReasoningEvent(content=reasoning, stream_id=stream_id)
 
-    event, transition = _terminal_event(raw, tool_calls, stream_id=stream_id)
+    event, transition = _terminal_event(raw, tool_calls, stream_id, usage)
     yield event
     yield StepResult(
         output=LLMOutput(raw=raw, tool_calls=tuple(tool_calls)),
