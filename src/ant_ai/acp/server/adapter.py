@@ -20,15 +20,22 @@ if TYPE_CHECKING:
         ForkSessionResponse,
         Implementation,
         InitializeResponse,
+        InitialSessionConfigOption1,
+        InitialSessionConfigOption2,
         ListSessionsResponse,
         NewSessionResponse,
         PromptResponse,
+        SystemPrompt,
     )
 
     from ant_ai.acp.server.commands import ACPCommand
     from ant_ai.agent.agent import Agent
     from ant_ai.core.types import State
     from ant_ai.workflow.workflow import Workflow
+
+    type ConfigOptions = (
+        list[InitialSessionConfigOption1 | InitialSessionConfigOption2] | None
+    )
 
 
 class ACPAdapter(ACPAgentDefaults):
@@ -75,6 +82,8 @@ class ACPAdapter(ACPAgentDefaults):
         cwd: str,
         additional_directories: list[str] | None = None,
         mcp_servers: McpServers = None,
+        system_prompt: SystemPrompt | None = None,
+        config_options: ConfigOptions = None,
         **kwargs: Any,
     ) -> NewSessionResponse:
         return await self._sessions.new(cwd, mcp_servers)
@@ -85,6 +94,8 @@ class ACPAdapter(ACPAgentDefaults):
         session_id: str,
         mcp_servers: McpServers = None,
         additional_directories: list[str] | None = None,
+        system_prompt: SystemPrompt | None = None,
+        config_options: ConfigOptions = None,
         **kwargs: Any,
     ) -> LoadSessionResponse:
         await self._sessions.reopen(session_id, cwd, mcp_servers)
@@ -99,6 +110,8 @@ class ACPAdapter(ACPAgentDefaults):
         cwd: str,
         additional_directories: list[str] | None = None,
         mcp_servers: McpServers = None,
+        system_prompt: SystemPrompt | None = None,
+        config_options: ConfigOptions = None,
         **kwargs: Any,
     ) -> ResumeSessionResponse:
         await self._sessions.reopen(session_id, cwd, mcp_servers)
@@ -108,6 +121,7 @@ class ACPAdapter(ACPAgentDefaults):
         self,
         cwd: str | None = None,
         cursor: str | None = None,
+        archived: str | None = None,
         **kwargs: Any,
     ) -> ListSessionsResponse:
         return self._sessions.list_all(cwd, cursor)
@@ -145,8 +159,11 @@ class ACPAdapter(ACPAgentDefaults):
         self,
         session_id: str,
         cwd: str,
+        cursor_id: str | None = None,
         additional_directories: list[str] | None = None,
         mcp_servers: McpServers = None,
+        system_prompt: SystemPrompt | None = None,
+        config_options: ConfigOptions = None,
         **kwargs: Any,
     ) -> ForkSessionResponse:
         return await self._sessions.fork(session_id, cwd, mcp_servers)
