@@ -10,6 +10,7 @@ from acp.schema import (
     AvailableCommandsUpdate,
     ClientCapabilities,
     EmbeddedResourceContentBlock,
+    EnvVariable,
     FileSystemCapabilities,
     HttpHeader,
     HttpMcpServer,
@@ -69,18 +70,109 @@ async def test_initialize_advertises_the_agent_and_its_capabilities(adapter):
     assert result.agent_info.name == "TestAgent"
     assert caps.load_session is True
     assert (caps.mcp_capabilities.http, caps.mcp_capabilities.sse) == (True, True)
-    assert caps.session_capabilities.delete is not None
+    sc = caps.session_capabilities
+    assert None not in (sc.list, sc.delete, sc.fork, sc.resume, sc.close)
 
 
 async def test_new_sessions_are_listed_and_loadable(adapter):
-    first, second = await new_session(adapter), await new_session(adapter)
+    first = await new_session(adapter, cwd="/a")
+    second = await new_session(adapter, cwd="/b")
 
     listed = await adapter.list_sessions()
 
     assert first != second
-    assert {s.session_id for s in listed.sessions} == {first, second}
+    assert {(s.session_id, s.cwd) for s in listed.sessions} == {
+        (first, "/a"),
+        (second, "/b"),
+    }
+    assert all(s.updated_at for s in listed.sessions)
     assert await adapter.load_session(cwd="/tmp", session_id=first) is not None
-    assert await adapter.load_session(cwd="/tmp", session_id="unknown") is None
+
+
+def _assert_unknown_session(exc: pytest.ExceptionInfo, session_id: str) -> None:
+    assert (exc.value.code, exc.value.data) == (-32002, {"sessionId": session_id})
+
+
+@pytest.mark.parametrize("method", ["load_session", "resume_session", "fork_session"])
+async def test_reopening_an_unknown_session_is_refused(adapter, method):
+    with pytest.raises(RequestError) as exc:
+        await getattr(adapter, method)(cwd="/tmp", session_id="unknown")
+
+    _assert_unknown_session(exc, "unknown")
+    assert (await adapter.list_sessions()).sessions == []
+
+
+@pytest.mark.parametrize("preamble", ["", "Let me check."])
+async def test_load_session_replays_the_conversation(
+    adapter, workflow, client, preamble
+):
+    workflow.turns.append(
+        [
+            ToolCallingEvent(content=preamble, tool_calls=(_ask_call(),)),
+            ToolResultEvent(content="42", tool_call_id="c1", name="ask"),
+            FinalAnswerEvent(content="It is 42."),
+        ]
+    )
+    sid = await new_session(adapter)
+    await prompt(adapter, sid, "Look it up")
+    client.updates.clear()
+
+    await adapter.load_session(cwd="/tmp", session_id=sid)
+
+    assert [type(u).__name__ for _, u in client.updates] == [
+        "UserMessageChunk",
+        "AgentMessageChunk",
+        "ToolCallStart",
+        "ToolCallProgress",
+        "AgentMessageChunk",
+    ]
+    assert client.messages == [preamble, "It is 42."]
+
+
+async def test_resume_session_does_not_replay(adapter, client):
+    sid = await new_session(adapter)
+    await prompt(adapter, sid, "hi")
+    client.updates.clear()
+
+    await adapter.resume_session(cwd="/b", session_id=sid)
+
+    assert client.updates == []
+    assert [s.cwd for s in (await adapter.list_sessions()).sessions] == ["/b"]
+
+
+async def test_list_sessions_refuses_a_cursor_it_never_issued(adapter):
+    with pytest.raises(RequestError) as exc:
+        await adapter.list_sessions(cursor="page-2")
+
+    assert exc.value.code == -32602
+
+
+async def test_list_sessions_filters_by_cwd(adapter):
+    in_a = await new_session(adapter, cwd="/a")
+    await new_session(adapter, cwd="/b")
+
+    listed = await adapter.list_sessions(cwd="/a")
+
+    assert [s.session_id for s in listed.sessions] == [in_a]
+
+
+async def test_load_session_takes_the_new_cwd_and_mcp_servers(adapter, mcp_loader):
+    sid = await new_session(adapter, cwd="/a")
+    srv = HttpMcpServer(type="http", name="m", url="http://x/mcp", headers=[])
+
+    await adapter.load_session(cwd="/b", session_id=sid, mcp_servers=[srv])
+
+    assert [s.cwd for s in (await adapter.list_sessions()).sessions] == ["/b"]
+    mcp_loader.assert_awaited_once()
+
+
+async def test_fork_loads_its_own_mcp_servers(adapter, mcp_loader):
+    parent = await new_session(adapter)
+    srv = HttpMcpServer(type="http", name="m", url="http://x/mcp", headers=[])
+
+    await adapter.fork_session(session_id=parent, cwd="/tmp", mcp_servers=[srv])
+
+    mcp_loader.assert_awaited_once()
 
 
 @pytest.mark.parametrize("end", ["close_session", "delete_session"])
@@ -91,10 +183,11 @@ async def test_an_ended_session_is_forgotten(make_adapter, client, end):
 
     await getattr(adapter, end)(session_id=sid)
 
-    assert await adapter.load_session(cwd="/tmp", session_id=sid) is None
     assert (await adapter.list_sessions()).sessions == []
-    await prompt(adapter, sid, "hi again")
-    assert len(client.of_type(AvailableCommandsUpdate)) == 2
+    with pytest.raises(RequestError):
+        await adapter.load_session(cwd="/tmp", session_id=sid)
+    with pytest.raises(RequestError):
+        await prompt(adapter, sid, "hi again")
 
 
 async def test_protocol_methods_without_behavior_answer_quietly(adapter):
@@ -240,11 +333,15 @@ async def test_a_failing_turn_raises_and_is_not_remembered(adapter, workflow, cl
     assert _summary(workflow.seen[1]) == [("Message", "second")]
 
 
-async def test_prompt_on_an_unknown_session_answers_but_keeps_nothing(adapter, client):
-    result = await prompt(adapter, "never-created", "hi")
+@pytest.mark.parametrize("text", ["hi", "/cmd"])
+async def test_prompt_on_an_unknown_session_is_refused(make_adapter, client, text):
+    adapter = make_adapter(commands=_code_command("cmd", AsyncMock(return_value="x")))
 
-    assert result.stop_reason == "end_turn"
-    assert client.messages == ["ok"]
+    with pytest.raises(RequestError) as exc:
+        await prompt(adapter, "never-created", text)
+
+    _assert_unknown_session(exc, "never-created")
+    assert client.updates == []
     assert (await adapter.list_sessions()).sessions == []
 
 
@@ -415,6 +512,26 @@ async def test_code_command_can_replace_the_session_agent(make_adapter, workflow
     assert workflow.agents == [replacement]
 
 
+async def test_a_replaced_agent_survives_new_mcp_servers(
+    make_adapter, workflow, mcp_loader
+):
+    replacement = MagicMock()
+
+    async def swap(ctx: ACPCommandContext) -> str:
+        ctx.replace_agent(replacement)
+        return "swapped"
+
+    adapter = make_adapter(commands=_code_command("swap", swap))
+    sid = await new_session(adapter)
+    await prompt(adapter, sid, "/swap")
+    http = HttpMcpServer(type="http", name="m", url="http://x/mcp", headers=[])
+
+    await adapter.load_session(cwd="/tmp", session_id=sid, mcp_servers=[http])
+    await prompt(adapter, sid, "hi")
+
+    assert workflow.agents == [replacement]
+
+
 async def test_code_command_failure_is_reported_without_details(make_adapter, client):
     async def boom(ctx: ACPCommandContext) -> str:
         raise RuntimeError("secret path /etc/foo")
@@ -455,8 +572,25 @@ async def test_prompt_text_reaching_the_model(make_adapter, workflow, text, mode
     ("server", "expected_call"),
     [
         (
-            HttpMcpServer(type="http", name="m", url="http://x/mcp", headers=[]),
-            (("http://x/mcp",), {}),
+            HttpMcpServer(
+                type="http",
+                name="m",
+                url="http://x/mcp",
+                headers=[HttpHeader(name="Authorization", value="Bearer t")],
+            ),
+            (("http://x/mcp",), {"headers": {"Authorization": "Bearer t"}}),
+        ),
+        (
+            HttpMcpServer(
+                type="http",
+                name="m",
+                url="http://x/mcp",
+                headers=[
+                    HttpHeader(name="Cookie", value="a=1"),
+                    HttpHeader(name="Cookie", value="b=2"),
+                ],
+            ),
+            (("http://x/mcp",), {"headers": {"Cookie": "a=1; b=2"}}),
         ),
         (
             SseMcpServer(
@@ -470,23 +604,126 @@ async def test_prompt_text_reaching_the_model(make_adapter, workflow, text, mode
                 {"headers": {"Authorization": "Bearer t"}, "transport": "sse"},
             ),
         ),
-        (
-            McpServerStdio(type="stdio", name="m", command="run", args=[], env=[]),
-            None,
-        ),
     ],
-    ids=["http", "sse", "stdio-ignored"],
+    ids=["http", "http-repeated-header", "sse"],
 )
 async def test_mcp_servers_are_loaded_with_their_transport(
     adapter, mcp_loader, server, expected_call
 ):
     await adapter.new_session(cwd="/tmp", mcp_servers=[server])
 
-    if expected_call is None:
-        mcp_loader.assert_not_awaited()
-    else:
-        args, kwargs = expected_call
-        mcp_loader.assert_awaited_once_with(*args, **kwargs)
+    args, kwargs = expected_call
+    mcp_loader.assert_awaited_once_with(*args, **kwargs)
+
+
+class FakeStdioServer:
+    def __init__(self, command, args=None, *, env=None, cwd=None) -> None:
+        self.spawned = (command, args, env, cwd)
+        self.open = AsyncMock(return_value=[])
+        self.close = AsyncMock()
+
+
+@pytest.fixture
+def stdio_servers(monkeypatch) -> list[FakeStdioServer]:
+    started: list[FakeStdioServer] = []
+
+    def spawn(*args, **kwargs) -> FakeStdioServer:
+        started.append(FakeStdioServer(*args, **kwargs))
+        return started[-1]
+
+    monkeypatch.setattr(sessions_mod, "MCPStdioServer", spawn)
+    return started
+
+
+def _stdio(command: str = "run") -> McpServerStdio:
+    return McpServerStdio(
+        type="stdio",
+        name="m",
+        command=command,
+        args=["--flag"],
+        env=[EnvVariable(name="TOKEN", value="t")],
+    )
+
+
+async def test_stdio_mcp_server_runs_in_the_session_cwd(adapter, stdio_servers):
+    await new_session(adapter, cwd="/project", mcp_servers=[_stdio()])
+
+    [server] = stdio_servers
+    assert server.spawned == ("run", ["--flag"], {"TOKEN": "t"}, "/project")
+    server.open.assert_awaited_once()
+
+
+async def test_stdio_servers_stop_when_no_session_uses_them(adapter, stdio_servers):
+    parent = await new_session(adapter, mcp_servers=[_stdio()])
+    forked = (await adapter.fork_session(session_id=parent, cwd="/tmp")).session_id
+    [server] = stdio_servers
+
+    await adapter.close_session(session_id=parent)
+    server.close.assert_not_awaited()
+
+    await adapter.delete_session(session_id=forked)
+    server.close.assert_awaited_once()
+
+
+async def test_reloading_with_new_servers_stops_the_old_ones(adapter, stdio_servers):
+    sid = await new_session(adapter, mcp_servers=[_stdio("old")])
+
+    await adapter.load_session(cwd="/tmp", session_id=sid, mcp_servers=[_stdio("new")])
+
+    old, new = stdio_servers
+    old.close.assert_awaited_once()
+    new.close.assert_not_awaited()
+
+
+async def test_an_empty_server_list_stops_the_old_servers(adapter, stdio_servers):
+    sid = await new_session(adapter, mcp_servers=[_stdio()])
+    [server] = stdio_servers
+
+    await adapter.resume_session(cwd="/tmp", session_id=sid)
+    server.close.assert_not_awaited()
+
+    await adapter.load_session(cwd="/tmp", session_id=sid, mcp_servers=[])
+    server.close.assert_awaited_once()
+
+
+async def test_a_session_closed_while_its_servers_load_stays_closed(
+    adapter, mcp_loader, stdio_servers
+):
+    sid = await new_session(adapter)
+    loading, release = asyncio.Event(), asyncio.Event()
+
+    async def slow_load(*args, **kwargs):
+        loading.set()
+        await release.wait()
+        return []
+
+    mcp_loader.side_effect = slow_load
+    http = HttpMcpServer(type="http", name="m", url="http://x/mcp", headers=[])
+    load = asyncio.create_task(
+        adapter.load_session(cwd="/b", session_id=sid, mcp_servers=[_stdio(), http])
+    )
+    await asyncio.wait_for(loading.wait(), 1)
+    await adapter.close_session(session_id=sid)
+    release.set()
+
+    with pytest.raises(RequestError) as exc:
+        await load
+    _assert_unknown_session(exc, sid)
+    stdio_servers[0].close.assert_awaited_once()
+    assert (await adapter.list_sessions()).sessions == []
+
+
+async def test_a_failed_new_session_stops_the_stdio_servers_it_started(
+    adapter, mcp_loader, stdio_servers
+):
+    mcp_loader.side_effect = ConnectionError("mcp server down")
+    http = HttpMcpServer(type="http", name="m", url="http://x/mcp", headers=[])
+
+    with pytest.raises(ConnectionError):
+        await adapter.new_session(cwd="/tmp", mcp_servers=[_stdio(), http])
+
+    stdio_servers[0].close.assert_awaited_once()
+    assert (await adapter.list_sessions()).sessions == []
 
 
 async def test_new_session_fails_when_an_mcp_server_cannot_be_loaded(
@@ -497,6 +734,7 @@ async def test_new_session_fails_when_an_mcp_server_cannot_be_loaded(
 
     with pytest.raises(ConnectionError, match="mcp server down"):
         await adapter.new_session(cwd="/tmp", mcp_servers=[srv])
+    assert (await adapter.list_sessions()).sessions == []
 
 
 @tool
@@ -582,6 +820,36 @@ async def test_cancel_stops_the_running_prompt(adapter, workflow):
     turn = asyncio.create_task(prompt(adapter, sid, "Hi"))
     await asyncio.wait_for(started.wait(), 1)
     await adapter.cancel(session_id=sid)
+
+    assert (await asyncio.wait_for(turn, 1)).stop_reason == "cancelled"
+
+
+async def test_closing_a_session_stops_its_running_prompt(adapter, workflow):
+    started = asyncio.Event()
+    workflow.turns.append(_endless_turn(started))
+    sid = await new_session(adapter)
+
+    turn = asyncio.create_task(prompt(adapter, sid, "Hi"))
+    await asyncio.wait_for(started.wait(), 1)
+    await adapter.close_session(session_id=sid)
+
+    assert (await asyncio.wait_for(turn, 1)).stop_reason == "cancelled"
+
+
+async def test_closing_a_session_stops_its_running_code_command(make_adapter):
+    started = asyncio.Event()
+
+    async def endless(ctx: ACPCommandContext) -> str:
+        started.set()
+        await asyncio.Event().wait()
+        return "never"
+
+    adapter = make_adapter(commands=_code_command("wait", endless))
+    sid = await new_session(adapter)
+
+    turn = asyncio.create_task(prompt(adapter, sid, "/wait"))
+    await asyncio.wait_for(started.wait(), 1)
+    await adapter.close_session(session_id=sid)
 
     assert (await asyncio.wait_for(turn, 1)).stop_reason == "cancelled"
 

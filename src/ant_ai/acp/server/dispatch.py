@@ -65,7 +65,7 @@ class ACPCommandDispatcher:
             client=client,
             capabilities=capabilities,
             cwd=sessions.cwds.get(session_id),
-            history=sessions.histories.setdefault(session_id, []),
+            history=sessions.histories.get(session_id, []),
             agent=sessions.agent(session_id),
             replace_agent=lambda a: sessions.set_agent(session_id, a),
         )

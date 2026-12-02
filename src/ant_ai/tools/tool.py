@@ -6,14 +6,16 @@ import inspect
 import typing
 from asyncio import AbstractEventLoop
 from collections.abc import AsyncGenerator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from contextvars import ContextVar
 from functools import partial
 from typing import Any, Literal, cast, overload
 
 import mcp
+from loguru import logger
 from mcp import ClientSession as MCPClientSession
 from mcp.client.sse import sse_client
+from mcp.client.stdio import StdioServerParameters, stdio_client
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared._httpx_utils import create_mcp_http_client
 from pydantic import (
@@ -313,10 +315,8 @@ class Tool(BaseModel):
     def _from_mcp_descriptor(
         cls,
         *,
-        url: str,
+        connect: Callable[[], AbstractAsyncContextManager[MCPClientSession]],
         mcp_tool: Any,
-        transport: Literal["http", "sse"] = "http",
-        headers: dict[str, str] | None = None,
         namespace: str | None = None,
         unwrap_result: bool = True,
     ) -> Tool:
@@ -325,9 +325,7 @@ class Tool(BaseModel):
         params.setdefault("type", "object")
 
         async def _call_mcp(**kwargs: Any) -> Any:
-            # Open a short-lived MCP connection per call.
-            # This keeps the Tool self-contained and agent-friendly.
-            async with _mcp_session(url, transport, headers) as session:
+            async with connect() as session:
                 result: mcp.types.CallToolResult = await session.call_tool(
                     mcp_tool.name, arguments=kwargs
                 )
@@ -522,20 +520,106 @@ async def mcp_tools_from_url(
         tools = await mcp_tools_from_url("http://localhost:8000/mcp", namespace="remote")
         agent = Agent(tools=tools, ...)  # your agent just sees Tool objects
     """
-    async with _mcp_session(url, transport, headers) as session:
-        tools_resp: mcp.types.ListToolsResult = await session.list_tools()
-        mcp_tools: list[mcp.types.Tool] = tools_resp.tools
+    # Each call opens a short-lived connection, so the tools stay self-contained.
+    connect = partial(_mcp_session, url, transport, headers)
+    return await _mcp_tools(connect, namespace, unwrap_result)
 
-    tools: list[Tool] = [
+
+async def _mcp_tools(
+    connect: Callable[[], AbstractAsyncContextManager[MCPClientSession]],
+    namespace: str | None,
+    unwrap_result: bool,
+) -> list[Tool]:
+    async with connect() as session:
+        tools_resp: mcp.types.ListToolsResult = await session.list_tools()
+    return [
         Tool._from_mcp_descriptor(
-            url=url,
+            connect=connect,
             mcp_tool=mcp_tool,
-            transport=transport,
-            headers=headers,
             namespace=namespace,
             unwrap_result=unwrap_result,
         )
-        for mcp_tool in mcp_tools
+        for mcp_tool in tools_resp.tools
     ]
 
-    return tools
+
+class MCPStdioServer:
+    """An MCP server run as a subprocess and spoken to over its stdin/stdout.
+
+    The process starts with :meth:`open` and keeps running, so the server keeps
+    its state between tool calls, until :meth:`close`. The command is run
+    directly, without a shell.
+
+    Example:
+
+        server = MCPStdioServer("npx", ["-y", "@modelcontextprotocol/server-memory"])
+        tools = await server.open()
+        agent = Agent(tools=tools, ...)
+        ...
+        await server.close()
+    """
+
+    def __init__(
+        self,
+        command: str,
+        args: list[str] | None = None,
+        *,
+        env: dict[str, str] | None = None,
+        cwd: str | None = None,
+    ) -> None:
+        self._params = StdioServerParameters(
+            command=command, args=args or [], env=env, cwd=cwd
+        )
+        self._session: MCPClientSession | None = None
+        self._stop = asyncio.Event()
+        self._task: asyncio.Task[None] | None = None
+
+    async def open(
+        self, *, namespace: str | None = None, unwrap_result: bool = True
+    ) -> list[Tool]:
+        """Start the server and return its tools.
+
+        Raises:
+            OSError: If the command cannot be started.
+        """
+        ready: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        # The connection is entered and exited in a task of its own: its
+        # transport must be closed by the task that opened it.
+        self._task = asyncio.create_task(self._run(ready))
+        await ready
+        return await _mcp_tools(self._live_session, namespace, unwrap_result)
+
+    async def close(self) -> None:
+        """Stop the server; its tools fail from then on."""
+        if self._task is None:
+            return
+        self._stop.set()
+        try:
+            await self._task
+        except Exception:
+            logger.exception(
+                "mcp: stdio server '{}' did not stop cleanly", self._params.command
+            )
+
+    async def _run(self, ready: asyncio.Future[None]) -> None:
+        try:
+            async with (
+                stdio_client(self._params) as (read, write),
+                MCPClientSession(read, write) as session,
+            ):
+                await session.initialize()
+                self._session = session
+                ready.set_result(None)
+                await self._stop.wait()
+        except Exception as exc:
+            if ready.done():
+                raise
+            ready.set_exception(exc)
+        finally:
+            self._session = None
+
+    @asynccontextmanager
+    async def _live_session(self) -> AsyncGenerator[MCPClientSession]:
+        if self._session is None:
+            raise ToolError(f"MCP server '{self._params.command}' is not running")
+        yield self._session

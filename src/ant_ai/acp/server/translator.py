@@ -11,6 +11,7 @@ from acp.schema import (
     TextContentBlock,
     ToolCallProgress,
     ToolCallStart,
+    UserMessageChunk,
 )
 
 from ant_ai.core.events import (
@@ -25,6 +26,17 @@ from ant_ai.core.events import (
     ToolCallingEvent,
     ToolResultEvent,
     UpdateEvent,
+)
+from ant_ai.core.message import (
+    BaseMessage,
+    Message,
+    ToolCall,
+    ToolCallMessage,
+    ToolCallResultMessage,
+)
+
+type SessionUpdate = (
+    UserMessageChunk | AgentMessageChunk | ToolCallStart | ToolCallProgress
 )
 
 type Handler = Callable[[BaseEvent, Client, str], Awaitable[None]]
@@ -77,6 +89,51 @@ def _arguments(raw: str) -> Any:
         return json.loads(raw) if raw else {}
     except json.JSONDecodeError:
         return raw
+
+
+def _tool_call_start(tool_call: ToolCall) -> ToolCallStart:
+    return ToolCallStart(
+        session_update="tool_call",
+        tool_call_id=tool_call.id,
+        title=tool_call.function.name,
+        status="in_progress",
+        raw_input=_arguments(tool_call.function.arguments),
+    )
+
+
+def _tool_call_done(
+    tool_call_id: str, content: str | None, is_error: bool
+) -> ToolCallProgress:
+    return ToolCallProgress(
+        session_update="tool_call_update",
+        tool_call_id=tool_call_id,
+        status="failed" if is_error else "completed",
+        raw_output=content or None,
+    )
+
+
+def history_updates(history: list[BaseMessage]) -> list[SessionUpdate]:
+    """The session updates that replay a stored conversation, as `session/load` must."""
+    updates: list[SessionUpdate] = []
+    for message in history:
+        if isinstance(message, ToolCallMessage):
+            updates.append(_message_chunk(message.content or ""))
+            updates.extend(_tool_call_start(tc) for tc in message.tool_calls)
+        elif isinstance(message, ToolCallResultMessage):
+            updates.append(
+                _tool_call_done(message.tool_call_id, message.content, message.is_error)
+            )
+        elif isinstance(message, Message) and message.content:
+            if message.role == "user":
+                updates.append(
+                    UserMessageChunk(
+                        session_update="user_message_chunk",
+                        content=_text_block(message.content),
+                    )
+                )
+            elif message.role == "assistant":
+                updates.append(_message_chunk(message.content))
+    return updates
 
 
 class HVEventToACP:
@@ -156,14 +213,7 @@ class HVEventToACP:
         )
         for tool_call in event.tool_calls:
             await client.session_update(
-                session_id=session_id,
-                update=ToolCallStart(
-                    session_update="tool_call",
-                    tool_call_id=tool_call.id,
-                    title=tool_call.function.name,
-                    status="in_progress",
-                    raw_input=_arguments(tool_call.function.arguments),
-                ),
+                session_id=session_id, update=_tool_call_start(tool_call)
             )
 
     @handler(ToolResultEvent)
@@ -173,10 +223,5 @@ class HVEventToACP:
         assert isinstance(event, ToolResultEvent)
         await client.session_update(
             session_id=session_id,
-            update=ToolCallProgress(
-                session_update="tool_call_update",
-                tool_call_id=event.tool_call_id,
-                status="failed" if event.is_error else "completed",
-                raw_output=event.content or None,
-            ),
+            update=_tool_call_done(event.tool_call_id, event.content, event.is_error),
         )

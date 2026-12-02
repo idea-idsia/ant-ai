@@ -19,9 +19,12 @@ from acp.schema import (
     NesSuggestContext,
     Position,
     Range,
-    ResumeSessionResponse,
     SessionCapabilities,
+    SessionCloseCapabilities,
     SessionDeleteCapabilities,
+    SessionForkCapabilities,
+    SessionListCapabilities,
+    SessionResumeCapabilities,
     SetProviderResponse,
     SetSessionConfigOptionResponse,
     SetSessionModeResponse,
@@ -30,8 +33,6 @@ from acp.schema import (
     TextDocumentContentChangeEvent,
     WorkspaceFolder,
 )
-
-from ant_ai.acp.server.sessions import McpServers
 
 
 def initialize_response(protocol_version: int, agent_name: str) -> InitializeResponse:
@@ -42,7 +43,11 @@ def initialize_response(protocol_version: int, agent_name: str) -> InitializeRes
         agent_capabilities=AgentCapabilities(
             load_session=True,
             session_capabilities=SessionCapabilities(
-                delete=SessionDeleteCapabilities()
+                list=SessionListCapabilities(),
+                delete=SessionDeleteCapabilities(),
+                fork=SessionForkCapabilities(),
+                resume=SessionResumeCapabilities(),
+                close=SessionCloseCapabilities(),
             ),
             mcp_capabilities=McpCapabilities(http=True, sse=True),
         ),
@@ -51,16 +56,6 @@ def initialize_response(protocol_version: int, agent_name: str) -> InitializeRes
 
 class ACPAgentDefaults(ACPAgent):
     """The ACP agent methods that get a fixed reply, whatever the agent."""
-
-    async def resume_session(
-        self,
-        session_id: str,
-        cwd: str,
-        additional_directories: list[str] | None = None,
-        mcp_servers: McpServers = None,
-        **kwargs: Any,
-    ) -> ResumeSessionResponse:
-        return ResumeSessionResponse()
 
     async def authenticate(
         self, method_id: str, **kwargs: Any
