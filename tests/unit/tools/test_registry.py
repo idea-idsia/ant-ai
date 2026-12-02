@@ -64,3 +64,17 @@ async def test_namespace_tool_registers_its_methods_not_itself():
     assert await registry["Calc_mul"].ainvoke(x=3, y=4) == 12
     with pytest.raises(ValueError, match="already registered"):
         registry.register(Calc())
+
+
+def test_namespace_collision_leaves_registry_unchanged():
+    @tool(name="Calc_mul")
+    def taken(x: int) -> int:
+        """Already uses the name."""
+        return x
+
+    registry = ToolRegistry(tools=[taken])
+
+    with pytest.raises(ValueError, match="'Calc_mul' is already registered"):
+        registry.register(Calc())
+
+    assert registry.tools == [taken]

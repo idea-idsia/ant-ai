@@ -29,25 +29,17 @@ class ToolRegistry(BaseModel):
         Raises:
             ValueError: If a tool with the same name is already registered.
         """
-        if tool.is_namespace:
-            for sub_tool in tool._expand_namespace():
-                if not sub_tool.name:
-                    raise ValueError("Tool must have a name before registration.")
-                if sub_tool.name in self._tools:
-                    raise ValueError(
-                        f"Tool '{sub_tool.name}' is already registered. "
-                        "Use a unique name or remove the existing registration first."
-                    )
-                self._tools[sub_tool.name] = sub_tool
-        else:
-            if not tool.name:
+        new_tools: dict[str, Tool] = {}
+        for new_tool in tool._expand_namespace() if tool.is_namespace else [tool]:
+            if not new_tool.name:
                 raise ValueError("Tool must have a name before registration.")
-            if tool.name in self._tools:
+            if new_tool.name in self._tools:
                 raise ValueError(
-                    f"Tool '{tool.name}' is already registered. "
+                    f"Tool '{new_tool.name}' is already registered. "
                     "Use a unique name or remove the existing registration first."
                 )
-            self._tools[tool.name] = tool
+            new_tools[new_tool.name] = new_tool
+        self._tools.update(new_tools)
 
     def remove(self, name: str) -> None:
         """Remove the tool named name.
