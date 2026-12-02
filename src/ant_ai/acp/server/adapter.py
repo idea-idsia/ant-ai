@@ -126,13 +126,16 @@ class ACPAdapter(ACPAgentDefaults):
 
         command, args = self._commands.match(text)
         if command is not None and command.kind == "code":
-            return await self._commands.run(
-                command,
-                args,
+            return await self._turns.cancellable(
                 session_id,
-                self._sessions,
-                self._client,
-                self._client_capabilities,
+                self._commands.run(
+                    command,
+                    args,
+                    session_id,
+                    self._sessions,
+                    self._client,
+                    self._client_capabilities,
+                ),
             )
         if command is not None and command.kind == "prompt":
             text = command.expand(args)

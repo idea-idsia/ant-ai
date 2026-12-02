@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Coroutine
 from typing import TYPE_CHECKING, Any
 
 from acp.schema import (
@@ -70,14 +71,14 @@ def bind_turn(
 
 
 class ACPTurnRunner:
-    """Runs a session's model turns through the workflow, one cancellable task each."""
+    """Runs a session's prompts, model turns and code commands, one cancellable task each."""
 
     def __init__(
         self, workflow: Workflow[State], context_class: type[InvocationContext]
     ) -> None:
         self._workflow: Workflow[State] = workflow
         self._context_class: type[InvocationContext] = context_class
-        self._running: dict[str, asyncio.Task[None]] = {}
+        self._running: dict[str, asyncio.Task[PromptResponse]] = {}
         self._translator = HVEventToACP()
 
     async def run(
@@ -102,21 +103,31 @@ class ACPTurnRunner:
         # question when the user's reply arrives as the next prompt.
         turn: list[BaseMessage] = [Message(role="user", content=text)]
 
-        async def run() -> None:
+        async def run() -> PromptResponse:
             async for event in self._workflow.stream(agent=agent, ctx=ctx, state=state):
                 if client:
                     await self._translator.apply(event, client, session_id)
                 if (message := event_to_message(event)) is not None:
                     turn.append(message)
+            if session_id in sessions.histories:
+                sessions.histories[session_id].extend(turn)
+                sessions.touch(session_id)
+            return PromptResponse(stop_reason="end_turn")
 
+        return await self.cancellable(session_id, run())
+
+    async def cancellable(
+        self, session_id: str, work: Coroutine[Any, Any, PromptResponse]
+    ) -> PromptResponse:
+        """Run a prompt's `work` so that `cancel` can stop it."""
         # A task of its own, so that `cancel` can stop it without stopping the
         # connection that is waiting for the prompt's response.
-        task = asyncio.ensure_future(run())
+        task = asyncio.ensure_future(work)
         self._running[session_id] = task
         try:
-            await task
+            return await task
         except asyncio.CancelledError:
-            # Only a `cancel` from the client ends the turn normally; a
+            # Only a `cancel` from the client ends the prompt normally; a
             # cancellation of the prompt itself goes on up.
             current = asyncio.current_task()
             if current is not None and current.cancelling():
@@ -125,12 +136,6 @@ class ACPTurnRunner:
         finally:
             if self._running.get(session_id) is task:
                 del self._running[session_id]
-
-        if session_id in sessions.histories:
-            sessions.histories[session_id].extend(turn)
-            sessions.touch(session_id)
-
-        return PromptResponse(stop_reason="end_turn")
 
     def cancel(self, session_id: str) -> None:
         task = self._running.get(session_id)

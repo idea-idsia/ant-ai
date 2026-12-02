@@ -261,7 +261,9 @@ def event_to_message(event: BaseEvent) -> AnyMessage | None:
         `FinalAnswerEvent`, or `None` for any other event.
     """
     if isinstance(event, ToolCallingEvent):
-        return ToolCallMessage(tool_calls=list(event.tool_calls))
+        return ToolCallMessage(
+            content=event.content or None, tool_calls=list(event.tool_calls)
+        )
     if isinstance(event, ToolResultEvent):
         return ToolCallResultMessage(
             name=event.name,
