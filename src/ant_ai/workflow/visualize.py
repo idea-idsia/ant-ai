@@ -359,12 +359,9 @@ def render_workflow(
         return dest
 
     g: Digraph = build_workflow_graph(workflow, engine=engine, rankdir=rankdir)
-    gv_format: Literal["jpeg", "png", "pdf", "svg"] = (
-        "jpeg" if format == "jpg" else format
-    )
     rendered = g.render(
         filename=str(out.with_suffix("")),
-        format=gv_format,
+        format=format,
         cleanup=True,
     )
     return Path(rendered)
