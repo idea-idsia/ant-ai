@@ -38,7 +38,7 @@ agent = Agent(
 )
 ```
 
-The agent loads skills from all listed directories on startup, silently skipping any folder that is missing a `SKILL.md`, has invalid frontmatter, or fails validation — so partial or corrupted installs never crash the agent.
+The agent loads skills from all listed directories on startup, silently skipping any folder that is missing a `SKILL.md`, has invalid frontmatter, or fails validation — so partial or corrupted installs never crash the agent. If two directories contain a skill with the same name, the first one listed wins and the duplicate is skipped with a warning.
 
 ## How it works
 

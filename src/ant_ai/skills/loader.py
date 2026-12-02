@@ -4,6 +4,7 @@ import re
 from pathlib import Path
 
 import yaml
+from loguru import logger
 from pydantic import ValidationError
 
 from ant_ai.skills.protocol import AgentSkill
@@ -20,7 +21,9 @@ class SkillLoader:
     by Markdown instructions as the body.
 
     Folders that are missing ``SKILL.md``, have invalid frontmatter, or fail
-    spec validation are silently skipped.
+    spec validation are silently skipped. When the same skill name appears in
+    more than one directory, the first directory wins and later copies are
+    skipped with a warning.
 
     Args:
         skills_dir: Path (or list of paths) to directories that contain skill sub-folders.
@@ -39,10 +42,21 @@ class SkillLoader:
         Returns:
             A list of `AgentSkill` instances across all directories, sorted by folder name within each directory.
         """
-        skills: list[AgentSkill] = []
+        skills: dict[str, AgentSkill] = {}
         for skills_dir in self._skills_dirs:
-            skills.extend(self._load_dir(skills_dir))
-        return skills
+            for skill in self._load_dir(skills_dir):
+                if (first := skills.get(skill.name)) is not None:
+                    if first.skill_dir == skill.skill_dir:
+                        continue
+                    logger.warning(
+                        "Skipping duplicate skill {!r} at {}; already loaded from {}",
+                        skill.name,
+                        skill.skill_dir,
+                        first.skill_dir,
+                    )
+                    continue
+                skills[skill.name] = skill
+        return list(skills.values())
 
     def _load_dir(self, skills_dir: Path) -> list[AgentSkill]:
         skills: list[AgentSkill] = []

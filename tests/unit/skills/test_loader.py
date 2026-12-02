@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from loguru import logger
 
 from ant_ai.skills.loader import SkillLoader
 
@@ -110,6 +111,41 @@ def test_a_list_of_paths_merges_parent_and_direct_folders_in_order(tmp_path: Pat
     _write_skill_md(tmp_path / "greet", _minimal_skill_md("greet"))
     skills = SkillLoader([tmp_path / "a", tmp_path / "greet"]).load()
     assert [s.name for s in skills] == ["beta-skill", "greet"]
+
+
+@pytest.fixture
+def warnings():
+    warnings: list[str] = []
+    handler = logger.add(lambda m: warnings.append(m), level="WARNING")
+    yield warnings
+    logger.remove(handler)
+
+
+def test_duplicate_skill_names_keep_the_first_directory_and_warn(
+    tmp_path: Path, warnings: list[str]
+):
+    for d in ("a", "b"):
+        _write_skill_md(tmp_path / d / "dup-skill", _minimal_skill_md("dup-skill"))
+    skills = SkillLoader([tmp_path / "a", tmp_path / "b"]).load()
+    assert [s.skill_dir for s in skills] == [(tmp_path / "a" / "dup-skill").resolve()]
+    [warning] = warnings
+    assert "dup-skill" in warning
+
+
+@pytest.mark.parametrize(
+    "paths",
+    [
+        pytest.param(["skills", "skills"], id="same-dir-twice"),
+        pytest.param(["skills", "skills/dup-skill"], id="parent-and-direct"),
+    ],
+)
+def test_the_same_skill_folder_loaded_twice_loads_once_without_warning(
+    tmp_path: Path, warnings: list[str], paths: list[str]
+):
+    _write_skill_md(tmp_path / "skills" / "dup-skill", _minimal_skill_md("dup-skill"))
+    skills = SkillLoader([tmp_path / p for p in paths]).load()
+    assert [s.name for s in skills] == ["dup-skill"]
+    assert warnings == []
 
 
 def test_bundled_fixture_skill_loads_with_its_script():
