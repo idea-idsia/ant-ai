@@ -1,37 +1,34 @@
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Any
 
 from acp.exceptions import RequestError
 from acp.interfaces import Agent as ACPAgent
 from acp.meta import AGENT_METHODS
 from acp.schema import (
     AgentCapabilities,
+    ArchiveSessionResponse,
     AuthenticateResponse,
-    CloseNesResponse,
+    AuthStatusResponse,
     DisableProviderResponse,
     Implementation,
     InitializeResponse,
     ListProvidersResponse,
     LogoutResponse,
     McpCapabilities,
-    NesRepository,
-    NesSuggestContext,
-    Position,
-    Range,
     SessionCapabilities,
     SessionCloseCapabilities,
     SessionDeleteCapabilities,
     SessionForkCapabilities,
     SessionListCapabilities,
+    SessionOptionsResponse,
     SessionResumeCapabilities,
+    SessionStatusResponse,
     SetProviderResponse,
     SetSessionConfigOptionResponse,
     SetSessionModeResponse,
-    StartNesResponse,
-    SuggestNesResponse,
-    TextDocumentContentChangeEvent,
-    WorkspaceFolder,
+    SetSessionTitleResponse,
+    UnarchiveSessionResponse,
 )
 
 
@@ -81,8 +78,8 @@ class ACPAgentDefaults(ACPAgent):
     async def ext_notification(self, method: str, params: dict[str, Any]) -> None:
         pass
 
-    # The adapter advertises none of the capabilities below (providers, MCP over
-    # ACP, next-edit suggestions, document sync). Requests are refused so a
+    # The adapter advertises none of the capabilities below (auth status,
+    # providers, session archive/status/options/title, MCP over ACP). Requests are refused so a
     # client never mistakes a missing feature for an empty success; notifications
     # need no reply and are dropped.
 
@@ -104,95 +101,44 @@ class ACPAgentDefaults(ACPAgent):
     ) -> DisableProviderResponse:
         raise RequestError.method_not_found(AGENT_METHODS["providers_disable"])
 
-    async def mcp_message(
+    async def auth_status(self, **kwargs: Any) -> AuthStatusResponse:
+        raise RequestError.method_not_found(AGENT_METHODS["auth_status"])
+
+    async def archive_session(
+        self, session_id: str, **kwargs: Any
+    ) -> ArchiveSessionResponse:
+        raise RequestError.method_not_found(AGENT_METHODS["session_archive"])
+
+    async def unarchive_session(
+        self, session_id: str, **kwargs: Any
+    ) -> UnarchiveSessionResponse:
+        raise RequestError.method_not_found(AGENT_METHODS["session_unarchive"])
+
+    async def session_status(
+        self, session_id: str, **kwargs: Any
+    ) -> SessionStatusResponse:
+        raise RequestError.method_not_found(AGENT_METHODS["session_status"])
+
+    async def session_options(
         self,
-        connection_id: str,
-        method: str,
-        params: dict[str, Any] | None = None,
+        cwd: str,
+        additional_directories: list[str] | None = None,
+        session_id: str | None = None,
         **kwargs: Any,
-    ) -> Any:
-        raise RequestError.method_not_found(AGENT_METHODS["mcp_message"])
+    ) -> SessionOptionsResponse:
+        raise RequestError.method_not_found(AGENT_METHODS["session_options"])
+
+    async def set_session_title(
+        self, session_id: str, title: str, **kwargs: Any
+    ) -> SetSessionTitleResponse:
+        raise RequestError.method_not_found(AGENT_METHODS["session_set_title"])
 
     async def notify_mcp(
         self,
-        connection_id: str,
+        server_id: str,
+        request_id: str,
         method: str,
         params: dict[str, Any] | None = None,
-        **kwargs: Any,
-    ) -> None:
-        pass
-
-    async def start_nes(
-        self,
-        workspace_uri: str | None = None,
-        workspace_folders: list[WorkspaceFolder] | None = None,
-        repository: NesRepository | None = None,
-        **kwargs: Any,
-    ) -> StartNesResponse:
-        raise RequestError.method_not_found(AGENT_METHODS["nes_start"])
-
-    async def suggest_nes(
-        self,
-        session_id: str,
-        uri: str,
-        version: int,
-        position: Position,
-        trigger_kind: Literal["automatic", "diagnostic", "manual"],
-        selection: Range | None = None,
-        context: NesSuggestContext | None = None,
-        **kwargs: Any,
-    ) -> SuggestNesResponse:
-        raise RequestError.method_not_found(AGENT_METHODS["nes_suggest"])
-
-    async def close_nes(self, session_id: str, **kwargs: Any) -> CloseNesResponse:
-        raise RequestError.method_not_found(AGENT_METHODS["nes_close"])
-
-    async def accept_nes(self, session_id: str, id: str, **kwargs: Any) -> None:  # noqa: A002
-        pass
-
-    async def reject_nes(
-        self,
-        session_id: str,
-        id: str,  # noqa: A002
-        reason: Literal["rejected", "ignored", "replaced", "cancelled"] | None = None,
-        **kwargs: Any,
-    ) -> None:
-        pass
-
-    async def did_open(
-        self,
-        session_id: str,
-        uri: str,
-        language_id: str,
-        version: int,
-        text: str,
-        **kwargs: Any,
-    ) -> None:
-        pass
-
-    async def did_change(
-        self,
-        session_id: str,
-        uri: str,
-        version: int,
-        content_changes: list[TextDocumentContentChangeEvent],
-        **kwargs: Any,
-    ) -> None:
-        pass
-
-    async def did_close(self, session_id: str, uri: str, **kwargs: Any) -> None:
-        pass
-
-    async def did_save(self, session_id: str, uri: str, **kwargs: Any) -> None:
-        pass
-
-    async def did_focus(
-        self,
-        session_id: str,
-        uri: str,
-        version: int,
-        position: Position,
-        visible_range: Range,
         **kwargs: Any,
     ) -> None:
         pass

@@ -15,8 +15,6 @@ from acp.schema import (
     HttpHeader,
     HttpMcpServer,
     McpServerStdio,
-    Position,
-    Range,
     SseMcpServer,
     TextResourceContents,
 )
@@ -205,19 +203,8 @@ async def test_protocol_methods_without_behavior_answer_quietly(adapter):
     assert await adapter.ext_notification("custom/notify", {}) is None
 
 
-async def test_editor_notifications_are_accepted_and_ignored(adapter):
-    here = Position(line=0, character=0)
-    notifications = [
-        adapter.notify_mcp("c", "notifications/x"),
-        adapter.accept_nes("s", "n1"),
-        adapter.reject_nes("s", "n1"),
-        adapter.did_open("s", "file:///a.py", "python", 1, "x = 1"),
-        adapter.did_change("s", "file:///a.py", 2, []),
-        adapter.did_close("s", "file:///a.py"),
-        adapter.did_save("s", "file:///a.py"),
-        adapter.did_focus("s", "file:///a.py", 2, here, Range(start=here, end=here)),
-    ]
-    assert [await n for n in notifications] == [None] * len(notifications)
+async def test_mcp_notifications_are_accepted_and_ignored(adapter):
+    assert await adapter.notify_mcp("srv", "r1", "notifications/x") is None
 
 
 @pytest.mark.parametrize(
@@ -226,15 +213,12 @@ async def test_editor_notifications_are_accepted_and_ignored(adapter):
         (lambda a: a.list_providers(), "providers/list"),
         (lambda a: a.set_provider("p", "openai", "http://x"), "providers/set"),
         (lambda a: a.disable_provider("p"), "providers/disable"),
-        (lambda a: a.mcp_message("c", "tools/list"), "mcp/message"),
-        (lambda a: a.start_nes(), "nes/start"),
-        (
-            lambda a: a.suggest_nes(
-                "s", "u", 1, Position(line=0, character=0), "manual"
-            ),
-            "nes/suggest",
-        ),
-        (lambda a: a.close_nes("s"), "nes/close"),
+        (lambda a: a.auth_status(), "auth/status"),
+        (lambda a: a.archive_session("s"), "session/archive"),
+        (lambda a: a.unarchive_session("s"), "session/unarchive"),
+        (lambda a: a.session_status("s"), "session/status"),
+        (lambda a: a.session_options("/tmp"), "session/options"),
+        (lambda a: a.set_session_title("s", "t"), "session/set_title"),
     ],
     ids=lambda v: v if isinstance(v, str) else "",
 )
