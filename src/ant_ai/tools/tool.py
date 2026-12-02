@@ -1,10 +1,8 @@
 from __future__ import annotations
 
 import asyncio
-import functools
 import inspect
 import typing
-from asyncio import AbstractEventLoop
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from contextvars import ContextVar
@@ -407,9 +405,7 @@ class Tool(BaseModel):
             # result should already be a coroutine
             return await cast(Awaitable[Any], result)
 
-        loop: AbstractEventLoop = asyncio.get_running_loop()
-        bound: partial[Any] = functools.partial(self._call_func, *args, **kwargs)
-        return await loop.run_in_executor(None, bound)
+        return await asyncio.to_thread(self._call_func, *args, **kwargs)
 
     @model_serializer
     def _serialize(self) -> dict[str, Any]:
