@@ -2,9 +2,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from acp.schema import LoadSessionResponse, ResumeSessionResponse
+
 from ant_ai.acp.server.defaults import ACPAgentDefaults, initialize_response
 from ant_ai.acp.server.dispatch import ACPCommandDispatcher
 from ant_ai.acp.server.sessions import ACPSessions, McpServers
+from ant_ai.acp.server.translator import history_updates
 from ant_ai.acp.server.turns import ACPTurnRunner, bind_turn, prompt_text
 from ant_ai.core.types import InvocationContext
 
@@ -18,7 +21,6 @@ if TYPE_CHECKING:
         Implementation,
         InitializeResponse,
         ListSessionsResponse,
-        LoadSessionResponse,
         NewSessionResponse,
         PromptResponse,
     )
@@ -84,8 +86,23 @@ class ACPAdapter(ACPAgentDefaults):
         mcp_servers: McpServers = None,
         additional_directories: list[str] | None = None,
         **kwargs: Any,
-    ) -> LoadSessionResponse | None:
-        return self._sessions.load(session_id)
+    ) -> LoadSessionResponse:
+        await self._sessions.reopen(session_id, cwd, mcp_servers)
+        if self._client is not None:
+            for update in history_updates(self._sessions.histories[session_id]):
+                await self._client.session_update(session_id=session_id, update=update)
+        return LoadSessionResponse()
+
+    async def resume_session(
+        self,
+        session_id: str,
+        cwd: str,
+        additional_directories: list[str] | None = None,
+        mcp_servers: McpServers = None,
+        **kwargs: Any,
+    ) -> ResumeSessionResponse:
+        await self._sessions.reopen(session_id, cwd, mcp_servers)
+        return ResumeSessionResponse()
 
     async def list_sessions(
         self,
@@ -93,7 +110,7 @@ class ACPAdapter(ACPAgentDefaults):
         cursor: str | None = None,
         **kwargs: Any,
     ) -> ListSessionsResponse:
-        return self._sessions.list_all()
+        return self._sessions.list_all(cwd, cursor)
 
     async def prompt(
         self,
@@ -102,6 +119,7 @@ class ACPAdapter(ACPAgentDefaults):
         message_id: str | None = None,
         **kwargs: Any,
     ) -> PromptResponse:
+        self._sessions.require(session_id)
         bind_turn(session_id, self._sessions, self._client, self._client_capabilities)
         text: str = prompt_text(prompt)
         await self._commands.advertise(self._client, session_id)
@@ -128,11 +146,12 @@ class ACPAdapter(ACPAgentDefaults):
         mcp_servers: McpServers = None,
         **kwargs: Any,
     ) -> ForkSessionResponse:
-        return self._sessions.fork(session_id, cwd)
+        return await self._sessions.fork(session_id, cwd, mcp_servers)
 
     async def close_session(
         self, session_id: str, **kwargs: Any
     ) -> CloseSessionResponse | None:
+        self._turns.cancel(session_id)
         self._sessions.drop(session_id)
         self._commands.sent.discard(session_id)
         return None

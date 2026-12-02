@@ -128,6 +128,7 @@ class ACPTurnRunner:
 
         if session_id in sessions.histories:
             sessions.histories[session_id].extend(turn)
+            sessions.touch(session_id)
 
         return PromptResponse(stop_reason="end_turn")
 

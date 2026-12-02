@@ -1,15 +1,17 @@
 from __future__ import annotations
 
 import uuid
+from collections import defaultdict
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
+from acp.exceptions import RequestError
 from acp.schema import (
     AcpMcpServer,
     DeleteSessionResponse,
     ForkSessionResponse,
     HttpMcpServer,
     ListSessionsResponse,
-    LoadSessionResponse,
     McpServerStdio,
     NewSessionResponse,
     PermissionOptionKind,
@@ -29,13 +31,33 @@ McpServer = HttpMcpServer | SseMcpServer | AcpMcpServer | McpServerStdio
 McpServers = list[McpServer] | None
 
 
+def unknown_session(session_id: str) -> RequestError:
+    """The ACP error for a request naming a session that does not exist."""
+    return RequestError(-32002, "Resource not found", {"sessionId": session_id})
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def _headers(srv: HttpMcpServer | SseMcpServer) -> dict[str, str]:
+    values: defaultdict[str, list[str]] = defaultdict(list)
+    for h in srv.headers or []:
+        values[h.name].append(h.value)
+    return {name: ", ".join(vals) for name, vals in values.items()}
+
+
 async def _server_tools(srv: McpServer) -> list[Tool]:
-    if isinstance(srv, HttpMcpServer):
-        return await mcp_tools_from_url(srv.url)
     if isinstance(srv, SseMcpServer):
-        headers: dict[str, str] = {h.name: h.value for h in (srv.headers or [])}
-        return await mcp_tools_from_url(srv.url, headers=headers, transport="sse")
-    # McpServerStdio: subprocess management out of scope
+        return await mcp_tools_from_url(srv.url, headers=_headers(srv), transport="sse")
+    if isinstance(srv, HttpMcpServer):
+        return await mcp_tools_from_url(srv.url, headers=_headers(srv))
+    # stdio and acp transports: subprocess / client-side management out of scope
+    logger.warning(
+        "acp: MCP server '{}' ({}) is not supported; its tools are skipped",
+        srv.name,
+        type(srv).__name__,
+    )
     return []
 
 
@@ -68,6 +90,7 @@ class ACPSessions:
         self.histories: dict[str, list[BaseMessage]] = {}
         self.agents: dict[str, Agent] = {}
         self.cwds: dict[str, str] = {}
+        self.updated: dict[str, str] = {}
         self.permissions: dict[str, dict[str, PermissionOptionKind]] = {}
 
     def agent(self, session_id: str) -> Agent:
@@ -76,30 +99,62 @@ class ACPSessions:
     def set_agent(self, session_id: str, agent: Agent) -> None:
         self.agents[session_id] = agent
 
-    async def new(self, cwd: str, mcp_servers: McpServers) -> NewSessionResponse:
-        session_id = str(uuid.uuid4())
-        self.histories[session_id] = []
-        self.cwds[session_id] = cwd
-        logger.debug("acp: new_session cwd='{}'", cwd)
-        self.agents[session_id] = await with_mcp_tools(self.base_agent, mcp_servers)
-        return NewSessionResponse(session_id=session_id)
-
-    def load(self, session_id: str) -> LoadSessionResponse | None:
+    def require(self, session_id: str) -> list[BaseMessage]:
+        """The session's history; raises the ACP error if there is no such session."""
         if session_id not in self.histories:
-            return None
-        return LoadSessionResponse()
+            raise unknown_session(session_id)
+        return self.histories[session_id]
 
-    def list_all(self) -> ListSessionsResponse:
+    def touch(self, session_id: str) -> None:
+        self.updated[session_id] = _now()
+
+    def _add(self, cwd: str, agent: Agent, history: list[BaseMessage]) -> str:
+        session_id = str(uuid.uuid4())
+        self.histories[session_id] = history
+        self.cwds[session_id] = cwd
+        self.agents[session_id] = agent
+        self.touch(session_id)
+        return session_id
+
+    async def new(self, cwd: str, mcp_servers: McpServers) -> NewSessionResponse:
+        logger.debug("acp: new_session cwd='{}'", cwd)
+        agent: Agent = await with_mcp_tools(self.base_agent, mcp_servers)
+        return NewSessionResponse(session_id=self._add(cwd, agent, []))
+
+    async def reopen(self, session_id: str, cwd: str, mcp_servers: McpServers) -> None:
+        """Take the cwd and MCP servers a `session/load` or `session/resume` sends."""
+        self.require(session_id)
+        if mcp_servers:
+            self.agents[session_id] = await with_mcp_tools(self.base_agent, mcp_servers)
+        self.cwds[session_id] = cwd
+
+    def list_all(
+        self, cwd: str | None = None, cursor: str | None = None
+    ) -> ListSessionsResponse:
+        # Every session fits in one page, so no cursor was ever handed out.
+        if cursor is not None:
+            raise RequestError.invalid_params({"cursor": cursor})
         sessions: list[SessionInfo] = [
-            SessionInfo(session_id=sid, cwd="") for sid in self.histories
+            SessionInfo(
+                session_id=sid,
+                cwd=self.cwds.get(sid, ""),
+                updated_at=self.updated.get(sid),
+            )
+            for sid in self.histories
+            if cwd is None or self.cwds.get(sid) == cwd
         ]
         return ListSessionsResponse(sessions=sessions)
 
-    def fork(self, session_id: str, cwd: str) -> ForkSessionResponse:
-        new_id = str(uuid.uuid4())
-        self.histories[new_id] = list(self.histories.get(session_id, []))
-        self.cwds[new_id] = cwd
-        self.agents[new_id] = self.agent(session_id)
+    async def fork(
+        self, session_id: str, cwd: str, mcp_servers: McpServers
+    ) -> ForkSessionResponse:
+        history: list[BaseMessage] = self.require(session_id)
+        agent: Agent = (
+            await with_mcp_tools(self.base_agent, mcp_servers)
+            if mcp_servers
+            else self.agent(session_id)
+        )
+        new_id: str = self._add(cwd, agent, list(history))
         self.permissions[new_id] = dict(self.permissions.get(session_id, {}))
         return ForkSessionResponse(session_id=new_id)
 
@@ -107,6 +162,7 @@ class ACPSessions:
         self.histories.pop(session_id, None)
         self.agents.pop(session_id, None)
         self.cwds.pop(session_id, None)
+        self.updated.pop(session_id, None)
         self.permissions.pop(session_id, None)
 
     def delete(self, session_id: str) -> DeleteSessionResponse:
