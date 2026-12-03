@@ -11,7 +11,7 @@ from ant_ai.core.events import (
     ToolCallingEvent,
 )
 from ant_ai.core.message import Message, MessageChunk
-from ant_ai.core.response import ChatLLMStreamChunk
+from ant_ai.core.response import ChatLLMStreamChunk, TokenUsage
 from ant_ai.core.result import StepResult, TransitionAction
 from ant_ai.core.types import InvocationContext, State
 from ant_ai.steps.llm_step import LLMStep
@@ -190,3 +190,80 @@ async def test_streaming_splits_whole_calls_a_provider_sends_under_one_index():
         tool_call("tool_a", "{}", "call-0"),
         tool_call("tool_b", "{}", "call-1"),
     )
+
+
+class KnownWindowLLM(ScriptedLLM):
+    @property
+    def context_window(self) -> int:
+        return 128_000
+
+
+@pytest.mark.parametrize("streamed", [False, True], ids=["run", "stream"])
+@pytest.mark.parametrize("backend", [KnownWindowLLM, ScriptedLLM])
+async def test_tool_call_event_carries_usage_and_context_window(streamed, backend):
+    response = call("my_tool")
+    response.usage = {"prompt_tokens": 1200, "completion_tokens": 30}
+    llm = backend(response)
+
+    out = await items(LLMStep(llm=llm, system_message=SYSTEM), streamed=streamed)
+
+    event = next(i for i in out if isinstance(i, ToolCallingEvent))
+    assert event.usage is not None
+    assert (event.usage.input_tokens, event.usage.output_tokens) == (1200, 30)
+    assert event.usage.used == 1230
+    assert event.usage.context_window == llm.context_window
+
+
+class StructuralLLM:
+    """A backend that matches `ChatLLM` without inheriting from it."""
+
+    model = "structural"
+    api_key = None
+    api_base = None
+
+    def __init__(self, *replies) -> None:
+        self._inner = ScriptedLLM(*replies)
+
+    async def ainvoke(self, messages, **kwargs):
+        return await self._inner.ainvoke(messages, **kwargs)
+
+    def stream(self, messages, **kwargs):
+        return self._inner.stream(messages, **kwargs)
+
+
+@pytest.mark.parametrize("streamed", [False, True], ids=["run", "stream"])
+async def test_a_backend_without_context_window_still_reports_usage(streamed):
+    response = call("my_tool")
+    response.usage = {"prompt_tokens": 1200, "completion_tokens": 30}
+    step = LLMStep(llm=StructuralLLM(response), system_message=SYSTEM)
+
+    out = await items(step, streamed=streamed)
+
+    event = next(i for i in out if isinstance(i, ToolCallingEvent))
+    assert event.usage == TokenUsage(input_tokens=1200, output_tokens=30)
+
+
+async def test_without_reported_usage_the_event_has_none():
+    step = LLMStep(llm=ScriptedLLM("hi"), system_message=SYSTEM)
+
+    out = await items(step)
+
+    assert next(i for i in out if isinstance(i, FinalAnswerEvent)).usage is None
+
+
+async def test_a_streamed_answer_carries_the_usage_of_its_last_chunk():
+    chunks = [
+        text("Hello"),
+        ChatLLMStreamChunk(
+            delta=MessageChunk(role="assistant", delta=""),
+            usage={"prompt_tokens": 50, "completion_tokens": 1},
+        ),
+    ]
+    step = LLMStep(llm=ChunkedLLM(chunks), system_message=SYSTEM)
+
+    out = await items(step, streamed=True)
+
+    final = next(i for i in out if isinstance(i, FinalAnswerEvent))
+    assert final.content == "Hello"
+    assert final.usage is not None and final.usage.used == 51
+    assert [i.delta for i in out if isinstance(i, ContentDeltaEvent)] == ["Hello"]

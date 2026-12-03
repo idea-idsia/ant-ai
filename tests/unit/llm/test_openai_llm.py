@@ -50,3 +50,7 @@ def test_api_base_none_uses_the_sdk_default(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
     chat = OpenAIChat("m", api_key="dummy")
     assert str(chat.client.base_url) == "https://api.openai.com/v1/"
+
+
+def test_context_window_resolves_an_openai_model_name():
+    assert OpenAIChat("gpt-4o-mini", api_key="dummy").context_window == 128_000

@@ -11,6 +11,7 @@ from ant_ai.core.message import (
     ToolCallMessage,
     ToolCallResultMessage,
 )
+from ant_ai.core.response import TokenUsage
 
 type EventSource = Literal["agent", "action", "workflow"]
 """Sources where events are generated during a run."""
@@ -114,6 +115,10 @@ class FinalAnswerEvent(AgentEvent):
         default=None,
         description="Correlates this event with the ContentDeltaEvents that preceded it, when streamed.",
     )
+    usage: TokenUsage | None = Field(
+        default=None,
+        description="Tokens of the model call that produced the answer, when the model reports them.",
+    )
 
 
 class MaxStepsReachedEvent(AgentEvent):
@@ -145,6 +150,10 @@ class ToolCallingEvent(AgentEvent):
     stream_id: str | None = Field(
         default=None,
         description="Correlates this event with the ContentDeltaEvents that preceded it, when streamed.",
+    )
+    usage: TokenUsage | None = Field(
+        default=None,
+        description="Tokens of the model call that requested the tools, when the model reports them.",
     )
 
 

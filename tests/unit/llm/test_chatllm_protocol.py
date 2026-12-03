@@ -13,6 +13,10 @@ class _NoOverridesLLM(ChatLLM):
     """Implements none of invoke/ainvoke/stream."""
 
 
+def test_context_window_defaults_to_none():
+    assert _NoOverridesLLM().context_window is None
+
+
 async def test_stream_default_replays_ainvoke_as_one_chunk():
     llm = ScriptedLLM(answer("hello", reasoning="thinking"))
     chunks = [c async for c in llm.stream(PROMPT)]

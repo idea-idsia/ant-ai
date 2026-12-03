@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from pydantic import BaseModel
 
     from ant_ai.core.events import BaseEvent
+    from ant_ai.core.response import TokenUsage
     from ant_ai.core.types import InvocationContext, State
     from ant_ai.hooks import WrapCall
     from ant_ai.tools.registry import ToolRegistry
@@ -53,6 +54,7 @@ class _Turn:
     loop_step: int
     result: StepResult | None = None
     stream_id: str | None = None
+    usage: TokenUsage | None = None
     done: bool = False
 
     def reply(self) -> tuple[StepResult, LLMOutput]:
@@ -147,6 +149,7 @@ class ReActLoop(BaseAgentLoop):
                     plan.coerce_schema,
                     ctx,
                     stream_id=turn.stream_id,
+                    usage=turn.usage,
                 )
                 record_answer(state, final_event.content)
                 turn.done = True
@@ -169,8 +172,10 @@ class ReActLoop(BaseAgentLoop):
             elif isinstance(item, FinalAnswerEvent):
                 # LLMStep emits a FinalAnswerEvent before its StepResult as a side-effect.
                 # We emit the real FinalAnswerEvent below after optional schema handling,
-                # but keep its stream_id so a streamed answer's A2A artifact can be closed.
+                # but keep its stream_id so a streamed answer's A2A artifact can be closed,
+                # and the token usage of the model call that wrote it.
                 turn.stream_id = item.stream_id
+                turn.usage = item.usage
             else:
                 yield item
 
@@ -228,11 +233,12 @@ class ReActLoop(BaseAgentLoop):
         ctx: InvocationContext | None,
         *,
         stream_id: str | None = None,
+        usage: TokenUsage | None = None,
     ) -> FinalAnswerEvent:
         final_text: str = text
         if response_schema is not None:
             final_text: str = await self._coerce_to_schema(text, response_schema, ctx)
-        return final_answer_event(final_text, loop_step, stream_id)
+        return final_answer_event(final_text, loop_step, stream_id, usage)
 
     async def _coerce_to_schema(
         self,
