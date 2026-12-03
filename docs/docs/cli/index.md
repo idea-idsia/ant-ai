@@ -7,10 +7,20 @@ title: Terminal client
 !!! note "Prototype"
     `ant` is an early prototype. Its commands, options and layout may change between releases.
 
-`ant` is a small coding agent that runs in the terminal, built only on the public ant-ai API. It serves two purposes: a ready-to-use agent that reads, edits and runs code in a folder, and a client for any agent served over [ACP](../acp/index.md), with a full-screen view that follows the run.
+`ant` is a small coding agent that runs in the terminal, built only on the public ant-ai API. You give it a task in plain words, such as "fix the failing test", and it reads the files of one folder, changes them and runs commands there, asking before every write or command; each step shows while it happens. It serves two purposes: a ready-to-use agent that reads, edits and runs code in a folder, and a client for any agent served over [ACP](../acp/index.md), with a full-screen view that follows the run.
+
+It is also an example of the library at work. The agent is a plain [`Agent`][ant_ai.agent.agent.Agent] with the built-in file and shell tools and a planning tool; served with [`ACPServer`][ant_ai.acp.server.ACPServer], it asks for permission with `request_permission`; and the full-screen view reaches it only over ACP, as an editor would. Its source, in `ant_ai/cli`, shows how these pieces fit together.
 
 ```bash
 uv add "ant-ai[cli]"
+```
+
+A first run, with a model and its key (see [Settings](#settings)):
+
+```bash
+export ANT_MODEL=anthropic/claude-sonnet-5-5 ANTHROPIC_API_KEY=...
+cd my-project
+ant --tui "explain what this project does"
 ```
 
 The `cli` extra adds [Rich](https://github.com/Textualize/rich), [prompt_toolkit](https://github.com/prompt-toolkit/python-prompt-toolkit) and [Textual](https://github.com/Textualize/textual).
@@ -69,7 +79,7 @@ Conversations are saved per folder under `~/.ant/sessions` (or `$ANT_HOME/sessio
 | **Tools**    | The tools used in the conversation, how many times, and how many failed.            |
 | **Messages** | Your messages, the answers, and the tasks and answers between agents, each with its time. `Enter` on a row shows it in full. |
 
-The line under the conversation shows what the agent is doing, an estimate of how full the model's context window is, the steps, the time and the tool calls. On a narrower terminal the same parts are in a panel at the top, closed until you open it, and the plan is a block of the conversation. A permission question takes the place of the input.
+The line under the conversation shows what the agent is doing, how full the model's context window is, the steps, the time and the tool calls. The context is the count the agent reports after each model call (ACP `usage_update`, which [`ACPServer`][ant_ai.acp.server.ACPServer] sends when the model reports its token usage and LiteLLM knows its window), with what arrived since, such as tool results, estimated on top; with an agent that reports nothing it is all estimated from the characters seen. On a narrower terminal the same parts are in a panel at the top, closed until you open it, and the plan is a block of the conversation. A permission question takes the place of the input.
 
 | Key      | Action                       |
 | -------- | ---------------------------- |
@@ -86,7 +96,6 @@ The view only speaks ACP, so it also works with an agent written by someone else
 
 ## Limits of the prototype
 
-- The context size is estimated from the characters seen, not read from the model's token usage.
 - `/resume` and `-c` are not available in the full-screen view yet.
 - A command stopped with `Esc` may keep running in the background.
 - Tool results are not limited in size yet ([#198](https://github.com/idea-idsia/ant-ai/issues/198)): reading a very long file, listing a large folder or a command with a long output sends all of it to the model, which can fill its context or make a turn expensive. Run `ant` in a project folder, not in your home.
