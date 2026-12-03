@@ -13,6 +13,7 @@ from rich.status import Status
 from rich.table import Table
 from rich.text import Text
 
+from ant_ai.cli.acp_client import ACPToolCall
 from ant_ai.core.events import (
     BaseEvent,
     ClarificationNeededEvent,
@@ -180,6 +181,9 @@ class Renderer:
     def partial(self, text: str) -> None:
         """A piece of text still being written; printed once complete."""
 
+    def usage(self, used: int, size: int) -> None:
+        """The line output shows no context."""
+
     @contextmanager
     def turn(self) -> Generator[None]:
         """Wrap one user turn: spinner while waiting, summary at the end."""
@@ -262,8 +266,9 @@ class Renderer:
     def _result(self, event: ToolResultEvent) -> None:
         call = self._pending.pop(event.tool_call_id, None)
         line = Text()
-        line.append("plan" if event.name == PLAN_TOOL else event.name, style="bold")
-        if call is not None and event.name != PLAN_TOOL:
+        title = call.title if isinstance(call, ACPToolCall) else event.name
+        line.append("plan" if event.name == PLAN_TOOL else title, style="bold")
+        if call is not None and event.name != PLAN_TOOL and title == call.function.name:
             line.append(f"  {main_argument(call)}")
         if event.is_error:
             line.append(f"  ✗ {error_line(event.content)}", style="red")
