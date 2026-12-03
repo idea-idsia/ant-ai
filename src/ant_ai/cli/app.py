@@ -177,6 +177,8 @@ class Session:
         if last is None:
             return False
         self.state = State(messages=history.load(last))
+        if last != self.file:
+            self._always.clear()
         self.file = last
         self.ctx = InvocationContext(session_id=last.stem)
         return True
@@ -346,13 +348,14 @@ def main(argv: list[str] | None = None) -> int:
         if not command:
             console.print(Text(f"ant: --agent: {error}", style="red"))
             return 2
-        label = model_label(args.model) if args.model else command[0]
+        model = None if args.agent else args.model
+        label = model_label(model) if model else command[0]
         max_steps = None if args.agent else args.max_steps
         run(
             command,
             args.workspace,
             label=label,
-            model=args.model,
+            model=model,
             max_steps=max_steps,
             task=" ".join(args.prompt) or None,
         )

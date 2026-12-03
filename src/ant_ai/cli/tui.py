@@ -1,6 +1,6 @@
 """`ant --tui`: the ACP client of `ant` as a Textual app.
 
-The conversation takes the whole width, with every tool call folded on one line.
+The conversation is left aligned, with every tool call folded on one line.
 The line above the input follows the run. The agents, the tools used and the
 messages between agents are in a panel that only Ctrl+T opens and closes: at
 the right of the conversation on a wide screen, above it on a narrow one.
@@ -19,7 +19,7 @@ from typing import Any
 
 from acp import RequestError
 from markdown_it import MarkdownIt
-from rich.cells import cell_len, set_cell_size
+from rich.cells import cell_len, set_cell_size, split_text
 from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
@@ -40,7 +40,7 @@ from textual.widgets import (
 from textual.widgets.tree import TreeNode
 from textual.worker import Worker, get_current_worker
 
-from ant_ai.cli.acp_client import RemoteSession
+from ant_ai.cli.acp_client import ACPToolCall, HandshakeTimeout, RemoteSession
 from ant_ai.cli.render import (
     LOGO,
     PLAN_MARKS,
@@ -86,11 +86,14 @@ Screen.-side #panel { display: block; dock: right; width: 32; height: 100%; layo
 Screen.-side #panel.-shut { display: none; }
 #side-plan { display: none; }
 Screen.-side #side-plan { display: block; width: 100%; height: auto; max-height: 12; }
+Screen.-side #side-plan.-empty { display: none; }
 #upper { width: 100%; height: 1fr; }
 Screen.-side #agents, Screen.-side #tools { width: 100%; height: auto; max-height: 10; }
 Screen.-side #messages, Screen.-side #no-messages { width: 100%; height: 1fr; }
 .welcome { width: 100%; height: 100%; content-align: center middle; color: #a99bc9; }
 #conversation { width: 100%; height: 1fr; scrollbar-size-vertical: 1; }
+#conversation > * { max-width: 110; }
+#conversation > .welcome { max-width: 100%; }
 #status { width: 100%; height: 1; margin: 1 0 0 0; padding: 0 0 0 1; }
 #ask { margin: 0; border: round #6c5a8e; background: #1b1c21; }
 #ask:focus { background-tint: transparent; }
@@ -99,6 +102,7 @@ Screen.-side #messages, Screen.-side #no-messages { width: 100%; height: 1fr; }
 .plan { margin: 0 0 1 2; }
 Screen.-side .plan { display: none; }
 Screen.-side.-panel-shut .plan { display: block; }
+#conversation > .plan.-empty { display: none; }
 #agents { width: 1fr; }
 #tools { width: 1fr; scrollbar-size-vertical: 1; }
 #messages { display: none; scrollbar-size-vertical: 1; scrollbar-gutter: stable; }
@@ -143,6 +147,8 @@ def _call_title(call: ToolCall) -> str:
     if call.function.name == PLAN_TOOL:
         items = len(todos(call))
         return f"plan  {items} item{'' if items == 1 else 's'}"
+    if isinstance(call, ACPToolCall) and call.title != call.function.name:
+        return call.title
     return f"{call.function.name}  {main_argument(call)}"
 
 
@@ -276,6 +282,25 @@ class MessagesTable(DataTable[str]):
             app.call_after_refresh(app.view.fill_messages)
 
 
+class WorkspaceHeader(Header):
+    """The header with the end of the workspace path in view."""
+
+    def on_resize(self) -> None:
+        self.call_after_refresh(self._show_workspace)
+
+    def _show_workspace(self) -> None:
+        app = self.app
+        if isinstance(app, AntApp):
+            title = self.query_one("HeaderTitle")
+            prefix = f"{app.session.label} · "
+            suffix = " · ACP"
+            fixed = app.format_title(self.screen_title, prefix + suffix)
+            shown = _cut_path(
+                app._workspace_label, title.size.width - fixed.cell_length
+            )
+            app.sub_title = prefix + shown + suffix
+
+
 class AntApp(App[None]):
     """The conversation with one ACP agent, and what follows its run below it."""
 
@@ -288,8 +313,8 @@ class AntApp(App[None]):
         Binding("escape", "stop", "stop"),
         Binding("ctrl+l", "clear", "new conversation"),
         # With priority: it works while a permission question is open too.
-        Binding("ctrl+t", "toggle_panel", "panel", priority=True),
-        Binding("ctrl+o", "toggle_all", "details"),
+        Binding("ctrl+t", "toggle_panel", "toggle panel", priority=True),
+        Binding("ctrl+o", "toggle_all", "fold/unfold"),
         Binding("ctrl+q", "quit", "quit"),
     ]
 
@@ -312,8 +337,14 @@ class AntApp(App[None]):
             renderer=self.view,
             read_answer=self.ask_permission,
         )
-        shown = str(self.session.workspace).replace(str(Path.home()), "~", 1)
-        self.sub_title = f"{label} · {shown} · ACP"
+        path = self.session.workspace
+        home = Path.home()
+        self._workspace_label = (
+            str(Path("~") / path.relative_to(home))
+            if path.is_relative_to(home)
+            else str(path)
+        )
+        self.sub_title = f"{label} · {self._workspace_label} · ACP"
         self._running_turn: Worker[None] | None = None
         # Messages that wait for the agent: to start, or to end its turn.
         self._queued: list[str] = [task] if task else []
@@ -322,7 +353,7 @@ class AntApp(App[None]):
         self._stopped = False
 
     def compose(self) -> ComposeResult:
-        yield Header()
+        yield WorkspaceHeader()
         with Vertical(id="main"):
             with Vertical(id="upper"):
                 with Horizontal(id="panel"):
@@ -332,12 +363,13 @@ class AntApp(App[None]):
                     agents.border_title = "AGENTS"
                     yield agents
                     # Under the agents: the plan of the one at work.
-                    plan = Static(id="side-plan", classes="panel")
+                    plan = Static(id="side-plan", classes="panel -empty")
                     plan.border_title = "PLAN"
                     yield plan
                     with VerticalScroll(id="tools", classes="panel") as tools:
                         tools.border_title = "TOOLS"
-                        yield Static(Text("none yet", style="#8a8f99"), id="used")
+                        tools.display = False
+                        yield Static(id="used")
                     table = MessagesTable(
                         id="messages",
                         classes="panel",
@@ -355,12 +387,11 @@ class AntApp(App[None]):
                 # Under the conversation, so the column reaches the input.
                 yield Static(id="status")
             yield Input(placeholder="ask ant to do something", id="ask")
-        yield Footer()
+        yield Footer(compact=True)
 
     def on_mount(self) -> None:
         table = self.query_one("#messages", DataTable)
         table.add_column("message", key="message")
-        self.view._show_side_plan()
         self.view.reset_context()
         self.view.doing("connecting")
         # Keys typed while the agent starts are kept: the message waits for it.
@@ -379,19 +410,30 @@ class AntApp(App[None]):
                 self.query_one("#ask", Input).focus()
                 if self._queued:
                     self._start(self._queued.pop(0))
-                await asyncio.Event().wait()
-        except (ConnectionError, OSError) as e:
+                exit_code = await self.session.wait_for_exit()
+                self._agent_stopped(
+                    ConnectionError(f"process exited with code {exit_code}")
+                )
+        except (ConnectionError, OSError, RequestError) as e:
             self._agent_stopped(e)
 
     def _agent_stopped(self, error: BaseException) -> None:
+        if self._stopped:
+            return
         self._stopped = True
         if not self.is_running:
             # The app is closing and takes the agent down with it: nothing to
             # tell, and the screen is already gone.
             return
-        if self.view.current == "connecting":
-            self.view.doing("")
-        lines = "\n".join(self.session.stderr)
+        self.view.stopped()
+        if isinstance(error, RequestError):
+            self.view.note(f"the agent stopped: {_request_error_line(error)}")
+            return
+        lines = (
+            ""
+            if isinstance(error, HandshakeTimeout)
+            else "\n".join(self.session.stderr)
+        )
         self.view.note(f"the agent stopped: {error}\n{lines}".rstrip())
 
     async def ask_permission(self, question: str) -> str:
@@ -457,7 +499,7 @@ class AntApp(App[None]):
                 # The agent process exited or broke the protocol mid-turn.
                 self._agent_stopped(e)
                 return
-            if not self._queued:
+            if self._stopped or not self._queued:
                 return
             if get_current_worker().is_cancelled:
                 # Esc stopped this turn: the next one gets a worker of its
@@ -479,9 +521,20 @@ class AntApp(App[None]):
                 self._queued.clear()
 
     async def action_clear(self) -> None:
-        if self._busy() or self._stopped or not self._connected.is_set():
+        if self._stopped:
+            self.view.note("the agent is not running: restart ant")
             return
-        await self.session.clear()
+        if self._busy() or not self._connected.is_set():
+            return
+        try:
+            await self.session.clear()
+        except RequestError as e:
+            self.view.note(f"new conversation failed: {_request_error_line(e)}")
+            return
+        except OSError as e:
+            self._agent_stopped(e)
+            self.view.note("the agent is not running: restart ant")
+            return
         await self.query_one("#conversation").remove_children()
         self.view.reset(self.session.agent_name or "agent")
         self.view.note("new conversation")
@@ -539,11 +592,16 @@ class TuiView:
         self.max_steps = max_steps
         self._context_chars = 0
         self._used_tokens = 0
+        # The tokens the agent last reported, and whether that report already
+        # counts the answer that follows it.
+        self._reported = 0
+        self._answer_counted = False
         self._context_text = Text("")
         self.verbose = False
         # Each running call: its box, its result and when it started.
         self._calls: dict[str, tuple[ToolCall, Collapsible, Static, float]] = {}
         self._agent_nodes: dict[str, TreeNode[str]] = {}
+        self._agent_calls: dict[str, str] = {}
         self._root: TreeNode[str] | None = None
         self._agent = "agent"
         self._started = self._took = 0.0
@@ -587,7 +645,7 @@ class TuiView:
         finally:
             self._end_live()
             self._close_open_calls()
-            self._set_state(self._root, "waiting")
+            self._set_state(self._root, "stopped" if self.app._stopped else "waiting")
             self._took = time.monotonic() - self._started
             self.doing("")
 
@@ -635,8 +693,12 @@ class TuiView:
         return self._doing
 
     def doing(self, what: str) -> None:
-        self._doing = what
+        self._doing = "stopped" if self.app._stopped else what
         self.show_status()
+
+    def stopped(self) -> None:
+        self._set_state(self._root, "stopped")
+        self.doing("stopped")
 
     def follow_end(self) -> None:
         """Keep the end in view, only while the conversation fills the screen."""
@@ -660,7 +722,7 @@ class TuiView:
         if not self.app.query("#status"):
             return
         self.follow_end()
-        if self._doing:
+        if self._doing and self._doing != "stopped":
             self._frame += 1
             self._draw_live()
             self.show_status()
@@ -668,15 +730,16 @@ class TuiView:
     def show_status(self) -> None:
         # The ant at the start of the line moves its legs while the agent
         # works, one step every two ticks, and stands still when it is done.
-        legs = ANT[(self._frame // 2) % 2] if self._doing else ANT[0]
+        working = bool(self._doing and self._doing != "stopped")
+        legs = ANT[(self._frame // 2) % 2] if working else ANT[0]
         line = Text(legs + " ", style="#a99bc9")
         seconds = self._took
         # What ants do when they look for food: the word while the model thinks.
         state = {"thinking": "foraging", "": "ready"}.get(self._doing, self._doing)
-        line.append(
-            f"{_cut(state, STATE_CHARS - 1):<{STATE_CHARS}}",
-            style="#d4d4d8" if self._doing else "#8a8f99",
-        )
+        style = "#d4d4d8" if working else "#8a8f99"
+        if self._doing == "stopped":
+            style = "#e0b36f"
+        line.append(f"{_cut(state, STATE_CHARS - 1):<{STATE_CHARS}}", style=style)
         line.append_text(self._context_text)
         if not self.app.screen_stack:
             # The app is closing, e.g. quit while a question was open.
@@ -690,7 +753,7 @@ class TuiView:
             line.append(" · " if self.steps else "", style="#8a8f99")
         parts = []
         if self.steps:
-            if self._doing:
+            if working:
                 parts.append(f"step {self.steps}")
                 seconds = time.monotonic() - self._started
             else:
@@ -726,7 +789,8 @@ class TuiView:
             case FinalAnswerEvent():
                 if not written:
                     self._mount(_markdown(event.content or "(no answer)"))
-                self._seen(event.content)
+                if not self._answer_counted:
+                    self._seen(event.content)
                 self._message(self._agent, "you", "answer", event.content)
             case MaxStepsReachedEvent():
                 self.note("stopped: step limit reached")
@@ -737,6 +801,7 @@ class TuiView:
     # -- the app's own calls
 
     def user(self, text: str) -> None:
+        self._answer_counted = False
         self._follow = True
         self._mount(Static(Text(f"› {text}"), classes="user"))
         self.follow_end()
@@ -748,9 +813,10 @@ class TuiView:
         tree = self.app.query_one("#agents", Tree)
         tree.clear()
         self._agent_nodes.clear()
+        self._agent_calls.clear()
         self._root = tree.root.add(name, expand=True, allow_expand=False)
         self._root.data = name
-        self._set_state(self._root, "waiting")
+        self._set_state(self._root, "stopped" if self.app._stopped else "waiting")
 
     def fit_panel(self, opening: bool = False) -> None:
         """Above the conversation: as tall as its longest part, up to a quarter
@@ -805,24 +871,38 @@ class TuiView:
 
     def _close_open_calls(self) -> None:
         """Mark the calls that never got a result, once the turn is over."""
-        for call_id, (call, box, _, _) in self._calls.items():
+        for call, box, _, _ in self._calls.values():
             box.title = f"{_call_title(call)}  ·  stopped"
-            self._set_state(self._agent_nodes.pop(call_id, None), "stopped")
+        for name in set(self._agent_calls.values()):
+            self._set_state(self._agent_nodes[name], "stopped")
+        self._agent_calls.clear()
         self._calls.clear()
 
     def reset_context(self) -> None:
+        self._context_chars = self._reported = 0
+        self._seen("")
+
+    def usage(self, used: int, size: int) -> None:
+        """The tokens the agent reports after a model call, over ACP `usage_update`.
+
+        They replace the estimate: what the model saw, system prompt and tool
+        definitions included, and its reply.
+        """
+        self._reported, self.context_size = used, size
         self._context_chars = 0
+        self._answer_counted = True
         self._seen("")
 
     def _seen(self, text: str) -> None:
-        """Count what went into the conversation, to estimate how full the context is.
+        """Count what went into the conversation, to know how full the context is.
 
-        An estimate: about 4 characters per token, and only what passes over
-        ACP (not the system prompt nor the tool definitions). The exact count
-        needs the agent to send ACP `usage_update`.
+        On top of the last count the agent reported, an estimate of what came
+        after it, such as tool results: about 4 characters per token. With an
+        agent that reports nothing it is all an estimate, and only of what
+        passes over ACP (not the system prompt nor the tool definitions).
         """
         self._context_chars += len(text or "")
-        self._used_tokens = self._context_chars // 4
+        self._used_tokens = self._reported + self._context_chars // 4
         self._show_context()
 
     def _show_context(self) -> None:
@@ -872,9 +952,8 @@ class TuiView:
                 text.append(f" ✗{tool.failed}", style="bold #e07a6f")
             text.append("\n")
         text.rstrip()
-        if not self._used:
-            text.append("none yet", style="#8a8f99")
         self.app.query_one("#used", Static).update(text)
+        self.app.query_one("#tools").display = bool(self._used)
         self.fit_panel()
 
     # -- drawing
@@ -885,6 +964,8 @@ class TuiView:
         box.mount(widget)
 
     def _step(self, event: ToolCallingEvent, written: bool) -> None:
+        # A new step: the answer, if one comes, is not counted yet.
+        self._answer_counted = False
         self._seen(event.content)
         for call in event.tool_calls:
             self._seen(call.function.arguments or "")
@@ -896,13 +977,11 @@ class TuiView:
                 )
             )
         self.doing("running")
+        self.tool_calls += len(event.tool_calls)
         for call in event.tool_calls:
             name = call.function.name
-            # The plan is a block and an agent is in AGENTS: neither is a tool.
-            is_tool = name != PLAN_TOOL and not _is_agent(call)
-            self.tool_calls += is_tool
             self._by_tool.setdefault(name, ToolStats()).calls += 1
-            if is_tool:
+            if name != PLAN_TOOL and not _is_agent(call):
                 self._used.setdefault(name, ToolStats()).calls += 1
                 self._show_used()
             if name == PLAN_TOOL:
@@ -915,11 +994,13 @@ class TuiView:
             if name != PLAN_TOOL:
                 self._mount(box)
             if _is_agent(call):
-                root = self._root or self.app.query_one("#agents", Tree).root
-                node = root.add_leaf(name)
-                node.data = name
-                self._agent_nodes[call.id] = node
-                self.fit_panel()
+                node = self._agent_nodes.get(name)
+                if node is None:
+                    root = self._root or self.app.query_one("#agents", Tree).root
+                    node = root.add_leaf(name, data=name)
+                    self._agent_nodes[name] = node
+                    self.fit_panel()
+                self._agent_calls[call.id] = name
                 self._set_state(node, "working")
                 task = next(iter(arguments(call).values()), "")
                 self._message(self._agent, name, "task", str(task))
@@ -936,27 +1017,33 @@ class TuiView:
             self.doing("thinking")
         name = event.name
         tool = self._by_tool.setdefault(name, ToolStats())
+        failed = event.is_error
         if event.is_error:
+            summary = "✗ " + error_line(event.content)
+        elif name == PLAN_TOOL:
+            summary = "plan updated"
+        else:
+            summary, succeeded = result_summary(name, event.content)
+            failed = not succeeded
+        if failed:
             tool.failed += 1
             if name in self._used:
                 self._used[name].failed += 1
                 self._show_used()
-            summary = "✗ " + error_line(event.content)
             box.add_class("error")
             if name == PLAN_TOOL:
                 self._mount(box)
-        elif name == PLAN_TOOL:
-            summary = "plan updated"
-        else:
-            summary, _ = result_summary(name, event.content)
         box.title = f"{_call_title(call)}  ·  {summary}  ·  {took:.1f}s"
         self._seen(event.content)
         shown = _shown(event.content)
         result.update(Text(shown))
-        node = self._agent_nodes.pop(event.tool_call_id, None)
-        if node is not None:
-            self._set_state(node, "failed" if event.is_error else "done")
-            self._message(name, self._agent, "answer", event.content)
+        agent = self._agent_calls.pop(event.tool_call_id, None)
+        if agent is not None:
+            if agent not in self._agent_calls.values():
+                self._set_state(
+                    self._agent_nodes[agent], "failed" if failed else "done"
+                )
+            self._message(agent, self._agent, "answer", event.content)
 
     def _reasoning(self, text: str) -> None:
         self._thought_text += text
@@ -967,10 +1054,16 @@ class TuiView:
 
     def _plan(self, call: ToolCall) -> None:
         items = todos(call)
+        if not items:
+            self._plan_done = ""
+            self._show_side_plan()
+            if self._plan_block is not None:
+                self._plan_block.add_class("-empty")
+            return
         done = sum(status == "completed" for status, _ in items)
         # Also in the status line, which stays in sight when the plan scrolls away.
         self._plan_done = f"plan {done}/{len(items)}"
-        text = Text.assemble((self._plan_done, "bold #a99bc9"))
+        text = Text("plan", style="bold #a99bc9")
         for status, content in items:
             mark, style = PLAN_MARKS.get(status, PLAN_MARKS["pending"])
             text.append(f"\n{mark} {content}", style=style or "#d4d4d8")
@@ -979,14 +1072,14 @@ class TuiView:
             self._plan_block = Static(text, classes="plan")
             self._mount(self._plan_block)
         else:
+            self._plan_block.remove_class("-empty")
             self._plan_block.update(text)
 
     def _show_side_plan(self, text: Text | None = None, count: str = "") -> None:
-        if text is None:
-            text = Text("no plan yet", style="#8a8f99")
         box = self.app.query_one("#side-plan", Static)
+        box.set_class(text is None, "-empty")
         box.border_title = f"PLAN {count}".rstrip()
-        box.update(text)
+        box.update(text or "")
 
     def _message(self, sender: str, to: str, what: str, content: str) -> None:
         table = self.app.query_one("#messages", DataTable)
@@ -1068,6 +1161,18 @@ def _cut(text: str, size: int) -> str:
     return set_cell_size(text, size - 1) + "…"
 
 
+def _cut_path(path: str, size: int) -> str:
+    """Keep the trailing path components that fit in the header."""
+    if size <= 0:
+        return ""
+    width = cell_len(path)
+    if width <= size:
+        return path
+    _, tail = split_text(path, width - size + 1)
+    slash = tail.find("/")
+    return "…" + (tail[slash:] if slash >= 0 else tail.lstrip())
+
+
 def _plan_window(items: list[tuple[str, str]]) -> Text:
     """The plan for the column: all of it, or the items around the current one."""
     current = next(
@@ -1092,6 +1197,10 @@ def _error_text(error: RequestError) -> str:
     """The message of an error from the agent, with its details when it has some."""
     details = error.data.get("details") if isinstance(error.data, dict) else None
     return f"{error}: {details}" if details else str(error)
+
+
+def _request_error_line(error: RequestError) -> str:
+    return next(iter(_error_text(error).splitlines()), "request failed")
 
 
 def _tokens(count: int, exact: bool = True) -> str:

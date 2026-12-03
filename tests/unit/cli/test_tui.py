@@ -120,7 +120,7 @@ def test_a_command_result_reads_like_the_terminal():
 async def test_text_shows_while_it_is_written_and_the_ant_walks(tmp_path):
     from ant_ai.core.events import FinalAnswerEvent
 
-    app = AntApp(["true"], tmp_path, label="scripted")
+    app = AntApp(["sleep", "60"], tmp_path, label="scripted")
     async with app.run_test(size=(140, 40)) as pilot:
         app.view.reset_agents("ant")
         with app.view.turn():
@@ -298,7 +298,8 @@ async def test_the_plan_the_step_limit_and_a_question_are_shown(tmp_path):
 
         plan = str(app.query_one(".plan", Static).render())
         assert "read the code" in plan and "fix the bug" in plan
-        assert "plan 1/2" in plan and not app.query(Collapsible)
+        assert app.query_one("#side-plan").border_title == "PLAN 1/2"
+        assert not app.query(Collapsible)
         notes = [str(n.render()) for n in app.query(".note")]
         assert "stopped: step limit reached" in notes
         assert any("Which file?" in str(s.render()) for s in app.query(Static))
@@ -349,7 +350,7 @@ async def test_a_new_conversation_clears_every_panel(tmp_path):
 
         assert app.query_one("#messages", DataTable).row_count == 0
         assert app.query_one("#panel").display
-        assert "none yet" in str(app.query_one("#used", Static).render())
+        assert not app.query_one("#tools").display
         status = str(app.query_one("#status", Static).render()).split()
         assert status == [ANT[0], "ready", "context", "≈0.0k"]
 
@@ -394,6 +395,11 @@ async def test_an_agent_that_exits_mid_turn_is_reported(tmp_path):
 
         notes = [str(n.render()) for n in app.query(".note")]
         assert any(n.startswith("the agent stopped") for n in notes), notes
+        root = app.query_one("#agents", Tree).root.children[0]
+        assert root.label.plain == "■ ant stopped"
+        assert str(app.query_one("#status", Static).render()).startswith(
+            f"{ANT[0]} stopped"
+        )
         assert app.is_running
 
         await pilot.press(*"two", "enter")
@@ -425,8 +431,52 @@ async def test_a_message_can_be_read_in_full(tmp_path):
 
 
 @pytest.mark.unit
+async def test_the_usage_the_agent_reports_replaces_the_estimate(tmp_path):
+    from ant_ai.core.events import (
+        FinalAnswerEvent,
+        ToolCallingEvent,
+        ToolResultEvent,
+    )
+    from ant_ai.core.message import ToolCall, ToolFunction
+
+    # No size known from the model name: the agent's report brings it.
+    app = AntApp(["true"], tmp_path, label="scripted")
+    async with app.run_test(size=(140, 40)) as pilot:
+        app.view.reset_agents("ant")
+        app.view.user("x" * 4000)
+        assert app.view._used_tokens == 1000
+
+        # A step, then the report of the model call that made it: the prompt
+        # with system prompt and tools, and the reply.
+        call = ToolCall(
+            id="c1", function=ToolFunction(name="read_file", arguments="{}")
+        )
+        app.view.event(ToolCallingEvent(content="reading", tool_calls=(call,)))
+        app.view.usage(12_000, 200_000)
+        await pilot.pause()
+        assert app.view._used_tokens == 12_000
+        status = str(app.query_one("#status", Static).render())
+        assert "6%" in status and "12.0k/200k" in status
+
+        # A tool result after the report is estimated on top of it.
+        app.view.event(
+            ToolResultEvent(tool_call_id="c1", name="read_file", content="y" * 800)
+        )
+        assert app.view._used_tokens == 12_200
+
+        # The answer is already in the next report: not counted twice.
+        app.view.usage(13_000, 200_000)
+        app.view.event(FinalAnswerEvent(content="z" * 4000))
+        assert app.view._used_tokens == 13_000
+
+        # A new conversation starts from zero again.
+        app.view.reset_context()
+        assert app.view._used_tokens == 0
+
+
+@pytest.mark.unit
 async def test_the_input_takes_keys_before_the_agent_is_connected(tmp_path):
-    app = AntApp(["sleep", "5"], tmp_path, label="scripted")
+    app = AntApp(["sleep", "60"], tmp_path, label="scripted")
     async with app.run_test(size=(140, 40)) as pilot:
         await pilot.pause()
         assert not app._connected.is_set()
@@ -491,7 +541,7 @@ async def test_a_task_given_on_the_command_line_is_sent_once_the_agent_starts(
 
 @pytest.mark.unit
 async def test_a_message_sent_before_the_agent_starts_waits_for_it(tmp_path):
-    app = AntApp(["sleep", "5"], tmp_path, label="scripted")
+    app = AntApp(["sleep", "60"], tmp_path, label="scripted")
     async with app.run_test(size=(140, 40)) as pilot:
         await pilot.press(*"hello", "enter")
         await pilot.pause()
@@ -501,7 +551,7 @@ async def test_a_message_sent_before_the_agent_starts_waits_for_it(tmp_path):
 
 @pytest.mark.unit
 async def test_a_withdrawn_question_closes_its_dialog(tmp_path):
-    app = AntApp(["sleep", "5"], tmp_path, label="scripted")
+    app = AntApp(["sleep", "60"], tmp_path, label="scripted")
     async with app.run_test(size=(140, 40)) as pilot:
         question = asyncio.ensure_future(app.ask_permission("allow run `ls`?"))
         await _wait_for(lambda: isinstance(app.screen, PermissionScreen), pilot)
@@ -532,7 +582,7 @@ async def test_stopping_puts_the_queued_message_before_the_draft(tmp_path):
 @pytest.mark.unit
 @pytest.mark.parametrize("width", [80, 100, 150])
 async def test_the_panel_fills_the_width_it_is_given(tmp_path, width):
-    app = AntApp(["sleep", "5"], tmp_path, label="scripted")
+    app = AntApp(["sleep", "60"], tmp_path, label="scripted")
     async with app.run_test(size=(width, 30)) as pilot:
         await pilot.pause()
         side = width >= SIDE_FROM
@@ -554,7 +604,7 @@ async def test_the_panel_fills_the_width_it_is_given(tmp_path, width):
 
 @pytest.mark.unit
 async def test_the_panel_moves_beside_the_conversation_on_a_wide_screen(tmp_path):
-    app = AntApp(["sleep", "5"], tmp_path, label="scripted")
+    app = AntApp(["sleep", "60"], tmp_path, label="scripted")
     async with app.run_test(size=(140, 30)) as pilot:
         app.view._message("ant", "reviewer", "task", "check a.py and say what is wrong")
         await pilot.pause()
@@ -581,7 +631,7 @@ async def test_the_plan_never_changes_the_height_of_the_conversation(tmp_path):
     from ant_ai.cli.render import PLAN_TOOL
     from ant_ai.core.message import ToolCall, ToolFunction
 
-    app = AntApp(["sleep", "5"], tmp_path, label="scripted")
+    app = AntApp(["sleep", "60"], tmp_path, label="scripted")
     async with app.run_test(size=(100, 30)) as pilot:
         await pilot.pause()
         box = app.query_one("#conversation")
@@ -606,7 +656,7 @@ async def test_the_step_shows_while_thinking_and_stays_right(tmp_path):
     from ant_ai.core.events import ToolCallingEvent, ToolResultEvent
     from ant_ai.core.message import ToolCall, ToolFunction
 
-    app = AntApp(["sleep", "5"], tmp_path, label="scripted")
+    app = AntApp(["sleep", "60"], tmp_path, label="scripted")
     async with app.run_test(size=(100, 30)) as pilot:
         app.view.reset_agents("ant")
         calls = tuple(
@@ -634,7 +684,7 @@ async def test_the_step_shows_while_thinking_and_stays_right(tmp_path):
 
 @pytest.mark.unit
 async def test_the_panel_opens_and_closes_only_with_its_key(tmp_path):
-    app = AntApp(["sleep", "5"], tmp_path, label="scripted")
+    app = AntApp(["sleep", "60"], tmp_path, label="scripted")
     async with app.run_test(size=(80, 24)) as pilot:
         await pilot.pause()
         panel = app.query_one("#panel")
@@ -647,9 +697,8 @@ async def test_the_panel_opens_and_closes_only_with_its_key(tmp_path):
         await pilot.press("h", "i", "ctrl+t")
         await pilot.pause()
         assert panel.display
-        # The messages take half, the agents and the tools a quarter each.
-        for selector in ("#agents", "#tools"):
-            assert app.query_one(selector).region.width >= 18
+        assert app.query_one("#agents").region.width >= 18
+        assert not app.query_one("#tools").display
         assert app.query_one("#messages").region.width >= 36
         # Closing it with the focus inside gives the keys back to the input.
         app.query_one("#messages").focus()
@@ -665,7 +714,7 @@ async def test_the_panel_counts_the_tools_of_the_whole_conversation(tmp_path):
     from ant_ai.core.events import ToolCallingEvent, ToolResultEvent
     from ant_ai.core.message import ToolCall, ToolFunction
 
-    app = AntApp(["sleep", "5"], tmp_path, label="scripted")
+    app = AntApp(["sleep", "60"], tmp_path, label="scripted")
     async with app.run_test(size=(100, 30)) as pilot:
         app.view.reset_agents("ant")
         for n, failed in (("a", False), ("b", True)):
@@ -687,7 +736,7 @@ async def test_the_panel_counts_the_tools_of_the_whole_conversation(tmp_path):
 
 @pytest.mark.unit
 async def test_the_panel_toggles_during_a_permission_question(tmp_path):
-    app = AntApp(["sleep", "5"], tmp_path, label="scripted")
+    app = AntApp(["sleep", "60"], tmp_path, label="scripted")
     async with app.run_test(size=(100, 30)) as pilot:
         await pilot.pause()
         app.push_screen(PermissionScreen("allow write a.py?"))
@@ -700,7 +749,7 @@ async def test_the_panel_toggles_during_a_permission_question(tmp_path):
 
 @pytest.mark.unit
 async def test_closing_the_panel_leaves_a_short_conversation_at_the_top(tmp_path):
-    app = AntApp(["sleep", "5"], tmp_path, label="scripted")
+    app = AntApp(["sleep", "60"], tmp_path, label="scripted")
     async with app.run_test(size=(100, 30)) as pilot:
         app.view.user("hello")
         box = app.query_one("#conversation")
@@ -723,7 +772,7 @@ async def test_closing_the_panel_leaves_a_short_conversation_at_the_top(tmp_path
 
 @pytest.mark.unit
 async def test_what_is_written_does_not_move_until_the_screen_is_full(tmp_path):
-    app = AntApp(["sleep", "5"], tmp_path, label="scripted")
+    app = AntApp(["sleep", "60"], tmp_path, label="scripted")
     async with app.run_test(size=(100, 30)) as pilot:
         app.view.user("hello")
         await pilot.pause(0.3)
@@ -755,7 +804,7 @@ async def test_the_status_line_keeps_the_plan_in_sight(tmp_path):
             ),
         )
 
-    app = AntApp(["sleep", "5"], tmp_path, label="scripted")
+    app = AntApp(["sleep", "60"], tmp_path, label="scripted")
     async with app.run_test(size=(80, 24)) as pilot:
         status = app.query_one("#status", Static)
         with app.view.turn():
@@ -775,7 +824,7 @@ async def test_the_status_line_keeps_the_plan_in_sight(tmp_path):
 
 @pytest.mark.unit
 async def test_a_busy_status_line_fits_80_columns(tmp_path):
-    app = AntApp(["sleep", "5"], tmp_path, label="scripted")
+    app = AntApp(["sleep", "60"], tmp_path, label="scripted")
     async with app.run_test(size=(80, 24)):
         view = app.view
         view._doing, view._plan_done = "run_command", "plan 2/3"
@@ -790,7 +839,7 @@ async def test_a_busy_status_line_fits_80_columns(tmp_path):
 async def test_the_panel_fits_what_it_shows_and_only_grows_while_open(tmp_path):
     from ant_ai.cli.tui import ToolStats
 
-    app = AntApp(["sleep", "5"], tmp_path, label="scripted")
+    app = AntApp(["sleep", "60"], tmp_path, label="scripted")
     async with app.run_test(size=(100, 30)) as pilot:
         view, panel = app.view, app.query_one("#panel")
         view.reset_agents("ant")
@@ -823,7 +872,7 @@ async def test_a_new_conversation_starts_at_the_top(tmp_path):
     )
     from ant_ai.core.message import ToolCall, ToolFunction
 
-    app = AntApp(["sleep", "5"], tmp_path, label="scripted")
+    app = AntApp(["sleep", "60"], tmp_path, label="scripted")
     async with app.run_test(size=(80, 24)) as pilot:
         view, box = app.view, app.query_one("#conversation")
         view.user("task")
@@ -854,15 +903,13 @@ async def test_the_side_column_shows_the_plan_and_the_context(tmp_path):
     from ant_ai.cli.render import PLAN_TOOL
     from ant_ai.core.message import ToolCall, ToolFunction
 
-    app = AntApp(["sleep", "5"], tmp_path, label="scripted", context_size=200_000)
+    app = AntApp(["sleep", "60"], tmp_path, label="scripted", context_size=200_000)
     async with app.run_test(size=(140, 30)) as pilot:
         await pilot.pause()
         plan = app.query_one("#side-plan", Static)
         status = app.query_one("#status", Static)
         panel = app.query_one("#panel")
-        assert plan.display and "no plan yet" in str(plan.render())
-        # Under the agents, touching them.
-        assert plan.region.y == app.query_one("#agents").region.bottom
+        assert not plan.display
         # The column reaches the input; the context is at the left, after the state.
         assert panel.region.bottom == app.query_one("#ask").region.y
         assert "<1%" in str(status.render())
@@ -874,6 +921,8 @@ async def test_the_side_column_shows_the_plan_and_the_context(tmp_path):
             ToolCall(id="1", function=ToolFunction(name=PLAN_TOOL, arguments=args))
         )
         await pilot.pause()
+        # Under the agents, touching them.
+        assert plan.region.y == app.query_one("#agents").region.bottom
         assert plan.border_title == "PLAN 0/1" and "Read a.py" in str(plan.render())
         in_chat = app.query_one("#conversation .plan", Static)
         assert not in_chat.display
@@ -895,7 +944,7 @@ async def test_the_side_column_shows_the_plan_and_the_context(tmp_path):
 
 @pytest.mark.unit
 async def test_the_status_says_foraging_while_the_model_thinks(tmp_path):
-    app = AntApp(["sleep", "5"], tmp_path, label="scripted")
+    app = AntApp(["sleep", "60"], tmp_path, label="scripted")
     async with app.run_test(size=(140, 30)):
         app.view.doing("thinking")
         assert " foraging" in str(app.query_one("#status", Static).render())
@@ -913,7 +962,7 @@ def _rows(app):
 
 @pytest.mark.unit
 async def test_message_rows_follow_the_width_across_a_resize(tmp_path):
-    app = AntApp(["sleep", "5"], tmp_path, label="scripted")
+    app = AntApp(["sleep", "60"], tmp_path, label="scripted")
     long = "check a.py and say what is wrong with it " * 3
     async with app.run_test(size=(100, 30)) as pilot:
         await pilot.press("ctrl+t")
@@ -930,7 +979,7 @@ async def test_message_rows_follow_the_width_across_a_resize(tmp_path):
 
 @pytest.mark.unit
 async def test_a_message_that_came_while_the_panel_was_shut_fits_when_opened(tmp_path):
-    app = AntApp(["sleep", "5"], tmp_path, label="scripted")
+    app = AntApp(["sleep", "60"], tmp_path, label="scripted")
     async with app.run_test(size=(80, 24)) as pilot:
         app.view._message("ant", "reviewer", "task", "check a.py " * 20)
         await pilot.pause()
@@ -945,7 +994,7 @@ async def test_a_message_that_came_while_the_panel_was_shut_fits_when_opened(tmp
 
 @pytest.mark.unit
 async def test_the_scrollbar_does_not_cut_the_message_rows(tmp_path):
-    app = AntApp(["sleep", "5"], tmp_path, label="scripted")
+    app = AntApp(["sleep", "60"], tmp_path, label="scripted")
     async with app.run_test(size=(140, 30)) as pilot:
         for number in range(12):
             app.view._message("ant", "reviewer", "answer", f"{number} " + "x" * 80)
@@ -961,7 +1010,7 @@ async def test_the_scrollbar_does_not_cut_the_message_rows(tmp_path):
 @pytest.mark.unit
 @pytest.mark.parametrize("width", [100, 140])
 async def test_the_counters_do_not_move_when_the_context_fills(tmp_path, width):
-    app = AntApp(["sleep", "5"], tmp_path, label="scripted", context_size=200_000)
+    app = AntApp(["sleep", "60"], tmp_path, label="scripted", context_size=200_000)
     async with app.run_test(size=(width, 30)) as pilot:
         await pilot.pause()
         app.view.steps = 1
@@ -975,7 +1024,7 @@ async def test_the_counters_do_not_move_when_the_context_fills(tmp_path, width):
 
 @pytest.mark.unit
 async def test_the_panel_stays_hidden_after_a_resize_once_hidden(tmp_path):
-    app = AntApp(["sleep", "5"], tmp_path, label="scripted")
+    app = AntApp(["sleep", "60"], tmp_path, label="scripted")
     async with app.run_test(size=(100, 30)) as pilot:
         panel = app.query_one("#panel")
         await pilot.press("ctrl+t")
@@ -998,7 +1047,7 @@ async def test_the_panel_stays_hidden_after_a_resize_once_hidden(tmp_path):
 
 @pytest.mark.unit
 async def test_the_column_is_wider_on_a_very_wide_screen(tmp_path):
-    app = AntApp(["sleep", "5"], tmp_path, label="scripted")
+    app = AntApp(["sleep", "60"], tmp_path, label="scripted")
     async with app.run_test(size=(200, 40)) as pilot:
         app.view._message("ant", "reviewer", "task", "check a.py " * 20)
         await pilot.pause()
@@ -1013,7 +1062,7 @@ async def test_a_long_plan_leaves_room_for_the_messages(tmp_path):
     from ant_ai.cli.render import PLAN_TOOL
     from ant_ai.core.message import ToolCall, ToolFunction
 
-    app = AntApp(["sleep", "5"], tmp_path, label="scripted")
+    app = AntApp(["sleep", "60"], tmp_path, label="scripted")
     async with app.run_test(size=(120, 24)) as pilot:
         todos = [
             {"content": f"step {n}", "status": "completed" if n < 12 else "pending"}
@@ -1034,7 +1083,7 @@ async def test_a_long_plan_leaves_room_for_the_messages(tmp_path):
 
 @pytest.mark.unit
 async def test_no_state_word_moves_the_context(tmp_path):
-    app = AntApp(["sleep", "5"], tmp_path, label="scripted", context_size=200_000)
+    app = AntApp(["sleep", "60"], tmp_path, label="scripted", context_size=200_000)
     async with app.run_test(size=(140, 30)) as pilot:
         await pilot.pause()
         places = []
@@ -1049,7 +1098,7 @@ async def test_no_state_word_moves_the_context(tmp_path):
 async def test_wide_characters_stay_inside_the_message_rows(tmp_path):
     from rich.cells import cell_len
 
-    app = AntApp(["sleep", "5"], tmp_path, label="scripted")
+    app = AntApp(["sleep", "60"], tmp_path, label="scripted")
     async with app.run_test(size=(140, 30)) as pilot:
         app.view._message("サブ", "ant", "answer", "日本語のテキスト" * 10)
         await pilot.pause()
@@ -1192,3 +1241,390 @@ async def test_esc_stops_a_message_sent_while_the_last_turn_was_stopping(tmp_pat
                 break
             await pilot.pause(0.05)
         assert app._running_turn is not None and app._running_turn.is_finished
+
+
+@pytest.mark.unit
+async def test_a_silent_initialize_reports_a_timeout(tmp_path, monkeypatch):
+    from ant_ai.cli import acp_client
+
+    monkeypatch.setattr(acp_client, "HANDSHAKE_TIMEOUT", 0.05, raising=False)
+    app = AntApp(
+        [
+            sys.executable,
+            "-c",
+            "import sys; print('waiting', file=sys.stderr); sys.stdin.read()",
+        ],
+        tmp_path,
+        label="silent",
+    )
+    async with app.run_test() as pilot:
+        await _wait_for(lambda: app._stopped, pilot, tries=20)
+        await pilot.pause()
+        assert not app._connected.is_set()
+        assert "waiting" in app.session.stderr
+        assert [str(note.render()) for note in app.query(".note")] == [
+            "the agent stopped: ACP handshake timed out"
+        ]
+
+
+@pytest.mark.unit
+async def test_repeated_agent_calls_share_a_leaf_until_all_finish(tmp_path):
+    from ant_ai.core.events import ToolCallingEvent, ToolResultEvent
+    from ant_ai.core.message import ToolCall, ToolFunction
+
+    class LocalApp(AntApp):
+        async def _connect(self):
+            self.view.reset_agents("ant")
+
+    app = LocalApp([], tmp_path, label="scripted")
+    async with app.run_test(size=(140, 40)):
+        root = app.query_one("#agents", Tree).root.children[0]
+        function = ToolFunction(name="reviewer", arguments='{"message": "check"}')
+
+        def start(call_id):
+            call = ToolCall(id=call_id, function=function)
+            app.view.event(ToolCallingEvent(content="", tool_calls=(call,)))
+
+        def finish(call_id, *, is_error=False):
+            app.view.event(
+                ToolResultEvent(
+                    tool_call_id=call_id,
+                    name="reviewer",
+                    content="ok",
+                    is_error=is_error,
+                )
+            )
+
+        start("c1")
+        finish("c1")
+        (leaf,) = root.children
+        assert leaf.label.plain.endswith("reviewer done")
+
+        start("c2")
+        start("c3")
+        finish("c2")
+        assert list(root.children) == [leaf]
+        assert leaf.label.plain.endswith("reviewer working")
+
+        finish("c3", is_error=True)
+        assert leaf.label.plain.endswith("reviewer failed")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("name, expected", [("read_file", "read_file"), (None, "read")])
+async def test_acp_tool_stats_use_a_stable_name(tmp_path, name, expected):
+    from acp.schema import ToolCallProgress, ToolCallStart
+
+    from ant_ai.cli.acp_client import ACPEvents
+
+    class LocalApp(AntApp):
+        async def _connect(self):
+            self.view.reset_agents("ant")
+
+    app = LocalApp([], tmp_path, label="scripted")
+    events = ACPEvents()
+    async with app.run_test(size=(140, 40)) as pilot:
+        for path in ("a.py", "b.py"):
+            events.update(
+                ToolCallStart(
+                    tool_call_id=path,
+                    title=f"Read {path}",
+                    name=name,
+                    kind="read",
+                    raw_input={"path": path},
+                )
+            )
+        for event in events.update(
+            ToolCallProgress(tool_call_id="a.py", status="failed", raw_output="missing")
+        ):
+            app.view.event(event)
+        await pilot.pause()
+
+        used = str(app.query_one("#used", Static).render())
+        assert used.split() == [expected, "2", "✗1"]
+        finished, running = [str(box.title) for box in app.query(Collapsible)]
+        assert finished.startswith("Read a.py  ·  ✗ missing  ·  ")
+        assert running == "Read b.py  …"
+
+
+@pytest.mark.unit
+async def test_an_agent_that_exits_while_idle_is_reported_on_clear(tmp_path):
+    peer = """
+import json
+import sys
+
+for method in ("initialize", "session/new"):
+    request = json.loads(sys.stdin.readline())
+    assert request["method"] == method
+    result = (
+        {"protocolVersion": request["params"]["protocolVersion"]}
+        if method == "initialize" else {"sessionId": "test-session"}
+    )
+    print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
+"""
+    app = AntApp([sys.executable, "-c", peer], tmp_path, label="scripted")
+    async with app.run_test() as pilot:
+        await _ready(app)
+        await _wait_for(lambda: app._stopped, pilot, tries=20)
+        await pilot.press("ctrl+l")
+        notes = [str(note.render()) for note in app.query(".note")]
+        assert notes == [
+            "the agent stopped: process exited with code 0",
+            "the agent is not running: restart ant",
+        ]
+        assert app.is_running
+
+
+@pytest.mark.unit
+async def test_agent_stop_state_survives_turn_cleanup(tmp_path):
+    app = AntApp(["sleep", "60"], tmp_path, label="scripted")
+    async with app.run_test(size=(140, 30)):
+        view = app.view
+        view.reset_agents("ant")
+        with view.turn():
+            app._agent_stopped(ConnectionError("disconnected"))
+        view.doing("thinking")
+        root = app.query_one("#agents", Tree).root.children[0]
+        assert root.label.plain == "■ ant stopped"
+        status = app.query_one("#status", Static).render()
+        assert str(status).startswith(f"{ANT[0]} stopped")
+
+
+@pytest.mark.unit
+async def test_empty_sections_appear_independently_when_populated(tmp_path):
+    from ant_ai.cli.render import PLAN_TOOL
+    from ant_ai.core.events import ToolCallingEvent
+    from ant_ai.core.message import ToolCall, ToolFunction
+
+    app = AntApp(["sleep", "60"], tmp_path, label="scripted")
+    async with app.run_test(size=(140, 30)) as pilot:
+        plan = app.query_one("#side-plan")
+        tools = app.query_one("#tools")
+        assert not plan.display and not tools.display
+        assert app.query_one("#agents").display
+        assert app.query_one("#no-messages").display
+
+        call = ToolCall(
+            id="p1",
+            function=ToolFunction(
+                name=PLAN_TOOL,
+                arguments='{"todos": [{"status": "pending", "content": "Read a.py"}]}',
+            ),
+        )
+        app.view.event(ToolCallingEvent(content="", tool_calls=(call,)))
+        await pilot.pause()
+        assert plan.region.height > 0 and not tools.display
+
+        call = ToolCall(
+            id="t1", function=ToolFunction(name="read_file", arguments="{}")
+        )
+        app.view.event(ToolCallingEvent(content="", tool_calls=(call,)))
+        await pilot.pause()
+        assert tools.region.height > 0 and plan.display
+
+        call = ToolCall(
+            id="p2", function=ToolFunction(name=PLAN_TOOL, arguments='{"todos": []}')
+        )
+        app.view.event(ToolCallingEvent(content="", tool_calls=(call,)))
+        await pilot.pause()
+        assert not plan.display and tools.display
+        app.view.reset("ant")
+        assert not plan.display and not tools.display
+
+
+@pytest.mark.unit
+async def test_header_shortens_the_start_of_a_wide_character_path(tmp_path):
+    from rich.cells import cell_len
+
+    workspace = tmp_path / ("界" * 25) / "AntAI" / "ant-ai-tui"
+    workspace.mkdir(parents=True)
+    app = AntApp(["sleep", "60"], workspace, label="scripted")
+    async with app.run_test(size=(66, 30)) as pilot:
+        await pilot.pause()
+        header = app.query_one("HeaderTitle")
+        narrow = str(header.render())
+        assert "…/AntAI/ant-ai-tui · ACP" in narrow
+        assert cell_len(narrow) <= header.region.width
+
+        await pilot.resize_terminal(220, 30)
+        await pilot.pause()
+        assert str(workspace) in str(header.render())
+
+
+@pytest.mark.unit
+async def test_narrow_view_shows_plan_progress_once(tmp_path):
+    from ant_ai.cli.render import PLAN_TOOL
+    from ant_ai.core.events import ToolCallingEvent
+    from ant_ai.core.message import ToolCall, ToolFunction
+
+    app = AntApp(["sleep", "60"], tmp_path, label="scripted")
+    async with app.run_test(size=(80, 24)) as pilot:
+        items = [
+            {"status": status, "content": f"Step {i}"}
+            for i, status in enumerate(("completed", "in_progress", "pending"))
+        ]
+        call = ToolCall(
+            id="p1",
+            function=ToolFunction(
+                name=PLAN_TOOL, arguments=json.dumps({"todos": items})
+            ),
+        )
+        app.view.event(ToolCallingEvent(content="", tool_calls=(call,)))
+        await pilot.pause()
+        plan = str(app.query_one(".plan", Static).render())
+        status = str(app.query_one("#status", Static).render())
+        assert "Step 1" in plan
+        assert (plan + status).count("plan 1/3") == 1
+
+
+@pytest.mark.unit
+async def test_wide_conversation_text_wraps_at_a_left_aligned_reading_width(tmp_path):
+    from ant_ai.core.events import FinalAnswerEvent
+
+    app = AntApp(["sleep", "60"], tmp_path, label="scripted")
+    async with app.run_test(size=(200, 40)) as pilot:
+        app.view.user("word " * 35)
+        app.view.event(FinalAnswerEvent(content="word " * 35))
+        await pilot.pause()
+        chat = app.query_one("#conversation")
+        for selector in (".user", ".answer"):
+            region = app.query_one(selector).region
+            assert region.x == chat.region.x
+            assert 100 <= region.width <= 110
+            assert region.height >= 2
+
+
+@pytest.mark.unit
+async def test_turn_tool_count_includes_agent_and_plan_calls(tmp_path):
+    from ant_ai.cli.render import PLAN_TOOL
+    from ant_ai.core.events import ToolCallingEvent
+    from ant_ai.core.message import ToolCall, ToolFunction
+
+    app = AntApp(["sleep", "60"], tmp_path, label="scripted")
+    async with app.run_test(size=(140, 30)):
+        calls = (
+            ToolCall(id="t1", function=ToolFunction(name="read_file", arguments="{}")),
+            ToolCall(
+                id="a1",
+                function=ToolFunction(
+                    name="reviewer", arguments='{"message": "Read it"}'
+                ),
+            ),
+            ToolCall(
+                id="p1",
+                function=ToolFunction(name=PLAN_TOOL, arguments='{"todos": []}'),
+            ),
+        )
+        with app.view.turn():
+            app.view.event(ToolCallingEvent(content="", tool_calls=calls))
+        assert str(app.query_one("#status", Static).render()).endswith("3 tools")
+        assert str(app.query_one("#used", Static).render()).split() == [
+            "read_file",
+            "1",
+        ]
+        with app.view.turn():
+            assert str(app.query_one("#status", Static).render()).endswith("0 tools")
+
+
+@pytest.mark.unit
+async def test_footer_describes_toggling_the_panel_and_folds(tmp_path):
+    from textual.widgets import Footer
+
+    app = AntApp(["sleep", "60"], tmp_path, label="scripted")
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        footer = app.query_one(Footer)
+        palette = footer.query_one(".-command-palette")
+        for label in ("toggle panel", "fold/unfold"):
+            keys = [key for key in footer.children if label in str(key.render())]
+            assert len(keys) == 1
+            (key,) = keys
+            assert key.region.right <= palette.region.x
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("stage", ["initialize", "clear"])
+async def test_acp_request_error_stays_in_the_conversation(tmp_path, stage):
+    peer = """
+import json
+import sys
+
+stage = sys.argv[1]
+for index, line in enumerate(sys.stdin):
+    request = json.loads(line)
+    method = request["method"]
+    response = {"jsonrpc": "2.0", "id": request["id"]}
+    if (stage == "initialize" and method == "initialize") or (
+        stage == "clear" and method == "session/new" and index == 2
+    ):
+        print("agent diagnostics", file=sys.stderr, flush=True)
+        response["error"] = {
+            "code": -32603,
+            "message": "Setup rejected",
+            "data": {"details": "configuration unavailable\\nTraceback from agent"},
+        }
+    elif method == "initialize":
+        response["result"] = {"protocolVersion": request["params"]["protocolVersion"]}
+    else:
+        response["result"] = {"sessionId": "original-session"}
+    print(json.dumps(response), flush=True)
+"""
+    app = AntApp([sys.executable, "-c", peer, stage], tmp_path, label="scripted")
+    async with app.run_test() as pilot:
+        if stage == "initialize":
+            await _wait_for(lambda: app._stopped, pilot, tries=20)
+            expected = ["the agent stopped: Setup rejected: configuration unavailable"]
+            assert not app._connected.is_set()
+        else:
+            await _ready(app)
+            app.view.user("existing message")
+            await pilot.press("ctrl+l")
+            expected = [
+                "new conversation failed: Setup rejected: configuration unavailable"
+            ]
+            assert not app._stopped
+            assert app.session.session_id == "original-session"
+            assert "existing message" in str(app.query_one(".user").render())
+        await pilot.pause()
+        assert [str(note.render()) for note in app.query(".note")] == expected
+        assert app.is_running
+
+
+@pytest.mark.unit
+async def test_nonzero_shell_result_counts_as_a_failed_call(tmp_path):
+    from ant_ai.core.events import ToolCallingEvent, ToolResultEvent
+    from ant_ai.core.message import ToolCall, ToolFunction
+
+    class LocalApp(AntApp):
+        async def _connect(self):
+            self.view.reset_agents("ant")
+
+    app = LocalApp([], tmp_path, label="scripted")
+    async with app.run_test(size=(140, 40)) as pilot:
+        call = ToolCall(
+            id="shell",
+            function=ToolFunction(
+                name="run_command", arguments='{"command": "pytest"}'
+            ),
+        )
+        app.view.event(ToolCallingEvent(content="", tool_calls=(call,)))
+        app.view.event(
+            ToolResultEvent(
+                tool_call_id=call.id,
+                name=call.function.name,
+                content=json.dumps(
+                    {"returncode": 1, "stdout": "1 failed", "stderr": ""}
+                ),
+                is_error=False,
+            )
+        )
+        await pilot.pause()
+
+        box = app.query_one(Collapsible)
+        assert "exit 1 · 1 failed" in box.title
+        assert (
+            box.has_class("error"),
+            app.view._by_tool["run_command"].calls,
+            app.view._by_tool["run_command"].failed,
+            str(app.query_one("#used", Static).render()).split(),
+        ) == (True, 1, 1, ["run_command", "1", "✗1"])

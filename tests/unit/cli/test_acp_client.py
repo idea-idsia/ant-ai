@@ -3,13 +3,16 @@ from __future__ import annotations
 import asyncio
 import sys
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
+from acp import RequestError
 from acp.schema import (
     AgentMessageChunk,
     AgentThoughtChunk,
     ContentToolCallContent,
     PermissionOption,
+    PromptResponse,
     TextContentBlock,
     ToolCallProgress,
     ToolCallStart,
@@ -176,6 +179,47 @@ async def test_a_refusal_over_acp_reaches_the_agent(tmp_path):
 
 
 @pytest.mark.unit
+async def test_a_request_error_does_not_carry_answer_text_into_the_next_turn(tmp_path):
+    session, _ = remote(tmp_path, "y")
+
+    async def prompt(*, session_id, prompt):
+        if prompt[0].text == "first":
+            await session.client.session_update(session_id, chunk("Failed answer."))
+            raise RequestError.method_not_found("session/prompt")
+        await session.client.session_update(session_id, chunk("New answer."))
+        return PromptResponse(stop_reason="end_turn")
+
+    session._conn = AsyncMock()
+    session._conn.prompt.side_effect = prompt
+    with pytest.raises(RequestError):
+        await session.ask("first")
+    await session.ask("second")
+
+    out = session.renderer.console.export_text()
+    assert "Failed answer.New answer." not in out
+    assert "New answer." in out
+
+
+@pytest.mark.unit
+async def test_a_failed_prompt_cancels_its_pending_step_timer(tmp_path):
+    session, _ = remote(tmp_path, "y")
+    pending_step = None
+
+    async def prompt(*, session_id, prompt):
+        nonlocal pending_step
+        await session.client.session_update(session_id, start("c1", "read_file"))
+        pending_step = session.client._pending_step
+        raise RequestError.method_not_found("session/prompt")
+
+    session._conn = AsyncMock()
+    session._conn.prompt.side_effect = prompt
+    with pytest.raises(RequestError):
+        await session.ask("fail")
+
+    assert pending_step is not None and pending_step.cancelled()
+
+
+@pytest.mark.unit
 async def test_the_step_is_printed_before_its_permission_question():
     console = Console(record=True, width=100, force_terminal=False)
     printed_before_question: list[str] = []
@@ -300,8 +344,6 @@ async def test_stopping_a_turn_stops_the_agent_and_the_session_goes_on(tmp_path)
     ],
 )
 async def test_the_client_offers_no_files_terminals_or_mcp(method):
-    from acp import RequestError
-
     client = _Client(Renderer(Console(record=True)), read_answer=lambda q: None)
     with pytest.raises(RequestError):
         await getattr(client, method)()
@@ -332,6 +374,51 @@ def test_a_result_sent_as_content_is_kept_and_a_falsy_one_too():
         raw_output=0,
     )
     assert events.update(zero)[-1].content == "0"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("status", ["completed", "failed"])
+def test_a_tool_call_started_with_terminal_status_emits_a_result(status):
+    events = ACPEvents()
+    call = ToolCallStart(
+        tool_call_id="c1", title="lookup", status=status, raw_output="result"
+    )
+
+    calling, result = events.update(call)
+
+    assert isinstance(calling, ToolCallingEvent)
+    assert isinstance(result, ToolResultEvent)
+    assert (result.tool_call_id, result.name, result.content, result.is_error) == (
+        "c1",
+        "lookup",
+        "result",
+        status == "failed",
+    )
+
+
+@pytest.mark.unit
+def test_a_status_only_completion_uses_the_latest_content_for_its_call():
+    events = ACPEvents()
+    events.update(start("c1", "lookup"))
+    events.update(start("c2", "lookup"))
+    events.update(done("c1", "old", status="in_progress"))
+    events.update(
+        ToolCallProgress(
+            tool_call_id="c1",
+            status="in_progress",
+            content=[
+                ContentToolCallContent(
+                    type="content", content=TextContentBlock(type="text", text="latest")
+                )
+            ],
+        )
+    )
+    events.update(done("c2", "other call", status="in_progress"))
+
+    (result,) = events.update(ToolCallProgress(tool_call_id="c1", status="completed"))
+
+    assert isinstance(result, ToolResultEvent)
+    assert result.content == "latest"
 
 
 @pytest.mark.unit
@@ -373,3 +460,43 @@ async def test_a_huge_log_line_does_not_stop_reading_the_agents_stderr(tmp_path)
     await asyncio.wait_for(session._drain(process), 5)
     await process.wait()
     assert session.stderr[-1] == "last line"
+
+
+@pytest.mark.unit
+async def test_the_reported_usage_comes_after_the_step_it_counts():
+    from acp.schema import UsageUpdate
+
+    seen: list[object] = []
+
+    class Recording(Renderer):
+        def event(self, event) -> None:
+            seen.append(type(event).__name__)
+
+        def usage(self, used: int, size: int) -> None:
+            seen.append((used, size))
+
+    client = _Client(Recording(Console(record=True), spinner=False), lambda q: None)
+    await client.session_update("s", start("c1", "read_file"))
+    await client.session_update(
+        "s", UsageUpdate(session_update="usage_update", used=1230, size=200_000)
+    )
+
+    assert seen == ["ToolCallingEvent", (1230, 200_000)]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "name, kind, expected",
+    [
+        ("read_file", "read", "read_file"),
+        (None, "read", "read"),
+        (None, "other", "Run ls"),
+    ],
+)
+def test_a_tool_is_named_by_name_then_kind_then_title(name, kind, expected):
+    from acp.schema import ToolCallStart
+
+    from ant_ai.cli.acp_client import _tool_name
+
+    update = ToolCallStart(tool_call_id="c1", title="Run ls", name=name, kind=kind)
+    assert _tool_name(update) == expected

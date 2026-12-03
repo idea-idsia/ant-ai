@@ -403,6 +403,29 @@ def test_main_opens_the_full_screen_view(tmp_path, monkeypatch):
 
 
 @pytest.mark.unit
+def test_external_agent_uses_its_command_and_unknown_initial_context(
+    tmp_path, monkeypatch
+):
+    from ant_ai.cli import tui
+
+    starts: list[dict] = []
+
+    class App:
+        def __init__(self, command, workspace, **kwargs):
+            starts.append(kwargs)
+
+        def run(self):
+            pass
+
+    monkeypatch.setenv("ANT_MODEL", "openai/gpt-4o")
+    monkeypatch.setattr(tui, "AntApp", App)
+    monkeypatch.setattr(tui, "context_size", lambda model: 128_000 if model else None)
+
+    assert main(["--agent", "external-agent --stdio", "-C", str(tmp_path)]) == 0
+    assert (starts[0]["label"], starts[0]["context_size"]) == ("external-agent", None)
+
+
+@pytest.mark.unit
 def test_main_runs_one_task_or_serves_the_agent(tmp_path, monkeypatch, capsys):
     from ant_ai.cli import serve
     from ant_ai.llm import integrations
@@ -517,6 +540,28 @@ async def test_always_holds_until_a_new_conversation(tmp_path):
     session.clear()
     assert await session._confirm("write c.txt (1 lines)")
     assert len(asked) == 3
+
+
+@pytest.mark.unit
+async def test_resume_keeps_always_only_for_the_same_conversation(tmp_path):
+    answers = iter(["a", "n"])
+
+    async def read_answer(question: str) -> str:
+        return next(answers)
+
+    session = recording_session(
+        ScriptedLLM(answer("first")), tmp_path, read_answer=read_answer
+    )
+    await session.ask("first conversation")
+    assert await session._confirm("write a.txt (1 lines)")
+    assert session.resume()
+    assert await session._confirm("write b.txt (1 lines)")
+
+    other = recording_session(ScriptedLLM(answer("second")), tmp_path)
+    await other.ask("second conversation")
+    assert session.resume()
+    assert session.file == other.file
+    assert not await session._confirm("write c.txt (1 lines)")
 
 
 @pytest.mark.unit

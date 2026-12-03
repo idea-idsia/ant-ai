@@ -32,6 +32,7 @@ from acp.schema import (
     ToolCallProgress,
     ToolCallStart,
     ToolCallUpdate,
+    UsageUpdate,
 )
 
 from ant_ai.core.events import (
@@ -46,9 +47,27 @@ from ant_ai.core.message import ToolCall, ToolFunction
 
 # Seconds to wait for more tool calls of the same step before printing it.
 STEP_WAIT = 0.05
+HANDSHAKE_TIMEOUT = 30
+TERMINAL_TOOL_STATUSES = ("completed", "failed")
 
 # What the user answers to `allow ...? y/n/a`, as the kind of ACP option it picks.
 ANSWERS = {"y": "allow_once", "yes": "allow_once", "a": "allow_always"}
+
+
+class HandshakeTimeout(TimeoutError):
+    """The ACP peer did not finish opening its session in time."""
+
+
+class ACPToolCall(ToolCall):
+    """A tool call with a title supplied by the ACP peer."""
+
+    title: str
+
+
+def _tool_name(update: ToolCallStart | ToolCallProgress) -> str:
+    """The tool a call belongs to: its name, else its kind unless "other", else its title."""
+    kind = update.kind if update.kind != "other" else None
+    return update.name or kind or update.title or ""
 
 
 class View(Protocol):
@@ -74,6 +93,10 @@ class View(Protocol):
         """Wraps a question to the user, with the live output stopped."""
         ...
 
+    def usage(self, used: int, size: int) -> None:
+        """The tokens in the agent's context and the size of its window, as it reports them."""
+        ...
+
 
 def _text(update: AgentMessageChunk | AgentThoughtChunk) -> str:
     return getattr(update.content, "text", "") or ""
@@ -85,7 +108,7 @@ def _arguments(raw_input: Any) -> str:
     return raw_input if isinstance(raw_input, str) else json.dumps(raw_input)
 
 
-def _result(update: ToolCallProgress) -> str:
+def _result(update: ToolCallStart | ToolCallProgress) -> str:
     """The result of a finished call: its raw output, else the text it carries."""
     output = update.raw_output
     if output is None:
@@ -113,6 +136,22 @@ class ACPEvents:
         self._step: list[ToolCall] = []
         self._reason = ""
         self._names: dict[str, str] = {}
+        self._results: dict[str, str] = {}
+
+    def _tool_result(
+        self, update: ToolCallStart | ToolCallProgress
+    ) -> ToolResultEvent | None:
+        call_id = update.tool_call_id
+        if update.raw_output is not None or update.content is not None:
+            self._results[call_id] = _result(update)
+        if update.status not in TERMINAL_TOOL_STATUSES:
+            return None
+        return ToolResultEvent(
+            tool_call_id=call_id,
+            name=self._names.pop(call_id, _tool_name(update) or "tool"),
+            content=self._results.pop(call_id, ""),
+            is_error=update.status == "failed",
+        )
 
     def update(self, update: Any) -> list[BaseEvent]:
         """The events that one session update completes, often none yet."""
@@ -120,33 +159,29 @@ class ACPEvents:
             if not self._step:
                 self._reason = "".join(self._text).strip()
                 self._text.clear()
-            self._names[update.tool_call_id] = update.title
+            name = _tool_name(update)
+            self._names[update.tool_call_id] = name
             self._step.append(
-                ToolCall(
+                ACPToolCall(
                     id=update.tool_call_id,
+                    title=update.title,
                     function=ToolFunction(
-                        name=update.title, arguments=_arguments(update.raw_input)
+                        name=name, arguments=_arguments(update.raw_input)
                     ),
                 )
             )
-            return []
+            result = self._tool_result(update)
+            return [*self.flush(), result] if result is not None else []
         events = self.flush()
         match update:
             case AgentMessageChunk():
                 self._text.append(_text(update))
             case AgentThoughtChunk() if _text(update):
                 events.append(ReasoningEvent(content=_text(update)))
-            case ToolCallProgress() if update.status in ("completed", "failed"):
-                events.append(
-                    ToolResultEvent(
-                        tool_call_id=update.tool_call_id,
-                        name=self._names.pop(
-                            update.tool_call_id, update.title or "tool"
-                        ),
-                        content=_result(update),
-                        is_error=update.status == "failed",
-                    )
-                )
+            case ToolCallProgress():
+                result = self._tool_result(update)
+                if result is not None:
+                    events.append(result)
         return events
 
     def finish(self, stop_reason: str | None) -> list[BaseEvent]:
@@ -197,15 +232,25 @@ class _Client(Client):
         for event in events:
             self.renderer.event(event)
 
-    async def session_update(self, session_id: str, update: Any, **kwargs: Any) -> None:
+    def cancel_pending_step(self) -> None:
         if self._pending_step is not None:
             self._pending_step.cancel()
+            self._pending_step = None
+
+    async def session_update(self, session_id: str, update: Any, **kwargs: Any) -> None:
+        self.cancel_pending_step()
         # The pending step first: drawing it closes the text before it, not
         # this chunk.
         self._show(self.events.update(update))
         if isinstance(update, AgentMessageChunk) and _text(update):
             self.renderer.partial(_text(update))
-        if isinstance(update, ToolCallStart):
+        if isinstance(update, UsageUpdate):
+            # After the step it counts, which the update above has drawn.
+            self.renderer.usage(update.used, update.size)
+        if (
+            isinstance(update, ToolCallStart)
+            and update.status not in TERMINAL_TOOL_STATUSES
+        ):
             # The other calls of the step come right after; if none does, the
             # step is printed so a long tool does not leave the screen empty.
             self._pending_step = asyncio.get_running_loop().call_later(
@@ -241,6 +286,9 @@ class _Client(Client):
         raise RequestError.method_not_found(method)
 
     async def ext_notification(self, method: str, params: dict[str, Any]) -> None:
+        pass
+
+    async def auth_status_update(self, *args: Any, **kwargs: Any) -> None:
         pass
 
     # File system, terminal, elicitation and MCP: not offered (see the class docstring).
@@ -316,6 +364,7 @@ class RemoteSession:
         self.session_id = ""
         self.agent_name = ""
         self._conn: Any = None
+        self._process: asyncio.subprocess.Process | None = None
         self.stderr: deque[str] = deque(maxlen=20)
 
     @contextlib.asynccontextmanager
@@ -331,18 +380,25 @@ class RemoteSession:
             cwd=self.workspace,
             start_new_session=True,
         )
+        self._process = process
         assert process.stdin is not None and process.stdout is not None
         conn = connect_to_agent(self.client, process.stdin, process.stdout)
         drain = asyncio.ensure_future(self._drain(process))
         try:
-            init = await conn.initialize(
-                protocol_version=PROTOCOL_VERSION,
-                client_capabilities=ClientCapabilities(),
-                client_info=Implementation(name="ant", version=version("ant-ai")),
-            )
-            self.agent_name = init.agent_info.name if init.agent_info else ""
-            self._conn = conn
-            await self.clear()
+            try:
+                async with asyncio.timeout(HANDSHAKE_TIMEOUT):
+                    init = await conn.initialize(
+                        protocol_version=PROTOCOL_VERSION,
+                        client_capabilities=ClientCapabilities(),
+                        client_info=Implementation(
+                            name="ant", version=version("ant-ai")
+                        ),
+                    )
+                    self.agent_name = init.agent_info.name if init.agent_info else ""
+                    self._conn = conn
+                    await self.clear()
+            except TimeoutError:
+                raise HandshakeTimeout("ACP handshake timed out") from None
             yield self
         finally:
             try:
@@ -357,6 +413,12 @@ class RemoteSession:
                     process.kill()
                     await process.wait()
                 drain.cancel()
+                self._process = None
+
+    async def wait_for_exit(self) -> int:
+        """Wait for the agent process to exit while the session is open."""
+        assert self._process is not None
+        return await self._process.wait()
 
     async def _drain(self, process: asyncio.subprocess.Process) -> None:
         # The agent logs to stderr; a full pipe would block it. The last lines
@@ -380,6 +442,7 @@ class RemoteSession:
 
     async def ask(self, text: str) -> None:
         """Send one user message and print the run until the answer."""
+        self.client.events = ACPEvents()
         with self.renderer.turn():
             request = asyncio.ensure_future(
                 self._conn.prompt(
@@ -395,8 +458,9 @@ class RemoteSession:
                 await self._conn.cancel(session_id=self.session_id)
                 with contextlib.suppress(Exception):
                     await asyncio.wait_for(request, 10)
-                self.client.events = ACPEvents()
                 self.renderer.note("interrupted")
                 return
+            finally:
+                self.client.cancel_pending_step()
             for event in self.client.events.finish(response.stop_reason):
                 self.renderer.event(event)
