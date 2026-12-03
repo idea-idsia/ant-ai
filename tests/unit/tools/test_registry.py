@@ -3,105 +3,23 @@ from __future__ import annotations
 import pytest
 
 from ant_ai.tools.registry import ToolRegistry
-from ant_ai.tools.tool import Tool, tool as tool_decorator
+from ant_ai.tools.tool import Tool, tool
 
 
-@tool_decorator
-def _echo(msg: str) -> str:
+@tool
+def echo(msg: str) -> str:
     """Echo the message."""
     return msg
 
 
-@tool_decorator
-def _ping(host: str) -> str:
+@tool
+def ping(host: str) -> str:
     """Ping a host."""
     return f"pong:{host}"
 
 
-@pytest.mark.unit
-def test_register_and_contains():
-    registry = ToolRegistry()
-    registry.register(_echo)
-    assert "_echo" in registry
-    assert "nonexistent" not in registry
-
-
-@pytest.mark.unit
-def test_register_duplicate_raises():
-    registry = ToolRegistry()
-    registry.register(_echo)
-    with pytest.raises(ValueError, match="already registered"):
-        registry.register(_echo)
-
-
-@pytest.mark.unit
-def test_getitem_returns_tool():
-    registry = ToolRegistry()
-    registry.register(_echo)
-    tool = registry["_echo"]
-    assert tool.name == "_echo"
-
-
-@pytest.mark.unit
-def test_getitem_missing_raises_key_error():
-    registry = ToolRegistry()
-    with pytest.raises(KeyError, match="not found in registry"):
-        _ = registry["nonexistent"]
-
-
-@pytest.mark.unit
-def test_remove_removes_tool():
-    registry = ToolRegistry()
-    registry.register(_echo)
-    registry.remove("_echo")
-    assert "_echo" not in registry
-
-
-@pytest.mark.unit
-def test_remove_nonexistent_raises_key_error():
-    registry = ToolRegistry()
-    with pytest.raises(KeyError, match="not registered"):
-        registry.remove("nonexistent")
-
-
-@pytest.mark.unit
-def test_tools_property_lists_all_registered_tools():
-    registry = ToolRegistry()
-    registry.register(_echo)
-    registry.register(_ping)
-    tools = registry.tools
-    assert len(tools) == 2
-    names = {t.name for t in tools}
-    assert names == {"_echo", "_ping"}
-
-
-@pytest.mark.unit
-def test_to_serialized_returns_function_dicts():
-    registry = ToolRegistry()
-    registry.register(_echo)
-    serialized = registry.to_serialized()
-    assert len(serialized) == 1
-    assert serialized[0]["type"] == "function"
-    assert "function" in serialized[0]
-    assert serialized[0]["function"]["name"] == "_echo"
-
-
-@pytest.mark.unit
-def test_init_with_tools_list_auto_registers():
-    registry = ToolRegistry(tools=[_echo, _ping])
-    assert "_echo" in registry
-    assert "_ping" in registry
-    assert len(registry.tools) == 2
-
-
-# ===========================================================================
-# Namespace tool expansion — guards against "Cannot invoke a namespace Tool
-# directly" errors that occur when class-based tools are stored as-is.
-# ===========================================================================
-
-
-class _Calc(Tool):
-    """Simple calculator namespace for testing."""
+class Calc(Tool):
+    """Simple calculator namespace."""
 
     def add(self, x: int, y: int) -> int:
         """Add x and y."""
@@ -112,43 +30,51 @@ class _Calc(Tool):
         return x * y
 
 
-@pytest.mark.unit
-def test_namespace_tool_is_expanded_on_register():
-    """Registering a namespace tool must produce individual sub-tools, not the namespace itself."""
-    registry = ToolRegistry()
-    registry.register(_Calc())
+def test_registered_tools_are_listed_looked_up_and_serialized():
+    registry = ToolRegistry(tools=[echo])
+    registry.register(ping)
 
-    assert "_Calc" not in registry, "The namespace itself must NOT be registered"
-    assert "_Calc_add" in registry
-    assert "_Calc_mul" in registry
-
-
-@pytest.mark.unit
-def test_namespace_tool_expansion_count():
-    """Each public method becomes exactly one registered tool."""
-    registry = ToolRegistry()
-    registry.register(_Calc())
-
-    assert len(registry.tools) == len(_Calc.__namespace_methods__)
+    assert "echo" in registry and "nonexistent" not in registry
+    assert registry["ping"] is ping
+    assert [t.name for t in registry.tools] == ["echo", "ping"]
+    assert registry.to_serialized() == [echo.model_dump(), ping.model_dump()]
 
 
-@pytest.mark.unit
-def test_namespace_sub_tools_are_invocable():
-    """Expanded sub-tools must be callable without raising RuntimeError.
-
-    This directly prevents the regression: 'Cannot invoke a namespace Tool directly'.
-    """
-    registry = ToolRegistry()
-    registry.register(_Calc())
-
-    assert registry["_Calc_add"].invoke(x=2, y=3) == 5
-    assert registry["_Calc_mul"].invoke(x=3, y=4) == 12
+def test_remove_unregisters_the_tool():
+    registry = ToolRegistry(tools=[echo])
+    registry.remove("echo")
+    assert "echo" not in registry
+    with pytest.raises(KeyError, match="not registered"):
+        registry.remove("echo")
+    with pytest.raises(KeyError, match="not found in registry"):
+        registry["echo"]
 
 
-@pytest.mark.unit
-async def test_namespace_sub_tools_are_async_invocable():
-    """Expanded sub-tools must also work via ainvoke (the path used by the agent loop)."""
-    registry = ToolRegistry()
-    registry.register(_Calc())
+def test_register_duplicate_raises():
+    registry = ToolRegistry(tools=[echo])
+    with pytest.raises(ValueError, match="already registered"):
+        registry.register(echo)
 
-    assert await registry["_Calc_add"].ainvoke(x=10, y=5) == 15
+
+async def test_namespace_tool_registers_its_methods_not_itself():
+    registry = ToolRegistry(tools=[Calc()])
+
+    assert [t.name for t in registry.tools] == ["Calc_add", "Calc_mul"]
+    assert registry["Calc_add"].invoke(x=2, y=3) == 5
+    assert await registry["Calc_mul"].ainvoke(x=3, y=4) == 12
+    with pytest.raises(ValueError, match="already registered"):
+        registry.register(Calc())
+
+
+def test_namespace_collision_leaves_registry_unchanged():
+    @tool(name="Calc_mul")
+    def taken(x: int) -> int:
+        """Already uses the name."""
+        return x
+
+    registry = ToolRegistry(tools=[taken])
+
+    with pytest.raises(ValueError, match="'Calc_mul' is already registered"):
+        registry.register(Calc())
+
+    assert registry.tools == [taken]

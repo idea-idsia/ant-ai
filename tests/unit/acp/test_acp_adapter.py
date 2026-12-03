@@ -6,24 +6,24 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from acp import RequestError
 from acp.schema import (
-    AgentMessageChunk,
+    AllowedOutcome,
     AvailableCommandsUpdate,
     ClientCapabilities,
-    DeleteSessionResponse,
     EmbeddedResourceContentBlock,
+    EnvVariable,
     FileSystemCapabilities,
     HttpHeader,
     HttpMcpServer,
-    LogoutResponse,
     McpServerStdio,
     SseMcpServer,
-    TextContentBlock,
     TextResourceContents,
 )
 
-from ant_ai.acp.adapter import ACPAdapter
-from ant_ai.acp.commands import ACPCommand, ACPCommandContext
-from ant_ai.acp.tools import _acp_permissions
+import ant_ai.acp.server.sessions as sessions_mod
+from ant_ai.acp.server import ACPAdapter
+from ant_ai.acp.server.commands import ACPCommand, ACPCommandContext
+from ant_ai.acp.tools import acp_fs_read_file, request_permission
+from ant_ai.agent.agent import Agent
 from ant_ai.core.events import (
     ClarificationNeededEvent,
     FinalAnswerEvent,
@@ -34,836 +34,816 @@ from ant_ai.core.events import (
 from ant_ai.core.message import (
     Message,
     ToolCall,
-    ToolCallMessage,
-    ToolCallResultMessage,
     ToolFunction,
 )
-
-
-def _make_adapter(commands=None) -> ACPAdapter:
-    agent = MagicMock()
-    agent.name = "TestAgent"
-    agent.tools = []
-    workflow = MagicMock()
-    return ACPAdapter(agent=agent, workflow=workflow, commands=commands)
-
-
-@pytest.mark.asyncio
-async def test_initialize_returns_agent_name():
-    adapter = _make_adapter()
-    result = await adapter.initialize(protocol_version=1)
-    assert result.protocol_version == 1
-    assert result.agent_info.name == "TestAgent"
-    assert result.agent_capabilities.load_session is True
-
-
-@pytest.mark.asyncio
-async def test_new_session_returns_unique_ids():
-    adapter = _make_adapter()
-    r1 = await adapter.new_session(cwd="/tmp")
-    r2 = await adapter.new_session(cwd="/tmp")
-    assert r1.session_id != r2.session_id
-    assert r1.session_id in adapter._sessions
-    assert r2.session_id in adapter._sessions
-
-
-@pytest.mark.asyncio
-async def test_load_session_returns_none_for_unknown():
-    adapter = _make_adapter()
-    result = await adapter.load_session(cwd="/tmp", session_id="nonexistent")
-    assert result is None
-
-
-@pytest.mark.asyncio
-async def test_load_session_returns_response_for_known():
-    adapter = _make_adapter()
-    resp = await adapter.new_session(cwd="/tmp")
-    result = await adapter.load_session(cwd="/tmp", session_id=resp.session_id)
-    assert result is not None
-
-
-@pytest.mark.asyncio
-async def test_list_sessions_reflects_created_sessions():
-    adapter = _make_adapter()
-    r1 = await adapter.new_session(cwd="/tmp")
-    r2 = await adapter.new_session(cwd="/tmp")
-    listed = await adapter.list_sessions()
-    ids = {s.session_id for s in listed.sessions}
-    assert r1.session_id in ids
-    assert r2.session_id in ids
-
-
-@pytest.mark.asyncio
-async def test_prompt_streams_updates_and_returns_end_turn():
-    adapter = _make_adapter()
-    session = await adapter.new_session(cwd="/tmp")
-
-    client = MagicMock()
-    client.session_update = AsyncMock()
-    adapter.on_connect(client)
-
-    final_event = FinalAnswerEvent(content="Hello!")
-
-    async def _fake_stream(**_):
-        yield StartEvent()
-        yield final_event
-
-    adapter._workflow.create_state.return_value = MagicMock()
-    adapter._workflow.stream = MagicMock(return_value=_fake_stream())
-
-    prompt_blocks = [TextContentBlock(type="text", text="Hi")]
-    result = await adapter.prompt(prompt=prompt_blocks, session_id=session.session_id)
-
-    assert result.stop_reason == "end_turn"
-    client.session_update.assert_awaited_once()
-    call_kwargs = client.session_update.call_args.kwargs
-    assert call_kwargs["session_id"] == session.session_id
-
-
-@pytest.mark.asyncio
-async def test_prompt_appends_history():
-    adapter = _make_adapter()
-    session = await adapter.new_session(cwd="/tmp")
-
-    client = MagicMock()
-    client.session_update = AsyncMock()
-    adapter.on_connect(client)
-
-    final_event = FinalAnswerEvent(content="Reply")
-
-    async def _fake_stream(**_):
-        yield final_event
-
-    adapter._workflow.create_state.return_value = MagicMock()
-    adapter._workflow.stream = MagicMock(return_value=_fake_stream())
-
-    await adapter.prompt(
-        prompt=[TextContentBlock(type="text", text="Question")],
-        session_id=session.session_id,
-    )
-
-    history = adapter._sessions[session.session_id]
-    assert any(m.role == "user" for m in history)
-    assert any(m.role == "assistant" and m.content == "Reply" for m in history)
+from ant_ai.tools.tool import tool
+from ant_ai.workflow.workflow import END, START, Workflow
+from tests.fakes import ScriptedLLM, call
+from tests.unit.acp.support import FakeClient, new_session, prompt
 
 
 def _ask_call(call_id: str = "c1") -> ToolCall:
     return ToolCall(id=call_id, function=ToolFunction(name="ask", arguments="{}"))
 
 
-async def _prompt(adapter: ACPAdapter, session_id: str, text: str, events) -> None:
-    async def _fake_stream(**_):
-        for event in events:
-            yield event
-
-    adapter._workflow.stream = MagicMock(return_value=_fake_stream())
-    await adapter.prompt(
-        prompt=[TextContentBlock(type="text", text=text)], session_id=session_id
-    )
+def _summary(messages: list) -> list[tuple[str, str | None]]:
+    return [(type(m).__name__, getattr(m, "content", None)) for m in messages]
 
 
-@pytest.mark.asyncio
-async def test_prompt_keeps_tool_calls_and_results_in_history():
-    adapter = _make_adapter()
-    sid = (await adapter.new_session(cwd="/tmp")).session_id
-    adapter._workflow.create_state.return_value = MagicMock()
+@pytest.fixture
+def mcp_loader(monkeypatch) -> AsyncMock:
+    loader = AsyncMock(return_value=[])
+    monkeypatch.setattr(sessions_mod, "mcp_tools_from_url", loader)
+    return loader
 
-    await _prompt(
-        adapter,
-        sid,
-        "Look it up",
+
+# --- initialize and session lifecycle ----------------------------------------
+
+
+async def test_initialize_advertises_the_agent_and_its_capabilities(adapter):
+    result = await adapter.initialize(protocol_version=1)
+
+    caps = result.agent_capabilities
+    assert result.protocol_version == 1
+    assert result.agent_info.name == "TestAgent"
+    assert caps.load_session is True
+    assert (caps.mcp_capabilities.http, caps.mcp_capabilities.sse) == (True, True)
+    sc = caps.session_capabilities
+    assert None not in (sc.list, sc.delete, sc.fork, sc.resume, sc.close)
+
+
+async def test_new_sessions_are_listed_and_loadable(adapter):
+    first = await new_session(adapter, cwd="/a")
+    second = await new_session(adapter, cwd="/b")
+
+    listed = await adapter.list_sessions()
+
+    assert first != second
+    assert {(s.session_id, s.cwd) for s in listed.sessions} == {
+        (first, "/a"),
+        (second, "/b"),
+    }
+    assert all(s.updated_at for s in listed.sessions)
+    assert await adapter.load_session(cwd="/tmp", session_id=first) is not None
+
+
+def _assert_unknown_session(exc: pytest.ExceptionInfo, session_id: str) -> None:
+    assert (exc.value.code, exc.value.data) == (-32002, {"sessionId": session_id})
+
+
+@pytest.mark.parametrize("method", ["load_session", "resume_session", "fork_session"])
+async def test_reopening_an_unknown_session_is_refused(adapter, method):
+    with pytest.raises(RequestError) as exc:
+        await getattr(adapter, method)(cwd="/tmp", session_id="unknown")
+
+    _assert_unknown_session(exc, "unknown")
+    assert (await adapter.list_sessions()).sessions == []
+
+
+@pytest.mark.parametrize("preamble", ["", "Let me check."])
+async def test_load_session_replays_the_conversation(
+    adapter, workflow, client, preamble
+):
+    workflow.turns.append(
         [
-            ToolCallingEvent(tool_calls=(_ask_call(),)),
+            ToolCallingEvent(content=preamble, tool_calls=(_ask_call(),)),
             ToolResultEvent(content="42", tool_call_id="c1", name="ask"),
             FinalAnswerEvent(content="It is 42."),
-        ],
+        ]
     )
+    sid = await new_session(adapter)
+    await prompt(adapter, sid, "Look it up")
+    client.updates.clear()
 
-    history = adapter._sessions[sid]
-    assert [type(m) for m in history] == [
-        Message,
-        ToolCallMessage,
-        ToolCallResultMessage,
-        Message,
+    await adapter.load_session(cwd="/tmp", session_id=sid)
+
+    assert [type(u).__name__ for _, u in client.updates] == [
+        "UserMessageChunk",
+        "AgentMessageChunk",
+        "ToolCallStart",
+        "ToolCallProgress",
+        "AgentMessageChunk",
     ]
-    assert history[2].tool_call_id == "c1" and history[2].content == "42"
-    assert history[3].role == "assistant" and history[3].content == "It is 42."
+    assert client.messages == [preamble, "It is 42."]
 
 
-@pytest.mark.asyncio
-async def test_clarification_question_survives_into_the_next_prompt():
-    """A turn that stops on a clarification has no final answer; its question
-    must still be in history when the user's reply arrives as the next prompt."""
-    adapter = _make_adapter()
-    sid = (await adapter.new_session(cwd="/tmp")).session_id
-    adapter._workflow.create_state.return_value = MagicMock()
+async def test_resume_session_does_not_replay(adapter, client):
+    sid = await new_session(adapter)
+    await prompt(adapter, sid, "hi")
+    client.updates.clear()
 
-    await _prompt(
-        adapter,
-        sid,
-        "Open the config",
-        [
-            ToolCallingEvent(tool_calls=(_ask_call(),)),
-            ToolResultEvent(content="Which one?", tool_call_id="c1", name="ask"),
-            ClarificationNeededEvent(content="Which one?"),
-        ],
-    )
+    await adapter.resume_session(cwd="/b", session_id=sid)
 
-    history = adapter._sessions[sid]
-    assert [type(m) for m in history] == [
-        Message,
-        ToolCallMessage,
-        ToolCallResultMessage,
-    ]
-    assert history[2].content == "Which one?"
-
-    await _prompt(adapter, sid, "The second one", [FinalAnswerEvent(content="ok")])
-
-    resumed = adapter._workflow.create_state.call_args.kwargs["messages"]
-    assert [type(m) for m in resumed] == [
-        Message,
-        ToolCallMessage,
-        ToolCallResultMessage,
-        Message,
-    ]
-    assert resumed[2].content == "Which one?"
-    assert resumed[3].role == "user" and resumed[3].content == "The second one"
+    assert client.updates == []
+    assert [s.cwd for s in (await adapter.list_sessions()).sessions] == ["/b"]
 
 
-# ---------------------------------------------------------------------------
-# initialize — capabilities + MCP advertisement
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_initialize_stores_client_capabilities():
-    adapter = _make_adapter()
-    caps = ClientCapabilities(fs=FileSystemCapabilities(read_text_file=True))
-    await adapter.initialize(protocol_version=1, client_capabilities=caps)
-    assert adapter._client_capabilities is caps
-
-
-@pytest.mark.asyncio
-async def test_initialize_advertises_mcp_http_and_sse():
-    adapter = _make_adapter()
-    result = await adapter.initialize(protocol_version=1)
-    mcp = result.agent_capabilities.mcp_capabilities
-    assert mcp is not None
-    assert mcp.http is True
-    assert mcp.sse is True
-
-
-@pytest.mark.asyncio
-async def test_initialize_advertises_session_delete():
-    result = await _make_adapter().initialize(protocol_version=1)
-    sessions = result.agent_capabilities.session_capabilities
-    assert sessions is not None
-    assert sessions.delete is not None
-
-
-# ---------------------------------------------------------------------------
-# Embedded resource content blocks
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_prompt_includes_embedded_resource_text():
-    adapter = _make_adapter()
-    session = await adapter.new_session(cwd="/tmp")
-
-    client = MagicMock()
-    client.session_update = AsyncMock()
-    adapter.on_connect(client)
-
-    captured_text: list[str] = []
-
-    async def _fake_stream(**_):
-        yield FinalAnswerEvent(content="ok")
-
-    def _capture_state(messages):
-        # Capture the text passed to workflow
-        captured_text.extend(m.content for m in messages if m.role == "user")
-        return MagicMock()
-
-    adapter._workflow.create_state.side_effect = _capture_state
-    adapter._workflow.stream = MagicMock(return_value=_fake_stream())
-
-    resource = EmbeddedResourceContentBlock(
-        type="resource",
-        resource=TextResourceContents(uri="file:///foo.py", text="x = 1"),
-    )
-    await adapter.prompt(
-        prompt=[
-            TextContentBlock(type="text", text="Look at this:"),
-            resource,
-        ],
-        session_id=session.session_id,
-    )
-
-    assert len(captured_text) == 1
-    assert "Look at this:" in captured_text[0]
-    assert "[File: file:///foo.py]" in captured_text[0]
-    assert "x = 1" in captured_text[0]
-
-
-# ---------------------------------------------------------------------------
-# Slash commands
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_slash_commands_sent_on_first_prompt_only():
-    cmd = ACPCommand(name="test-cmd", description="A test command")
-    adapter = _make_adapter(commands=[cmd])
-    session = await adapter.new_session(cwd="/tmp")
-
-    client = MagicMock()
-    client.session_update = AsyncMock()
-    adapter.on_connect(client)
-
-    async def _fake_stream(**_):
-        yield FinalAnswerEvent(content="done")
-
-    adapter._workflow.create_state.return_value = MagicMock()
-    adapter._workflow.stream = MagicMock(side_effect=lambda **_: _fake_stream())
-
-    # First prompt — should send slash commands + FinalAnswer update = 2 calls
-    await adapter.prompt(
-        prompt=[TextContentBlock(type="text", text="hi")],
-        session_id=session.session_id,
-    )
-    first_call_count = client.session_update.call_count
-
-    # Verify slash commands update was sent
-    updates = [c.kwargs["update"] for c in client.session_update.call_args_list]
-    assert any(isinstance(u, AvailableCommandsUpdate) for u in updates)
-
-    # Second prompt — should NOT send slash commands again
-    client.session_update.reset_mock()
-    adapter._workflow.stream = MagicMock(side_effect=lambda **_: _fake_stream())
-    await adapter.prompt(
-        prompt=[TextContentBlock(type="text", text="hi again")],
-        session_id=session.session_id,
-    )
-    second_updates = [c.kwargs["update"] for c in client.session_update.call_args_list]
-    assert not any(isinstance(u, AvailableCommandsUpdate) for u in second_updates)
-
-
-# ---------------------------------------------------------------------------
-# close_session cleanup
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_close_session_cleans_up_state():
-    cmd = ACPCommand(name="cmd", description="desc")
-    adapter = _make_adapter(commands=[cmd])
-    session = await adapter.new_session(cwd="/project")
-
-    # Simulate a prompt so commands_sent is populated
-    client = MagicMock()
-    client.session_update = AsyncMock()
-    adapter.on_connect(client)
-
-    async def _fake_stream(**_):
-        yield FinalAnswerEvent(content="done")
-
-    adapter._workflow.create_state.return_value = MagicMock()
-    adapter._workflow.stream = MagicMock(side_effect=lambda **_: _fake_stream())
-    await adapter.prompt(
-        prompt=[TextContentBlock(type="text", text="hi")],
-        session_id=session.session_id,
-    )
-
-    sid = session.session_id
-    assert sid in adapter._session_commands_sent
-    assert sid in adapter._session_agents
-
-    await adapter.close_session(session_id=sid)
-
-    assert sid not in adapter._sessions
-    assert sid not in adapter._session_agents
-    assert sid not in adapter._session_cwds
-    assert sid not in adapter._session_permissions
-    assert sid not in adapter._session_commands_sent
-
-
-@pytest.mark.asyncio
-async def test_delete_session_cleans_up_state():
-    adapter = _make_adapter()
-    session = await adapter.new_session(cwd="/project")
-    sid = session.session_id
-
-    resp = await adapter.delete_session(session_id=sid)
-
-    assert isinstance(resp, DeleteSessionResponse)
-    assert sid not in adapter._sessions
-    assert sid not in adapter._session_agents
-    assert sid not in adapter._session_cwds
-
-
-@pytest.mark.asyncio
-async def test_logout_succeeds_without_auth():
-    assert isinstance(await _make_adapter().logout(), LogoutResponse)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("call", "method"),
-    [
-        (lambda a: a.list_providers(), "providers/list"),
-        (lambda a: a.set_provider("p", "openai", "http://x"), "providers/set"),
-        (lambda a: a.disable_provider("p"), "providers/disable"),
-        (lambda a: a.mcp_message("c", "tools/list"), "mcp/message"),
-        (lambda a: a.start_nes(), "nes/start"),
-        (lambda a: a.close_nes("s"), "nes/close"),
-    ],
-)
-async def test_unadvertised_requests_are_refused(call, method):
+async def test_list_sessions_refuses_a_cursor_it_never_issued(adapter):
     with pytest.raises(RequestError) as exc:
-        await call(_make_adapter())
+        await adapter.list_sessions(cursor="page-2")
 
-    assert exc.value.code == -32601
-    assert exc.value.data == {"method": method}
-
-
-# ---------------------------------------------------------------------------
-# Per-session MCP tool injection
-# ---------------------------------------------------------------------------
+    assert exc.value.code == -32602
 
 
-@pytest.mark.asyncio
-async def test_new_session_with_http_mcp_server_extends_agent_tools():
-    from ant_ai.tools.tool import Tool
+async def test_list_sessions_filters_by_cwd(adapter):
+    in_a = await new_session(adapter, cwd="/a")
+    await new_session(adapter, cwd="/b")
 
-    fake_tool = MagicMock(spec=Tool)
-    fake_tool.name = "mcp_tool"
+    listed = await adapter.list_sessions(cwd="/a")
 
-    with MagicMock() as mock_loader:
-        import ant_ai.acp.adapter as adapter_mod
-
-        original = adapter_mod.mcp_tools_from_url
-        adapter_mod.mcp_tools_from_url = AsyncMock(return_value=[fake_tool])
-        try:
-            adapter = _make_adapter()
-            srv = HttpMcpServer(
-                type="http", name="my-mcp", url="http://localhost:8000/mcp", headers=[]
-            )
-            resp = await adapter.new_session(cwd="/tmp", mcp_servers=[srv])
-            sid = resp.session_id
-            session_agent = adapter._session_agents[sid]
-            assert session_agent is not adapter._agent
-            adapter_mod.mcp_tools_from_url.assert_awaited_once_with(
-                "http://localhost:8000/mcp"
-            )
-        finally:
-            adapter_mod.mcp_tools_from_url = original
+    assert [s.session_id for s in listed.sessions] == [in_a]
 
 
-# ---------------------------------------------------------------------------
-# Hybrid command dispatch
-# ---------------------------------------------------------------------------
-
-
-def _connected_client(adapter: ACPAdapter) -> MagicMock:
-    client = MagicMock()
-    client.session_update = AsyncMock()
-    adapter.on_connect(client)
-    return client
-
-
-async def _one_event_stream(**_):
-    yield FinalAnswerEvent(content="ok")
-
-
-@pytest.mark.asyncio
-async def test_code_command_runs_handler_without_model_turn():
-    seen: dict = {}
-
-    async def _handler(ctx: ACPCommandContext) -> str:
-        seen["ctx"] = ctx
-        return "did the thing"
-
-    adapter = _make_adapter(
-        commands=[ACPCommand(name="do", description="d", kind="code", handler=_handler)]
-    )
-    session = await adapter.new_session(cwd="/tmp")
-    client = _connected_client(adapter)
-    adapter._workflow.stream = MagicMock()
-
-    result = await adapter.prompt(
-        prompt=[TextContentBlock(type="text", text="/do the thing now")],
-        session_id=session.session_id,
-    )
-
-    assert result.stop_reason == "end_turn"
-    adapter._workflow.stream.assert_not_called()
-    assert isinstance(seen["ctx"], ACPCommandContext)
-    assert seen["ctx"].args == "the thing now"
-    assert seen["ctx"].session_id == session.session_id
-    chunks = [
-        c.kwargs["update"]
-        for c in client.session_update.call_args_list
-        if isinstance(c.kwargs["update"], AgentMessageChunk)
-    ]
-    assert chunks and chunks[-1].content.text == "did the thing"
-
-
-@pytest.mark.asyncio
-async def test_code_command_handler_can_mutate_history():
-    async def _handler(ctx: ACPCommandContext) -> str:
-        ctx.history[:] = [Message(role="user", content="compacted")]
-        return "compacted"
-
-    adapter = _make_adapter(
-        commands=[
-            ACPCommand(name="compact", description="d", kind="code", handler=_handler)
-        ]
-    )
-    session = await adapter.new_session(cwd="/tmp")
-    sid = session.session_id
-    adapter._sessions[sid].append(Message(role="user", content="old turn"))
-    _connected_client(adapter)
-
-    await adapter.prompt(
-        prompt=[TextContentBlock(type="text", text="/compact")],
-        session_id=sid,
-    )
-
-    assert [m.content for m in adapter._sessions[sid]] == ["compacted"]
-
-
-@pytest.mark.asyncio
-async def test_code_command_handler_can_replace_agent():
-    replacement = MagicMock()
-
-    async def _handler(ctx: ACPCommandContext) -> str:
-        ctx.replace_agent(replacement)
-        return "swapped"
-
-    adapter = _make_adapter(
-        commands=[
-            ACPCommand(name="swap", description="d", kind="code", handler=_handler)
-        ]
-    )
-    session = await adapter.new_session(cwd="/tmp")
-    _connected_client(adapter)
-
-    await adapter.prompt(
-        prompt=[TextContentBlock(type="text", text="/swap")],
-        session_id=session.session_id,
-    )
-
-    assert adapter._session_agents[session.session_id] is replacement
-
-
-@pytest.mark.asyncio
-async def test_code_command_handler_exception_reported_generically():
-    async def _handler(ctx: ACPCommandContext) -> str:
-        raise RuntimeError("secret path /etc/foo")
-
-    adapter = _make_adapter(
-        commands=[
-            ACPCommand(name="boom", description="d", kind="code", handler=_handler)
-        ]
-    )
-    session = await adapter.new_session(cwd="/tmp")
-    client = _connected_client(adapter)
-
-    result = await adapter.prompt(
-        prompt=[TextContentBlock(type="text", text="/boom")],
-        session_id=session.session_id,
-    )
-
-    assert result.stop_reason == "end_turn"
-    text = client.session_update.call_args.kwargs["update"].content.text
-    assert text == "/boom failed - see server logs."
-    assert "secret" not in text
-
-
-@pytest.mark.asyncio
-async def test_prompt_command_expands_template_and_runs_workflow():
-    captured: list[str] = []
-
-    def _capture_state(messages):
-        captured.extend(m.content for m in messages if m.role == "user")
-        return MagicMock()
-
-    adapter = _make_adapter(
-        commands=[
-            ACPCommand(
-                name="plan", description="d", kind="prompt", template="PLAN:\n{args}"
-            )
-        ]
-    )
-    session = await adapter.new_session(cwd="/tmp")
-    _connected_client(adapter)
-    adapter._workflow.create_state.side_effect = _capture_state
-    adapter._workflow.stream = MagicMock(return_value=_one_event_stream())
-
-    await adapter.prompt(
-        prompt=[TextContentBlock(type="text", text="/plan ship the feature")],
-        session_id=session.session_id,
-    )
-
-    assert captured == ["PLAN:\nship the feature"]
-
-
-@pytest.mark.asyncio
-async def test_unknown_slash_command_passes_through_to_workflow():
-    captured: list[str] = []
-
-    def _capture_state(messages):
-        captured.extend(m.content for m in messages if m.role == "user")
-        return MagicMock()
-
-    adapter = _make_adapter(commands=[ACPCommand(name="known", description="d")])
-    session = await adapter.new_session(cwd="/tmp")
-    _connected_client(adapter)
-    adapter._workflow.create_state.side_effect = _capture_state
-    adapter._workflow.stream = MagicMock(return_value=_one_event_stream())
-
-    await adapter.prompt(
-        prompt=[TextContentBlock(type="text", text="/unknown do stuff")],
-        session_id=session.session_id,
-    )
-
-    assert captured == ["/unknown do stuff"]
-
-
-@pytest.mark.asyncio
-async def test_new_session_with_sse_mcp_server_forwards_headers(monkeypatch):
-    import ant_ai.acp.adapter as adapter_mod
-    from ant_ai.tools.tool import Tool
-
-    fake_tool = MagicMock(spec=Tool)
-    fake_tool.name = "mcp_tool"
-    loader = AsyncMock(return_value=[fake_tool])
-    monkeypatch.setattr(adapter_mod, "mcp_tools_from_url", loader)
-
-    adapter = _make_adapter()
-    srv = SseMcpServer(
-        type="sse",
-        name="my-sse",
-        url="http://localhost:8000/sse",
-        headers=[HttpHeader(name="Authorization", value="Bearer token")],
-    )
-    resp = await adapter.new_session(cwd="/tmp", mcp_servers=[srv])
-
-    loader.assert_awaited_once_with(
-        "http://localhost:8000/sse",
-        headers={"Authorization": "Bearer token"},
-        transport="sse",
-    )
-    assert adapter._session_agents[resp.session_id] is not adapter._agent
-
-
-@pytest.mark.asyncio
-async def test_new_session_mcp_tools_reach_registry_and_llm(monkeypatch):
-    import ant_ai.acp.adapter as adapter_mod
-    from ant_ai.agent.agent import Agent
-    from ant_ai.tools.tool import tool
-
-    @tool
-    def base_tool(x: str) -> str:
-        """Base tool."""
-        return x
-
-    @tool
-    def mcp_tool(x: str) -> str:
-        """Tool served by the MCP server."""
-        return x
-
-    monkeypatch.setattr(
-        adapter_mod, "mcp_tools_from_url", AsyncMock(return_value=[mcp_tool])
-    )
-    agent = Agent(name="a", system_prompt="s", llm=MagicMock(), tools=[base_tool])
-    adapter = ACPAdapter(agent=agent, workflow=MagicMock())
+async def test_load_session_takes_the_new_cwd_and_mcp_servers(adapter, mcp_loader):
+    sid = await new_session(adapter, cwd="/a")
     srv = HttpMcpServer(type="http", name="m", url="http://x/mcp", headers=[])
-    resp = await adapter.new_session(cwd="/tmp", mcp_servers=[srv])
 
-    session_agent = adapter._session_agents[resp.session_id]
-    serialized = session_agent._loop.reason_step.serialized_tools
-    assert [t.name for t in session_agent.registry.tools] == ["base_tool", "mcp_tool"]
-    assert [s["function"]["name"] for s in serialized] == ["base_tool", "mcp_tool"]
-    assert [t.name for t in agent.registry.tools] == ["base_tool"]
-    assert session_agent.registry["mcp_tool"].invoke(x="ok") == "ok"
-    assert session_agent.registry["base_tool"].invoke(x="ok") == "ok"
+    await adapter.load_session(cwd="/b", session_id=sid, mcp_servers=[srv])
+
+    assert [s.cwd for s in (await adapter.list_sessions()).sessions] == ["/b"]
+    mcp_loader.assert_awaited_once()
 
 
-@pytest.mark.asyncio
-async def test_new_session_keeps_tools_added_to_the_base_agent(monkeypatch):
-    """`add_tool` only updates the registry, so `agent.tools` does not list them."""
-    import ant_ai.acp.adapter as adapter_mod
-    from ant_ai.agent.agent import Agent
-    from ant_ai.tools.tool import tool
-
-    @tool
-    def runtime_tool(x: str) -> str:
-        """Tool added after the agent was built."""
-        return x
-
-    @tool
-    def mcp_tool(x: str) -> str:
-        """Tool served by the MCP server."""
-        return x
-
-    monkeypatch.setattr(
-        adapter_mod, "mcp_tools_from_url", AsyncMock(return_value=[mcp_tool])
-    )
-    agent = Agent(name="a", system_prompt="s", llm=MagicMock(), tools=[])
-    agent.add_tool(runtime_tool)
-    adapter = ACPAdapter(agent=agent, workflow=MagicMock())
+async def test_fork_loads_its_own_mcp_servers(adapter, mcp_loader):
+    parent = await new_session(adapter)
     srv = HttpMcpServer(type="http", name="m", url="http://x/mcp", headers=[])
-    resp = await adapter.new_session(cwd="/tmp", mcp_servers=[srv])
 
-    session_agent = adapter._session_agents[resp.session_id]
-    serialized = session_agent._loop.reason_step.serialized_tools
-    assert [t.name for t in session_agent.registry.tools] == [
-        "mcp_tool",
-        "runtime_tool",
-    ]
-    assert [s["function"]["name"] for s in serialized] == ["mcp_tool", "runtime_tool"]
-    assert [t.name for t in agent.registry.tools] == ["runtime_tool"]
+    await adapter.fork_session(session_id=parent, cwd="/tmp", mcp_servers=[srv])
+
+    mcp_loader.assert_awaited_once()
 
 
-@pytest.mark.asyncio
-async def test_new_session_ignores_stdio_mcp_servers(monkeypatch):
-    import ant_ai.acp.adapter as adapter_mod
+@pytest.mark.parametrize("end", ["close_session", "delete_session"])
+async def test_an_ended_session_is_forgotten(make_adapter, client, end):
+    adapter = make_adapter(commands=[ACPCommand(name="cmd", description="d")])
+    sid = await new_session(adapter)
+    await prompt(adapter, sid, "hi")
 
-    loader = AsyncMock()
-    monkeypatch.setattr(adapter_mod, "mcp_tools_from_url", loader)
+    await getattr(adapter, end)(session_id=sid)
 
-    adapter = _make_adapter()
-    srv = McpServerStdio(type="stdio", name="local", command="run-mcp", args=[], env=[])
-    resp = await adapter.new_session(cwd="/tmp", mcp_servers=[srv])
-
-    loader.assert_not_awaited()
-    assert adapter._session_agents[resp.session_id] is adapter._agent
-
-
-@pytest.mark.asyncio
-async def test_fork_session_copies_history_without_aliasing_it():
-    adapter = _make_adapter()
-    parent = (await adapter.new_session(cwd="/tmp")).session_id
-    adapter._sessions[parent].append(Message(role="user", content="first"))
-
-    forked = (await adapter.fork_session(session_id=parent, cwd="/tmp")).session_id
-
-    assert forked != parent
-    assert [m.content for m in adapter._sessions[forked]] == ["first"]
-    assert adapter._session_agents[forked] is adapter._session_agents[parent]
-
-    adapter._sessions[forked].append(Message(role="user", content="second"))
-    assert len(adapter._sessions[parent]) == 1
+    assert (await adapter.list_sessions()).sessions == []
+    with pytest.raises(RequestError):
+        await adapter.load_session(cwd="/tmp", session_id=sid)
+    with pytest.raises(RequestError):
+        await prompt(adapter, sid, "hi again")
 
 
-@pytest.mark.asyncio
-async def test_resume_session_returns_response():
-    adapter = _make_adapter()
-    session = await adapter.new_session(cwd="/tmp")
-    assert await adapter.resume_session(session_id=session.session_id, cwd="/tmp")
-
-
-@pytest.mark.asyncio
-async def test_optional_protocol_methods_are_noops():
-    adapter = _make_adapter()
+async def test_protocol_methods_without_behavior_answer_quietly(adapter):
+    sid = await new_session(adapter)
+    assert await adapter.resume_session(session_id=sid, cwd="/tmp") is not None
+    assert await adapter.logout() is not None
     assert await adapter.authenticate(method_id="none") is None
     assert await adapter.set_session_mode(session_id="s", mode_id="default") is None
     assert (
         await adapter.set_config_option(config_id="c", session_id="s", value=True)
         is None
     )
-    assert await adapter.cancel(session_id="s") is None
+    assert await adapter.cancel(session_id=sid) is None
     assert await adapter.ext_method("custom/method", {}) == {}
     assert await adapter.ext_notification("custom/notify", {}) is None
 
 
-@pytest.mark.asyncio
-async def test_permission_answers_are_kept_per_session_and_copied_on_fork():
-    adapter = _make_adapter()
-    parent = (await adapter.new_session(cwd="/tmp")).session_id
-    _connected_client(adapter)
+async def test_mcp_notifications_are_accepted_and_ignored(adapter):
+    assert await adapter.notify_mcp("srv", "r1", "notifications/x") is None
 
-    async def _remembering_stream(**_):
-        remembered = _acp_permissions.get()
-        assert remembered is not None
-        remembered["run"] = "allow_always"
-        yield FinalAnswerEvent(content="done")
 
-    adapter._workflow.create_state.return_value = MagicMock()
-    adapter._workflow.stream = MagicMock(side_effect=lambda **_: _remembering_stream())
-    await adapter.prompt(
-        prompt=[TextContentBlock(type="text", text="Hi")], session_id=parent
+@pytest.mark.parametrize(
+    ("call_method", "method"),
+    [
+        (lambda a: a.list_providers(), "providers/list"),
+        (lambda a: a.set_provider("p", "openai", "http://x"), "providers/set"),
+        (lambda a: a.disable_provider("p"), "providers/disable"),
+        (lambda a: a.auth_status(), "auth/status"),
+        (lambda a: a.archive_session("s"), "session/archive"),
+        (lambda a: a.unarchive_session("s"), "session/unarchive"),
+        (lambda a: a.session_status("s"), "session/status"),
+        (lambda a: a.session_options("/tmp"), "session/options"),
+        (lambda a: a.set_session_title("s", "t"), "session/set_title"),
+    ],
+    ids=lambda v: v if isinstance(v, str) else "",
+)
+async def test_unadvertised_requests_are_refused(adapter, call_method, method):
+    with pytest.raises(RequestError) as exc:
+        await call_method(adapter)
+
+    assert exc.value.code == -32601
+    assert exc.value.data == {"method": method}
+
+
+# --- prompt turns -----------------------------------------------------------
+
+
+async def test_prompt_streams_the_answer_and_ends_the_turn(adapter, workflow, client):
+    workflow.turns.append([StartEvent(), FinalAnswerEvent(content="Hello!")])
+    sid = await new_session(adapter)
+
+    result = await prompt(adapter, sid, "Hi")
+
+    assert result.stop_reason == "end_turn"
+    assert [s for s, _ in client.updates] == [sid]
+    assert client.messages == ["Hello!"]
+
+
+async def test_a_turn_with_tool_calls_is_kept_for_the_next_prompt(adapter, workflow):
+    workflow.turns.append(
+        [
+            ToolCallingEvent(tool_calls=(_ask_call(),)),
+            ToolResultEvent(content="42", tool_call_id="c1", name="ask"),
+            FinalAnswerEvent(content="It is 42."),
+        ]
     )
-    other = (await adapter.new_session(cwd="/tmp")).session_id
+    sid = await new_session(adapter)
+
+    await prompt(adapter, sid, "Look it up")
+    await prompt(adapter, sid, "Thanks")
+
+    assert _summary(workflow.seen[1]) == [
+        ("Message", "Look it up"),
+        ("ToolCallMessage", None),
+        ("ToolCallResultMessage", "42"),
+        ("Message", "It is 42."),
+        ("Message", "Thanks"),
+    ]
+
+
+async def test_clarification_question_survives_into_the_next_prompt(adapter, workflow):
+    workflow.turns.append(
+        [
+            ToolCallingEvent(tool_calls=(_ask_call(),)),
+            ToolResultEvent(content="Which one?", tool_call_id="c1", name="ask"),
+            ClarificationNeededEvent(content="Which one?"),
+        ]
+    )
+    sid = await new_session(adapter)
+
+    await prompt(adapter, sid, "Open the config")
+    await prompt(adapter, sid, "The second one")
+
+    assert _summary(workflow.seen[1]) == [
+        ("Message", "Open the config"),
+        ("ToolCallMessage", None),
+        ("ToolCallResultMessage", "Which one?"),
+        ("Message", "The second one"),
+    ]
+
+
+async def test_prompt_includes_embedded_resource_text(adapter, workflow):
+    sid = await new_session(adapter)
+    resource = EmbeddedResourceContentBlock(
+        type="resource",
+        resource=TextResourceContents(uri="file:///foo.py", text="x = 1"),
+    )
+
+    await prompt(adapter, sid, "Look at this:", resource)
+
+    assert (
+        workflow.seen[0][-1].content == "Look at this:\n[File: file:///foo.py]\nx = 1"
+    )
+
+
+async def test_a_failing_turn_raises_and_is_not_remembered(adapter, workflow, client):
+    async def failing(**_):
+        yield FinalAnswerEvent(content="partial")
+        raise RuntimeError("model down")
+
+    workflow.turns.append(failing)
+    sid = await new_session(adapter)
+
+    with pytest.raises(RuntimeError, match="model down"):
+        await prompt(adapter, sid, "first")
+    await prompt(adapter, sid, "second")
+
+    assert client.messages == ["partial", "ok"]
+    assert _summary(workflow.seen[1]) == [("Message", "second")]
+
+
+@pytest.mark.parametrize("text", ["hi", "/cmd"])
+async def test_prompt_on_an_unknown_session_is_refused(make_adapter, client, text):
+    adapter = make_adapter(commands=_code_command("cmd", AsyncMock(return_value="x")))
+
+    with pytest.raises(RequestError) as exc:
+        await prompt(adapter, "never-created", text)
+
+    _assert_unknown_session(exc, "never-created")
+    assert client.updates == []
+    assert (await adapter.list_sessions()).sessions == []
+
+
+async def test_without_a_client_the_turn_still_runs(make_adapter, workflow):
+    adapter = make_adapter(connect=False)
+    sid = await new_session(adapter)
+
+    assert (await prompt(adapter, sid, "hi")).stop_reason == "end_turn"
+    assert len(workflow.seen) == 1
+
+
+# --- client capabilities, cwd and permissions reach the ACP tools -------------
+
+
+@pytest.mark.parametrize(
+    ("can_read", "expected"),
+    [(True, "contents"), (False, "fs/read_text_file")],
+    ids=["read-allowed", "read-missing"],
+)
+async def test_turn_tools_see_the_client_capabilities_and_session_cwd(
+    adapter, workflow, client, can_read, expected
+):
+    client.files["/project/a.txt"] = "contents"
+
+    async def read_turn(**_):
+        try:
+            text = await acp_fs_read_file("a.txt")
+        except RuntimeError as exc:
+            text = str(exc)
+        yield FinalAnswerEvent(content=text)
+
+    workflow.turns.append(read_turn)
+    caps = ClientCapabilities(fs=FileSystemCapabilities(read_text_file=can_read))
+    await adapter.initialize(protocol_version=1, client_capabilities=caps)
+    sid = await new_session(adapter, cwd="/project")
+
+    await prompt(adapter, sid, "read it")
+
+    assert expected in client.messages[0]
+    assert client.read_paths == (["/project/a.txt"] if can_read else [])
+
+
+async def test_forked_session_resolves_paths_against_its_cwd(adapter, workflow, client):
+    client.files["/fork/a.txt"] = "forked"
+
+    async def read_turn(**_):
+        yield FinalAnswerEvent(content=await acp_fs_read_file("a.txt"))
+
+    workflow.turns.append(read_turn)
+    caps = ClientCapabilities(fs=FileSystemCapabilities(read_text_file=True))
+    await adapter.initialize(protocol_version=1, client_capabilities=caps)
+    parent = await new_session(adapter, cwd="/project")
+    forked = (await adapter.fork_session(session_id=parent, cwd="/fork")).session_id
+
+    await prompt(adapter, forked, "read it")
+
+    assert client.read_paths == ["/fork/a.txt"]
+
+
+async def test_always_answers_are_kept_per_session_and_copied_on_fork(
+    adapter, workflow, client
+):
+    async def asking_turn(**_):
+        yield FinalAnswerEvent(content=await request_permission("run `pytest`"))
+
+    workflow.turns.extend([asking_turn] * 3)
+    client.permission_outcomes += [
+        AllowedOutcome(outcome="selected", option_id="allow_always"),
+        AllowedOutcome(outcome="selected", option_id="reject_once"),
+    ]
+    parent = await new_session(adapter)
+    other = await new_session(adapter)
+
+    await prompt(adapter, parent, "go")
+    forked = (await adapter.fork_session(session_id=parent, cwd="/tmp")).session_id
+    await prompt(adapter, forked, "go")
+    await prompt(adapter, other, "go")
+
+    assert client.messages == ["allow_always", "allow_always", "reject_once"]
+    assert len(client.permission_requests) == 2
+
+
+async def test_fork_copies_history_without_sharing_it(adapter, workflow):
+    parent = await new_session(adapter)
+    await prompt(adapter, parent, "first")
     forked = (await adapter.fork_session(session_id=parent, cwd="/tmp")).session_id
 
-    assert adapter._session_permissions[parent] == {"run": "allow_always"}
-    assert adapter._session_permissions.get(other, {}) == {}
-    assert adapter._session_permissions[forked] == {"run": "allow_always"}
-    adapter._session_permissions[forked]["edit"] = "reject_always"
-    assert "edit" not in adapter._session_permissions[parent]
+    await prompt(adapter, forked, "in fork")
+    await prompt(adapter, parent, "in parent")
+
+    assert forked != parent
+    assert [m.content for m in workflow.seen[1]] == ["first", "ok", "in fork"]
+    assert [m.content for m in workflow.seen[2]] == ["first", "ok", "in parent"]
 
 
-async def test_cancel_stops_the_running_prompt():
-    adapter = _make_adapter()
-    session = await adapter.new_session(cwd="/tmp")
-    _connected_client(adapter)
-    started = asyncio.Event()
+# --- slash commands ---------------------------------------------------------
 
-    async def _endless_stream(**_):
+
+async def test_slash_commands_are_advertised_on_the_first_prompt_only(
+    make_adapter, client
+):
+    adapter = make_adapter(commands=[ACPCommand(name="test-cmd", description="A")])
+    sid = await new_session(adapter)
+
+    await prompt(adapter, sid, "hi")
+    await prompt(adapter, sid, "hi again")
+
+    (advertised,) = client.of_type(AvailableCommandsUpdate)
+    assert [c.name for c in advertised.available_commands] == ["test-cmd"]
+
+
+def _code_command(name: str, handler) -> list[ACPCommand]:
+    return [ACPCommand(name=name, description="d", kind="code", handler=handler)]
+
+
+async def test_code_command_runs_its_handler_instead_of_a_model_turn(
+    make_adapter, workflow, client
+):
+    seen: list[ACPCommandContext] = []
+
+    async def handler(ctx: ACPCommandContext) -> str:
+        seen.append(ctx)
+        return "did the thing"
+
+    adapter = make_adapter(commands=_code_command("do", handler))
+    sid = await new_session(adapter, cwd="/project")
+
+    result = await prompt(adapter, sid, "/do the thing now")
+
+    assert result.stop_reason == "end_turn"
+    assert workflow.seen == []
+    assert (seen[0].args, seen[0].session_id, seen[0].cwd) == (
+        "the thing now",
+        sid,
+        "/project",
+    )
+    assert client.messages == ["did the thing"]
+
+
+async def test_code_command_can_rewrite_the_history(make_adapter, workflow):
+    async def compact(ctx: ACPCommandContext) -> str:
+        ctx.history[:] = [Message(role="user", content="compacted")]
+        return "compacted"
+
+    adapter = make_adapter(commands=_code_command("compact", compact))
+    sid = await new_session(adapter)
+    await prompt(adapter, sid, "old turn")
+
+    await prompt(adapter, sid, "/compact")
+    await prompt(adapter, sid, "next")
+
+    assert [m.content for m in workflow.seen[-1]] == ["compacted", "next"]
+
+
+async def test_code_command_can_replace_the_session_agent(make_adapter, workflow):
+    replacement = MagicMock()
+
+    async def swap(ctx: ACPCommandContext) -> str:
+        ctx.replace_agent(replacement)
+        return "swapped"
+
+    adapter = make_adapter(commands=_code_command("swap", swap))
+    sid = await new_session(adapter)
+
+    await prompt(adapter, sid, "/swap")
+    await prompt(adapter, sid, "hi")
+
+    assert workflow.agents == [replacement]
+
+
+async def test_a_replaced_agent_survives_new_mcp_servers(
+    make_adapter, workflow, mcp_loader
+):
+    replacement = MagicMock()
+
+    async def swap(ctx: ACPCommandContext) -> str:
+        ctx.replace_agent(replacement)
+        return "swapped"
+
+    adapter = make_adapter(commands=_code_command("swap", swap))
+    sid = await new_session(adapter)
+    await prompt(adapter, sid, "/swap")
+    http = HttpMcpServer(type="http", name="m", url="http://x/mcp", headers=[])
+
+    await adapter.load_session(cwd="/tmp", session_id=sid, mcp_servers=[http])
+    await prompt(adapter, sid, "hi")
+
+    assert workflow.agents == [replacement]
+
+
+async def test_code_command_failure_is_reported_without_details(make_adapter, client):
+    async def boom(ctx: ACPCommandContext) -> str:
+        raise RuntimeError("secret path /etc/foo")
+
+    adapter = make_adapter(commands=_code_command("boom", boom))
+    sid = await new_session(adapter)
+
+    result = await prompt(adapter, sid, "/boom")
+
+    assert result.stop_reason == "end_turn"
+    assert client.messages == ["/boom failed - see server logs."]
+
+
+@pytest.mark.parametrize(
+    ("text", "model_sees"),
+    [
+        ("/plan ship the feature", "PLAN:\nship the feature"),
+        ("/unknown do stuff", "/unknown do stuff"),
+    ],
+    ids=["prompt-command-expands", "unknown-command-passes-through"],
+)
+async def test_prompt_text_reaching_the_model(make_adapter, workflow, text, model_sees):
+    plan = ACPCommand(
+        name="plan", description="d", kind="prompt", template="PLAN:\n{args}"
+    )
+    adapter = make_adapter(commands=[plan])
+    sid = await new_session(adapter)
+
+    await prompt(adapter, sid, text)
+
+    assert workflow.seen[0][-1].content == model_sees
+
+
+# --- per-session MCP servers -------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("server", "expected_call"),
+    [
+        (
+            HttpMcpServer(
+                type="http",
+                name="m",
+                url="http://x/mcp",
+                headers=[HttpHeader(name="Authorization", value="Bearer t")],
+            ),
+            (("http://x/mcp",), {"headers": {"Authorization": "Bearer t"}}),
+        ),
+        (
+            HttpMcpServer(
+                type="http",
+                name="m",
+                url="http://x/mcp",
+                headers=[
+                    HttpHeader(name="Cookie", value="a=1"),
+                    HttpHeader(name="Cookie", value="b=2"),
+                ],
+            ),
+            (("http://x/mcp",), {"headers": {"Cookie": "a=1; b=2"}}),
+        ),
+        (
+            SseMcpServer(
+                type="sse",
+                name="m",
+                url="http://x/sse",
+                headers=[HttpHeader(name="Authorization", value="Bearer t")],
+            ),
+            (
+                ("http://x/sse",),
+                {"headers": {"Authorization": "Bearer t"}, "transport": "sse"},
+            ),
+        ),
+    ],
+    ids=["http", "http-repeated-header", "sse"],
+)
+async def test_mcp_servers_are_loaded_with_their_transport(
+    adapter, mcp_loader, server, expected_call
+):
+    await adapter.new_session(cwd="/tmp", mcp_servers=[server])
+
+    args, kwargs = expected_call
+    mcp_loader.assert_awaited_once_with(*args, **kwargs)
+
+
+class FakeStdioServer:
+    def __init__(self, command, args=None, *, env=None, cwd=None) -> None:
+        self.spawned = (command, args, env, cwd)
+        self.open = AsyncMock(return_value=[])
+        self.close = AsyncMock()
+
+
+@pytest.fixture
+def stdio_servers(monkeypatch) -> list[FakeStdioServer]:
+    started: list[FakeStdioServer] = []
+
+    def spawn(*args, **kwargs) -> FakeStdioServer:
+        started.append(FakeStdioServer(*args, **kwargs))
+        return started[-1]
+
+    monkeypatch.setattr(sessions_mod, "MCPStdioServer", spawn)
+    return started
+
+
+def _stdio(command: str = "run") -> McpServerStdio:
+    return McpServerStdio(
+        type="stdio",
+        name="m",
+        command=command,
+        args=["--flag"],
+        env=[EnvVariable(name="TOKEN", value="t")],
+    )
+
+
+async def test_stdio_mcp_server_runs_in_the_session_cwd(adapter, stdio_servers):
+    await new_session(adapter, cwd="/project", mcp_servers=[_stdio()])
+
+    [server] = stdio_servers
+    assert server.spawned == ("run", ["--flag"], {"TOKEN": "t"}, "/project")
+    server.open.assert_awaited_once()
+
+
+async def test_stdio_servers_stop_when_no_session_uses_them(adapter, stdio_servers):
+    parent = await new_session(adapter, mcp_servers=[_stdio()])
+    forked = (await adapter.fork_session(session_id=parent, cwd="/tmp")).session_id
+    [server] = stdio_servers
+
+    await adapter.close_session(session_id=parent)
+    server.close.assert_not_awaited()
+
+    await adapter.delete_session(session_id=forked)
+    server.close.assert_awaited_once()
+
+
+async def test_reloading_with_new_servers_stops_the_old_ones(adapter, stdio_servers):
+    sid = await new_session(adapter, mcp_servers=[_stdio("old")])
+
+    await adapter.load_session(cwd="/tmp", session_id=sid, mcp_servers=[_stdio("new")])
+
+    old, new = stdio_servers
+    old.close.assert_awaited_once()
+    new.close.assert_not_awaited()
+
+
+async def test_an_empty_server_list_stops_the_old_servers(adapter, stdio_servers):
+    sid = await new_session(adapter, mcp_servers=[_stdio()])
+    [server] = stdio_servers
+
+    await adapter.resume_session(cwd="/tmp", session_id=sid)
+    server.close.assert_not_awaited()
+
+    await adapter.load_session(cwd="/tmp", session_id=sid, mcp_servers=[])
+    server.close.assert_awaited_once()
+
+
+async def test_a_session_closed_while_its_servers_load_stays_closed(
+    adapter, mcp_loader, stdio_servers
+):
+    sid = await new_session(adapter)
+    loading, release = asyncio.Event(), asyncio.Event()
+
+    async def slow_load(*args, **kwargs):
+        loading.set()
+        await release.wait()
+        return []
+
+    mcp_loader.side_effect = slow_load
+    http = HttpMcpServer(type="http", name="m", url="http://x/mcp", headers=[])
+    load = asyncio.create_task(
+        adapter.load_session(cwd="/b", session_id=sid, mcp_servers=[_stdio(), http])
+    )
+    await asyncio.wait_for(loading.wait(), 1)
+    await adapter.close_session(session_id=sid)
+    release.set()
+
+    with pytest.raises(RequestError) as exc:
+        await load
+    _assert_unknown_session(exc, sid)
+    stdio_servers[0].close.assert_awaited_once()
+    assert (await adapter.list_sessions()).sessions == []
+
+
+async def test_a_failed_new_session_stops_the_stdio_servers_it_started(
+    adapter, mcp_loader, stdio_servers
+):
+    mcp_loader.side_effect = ConnectionError("mcp server down")
+    http = HttpMcpServer(type="http", name="m", url="http://x/mcp", headers=[])
+
+    with pytest.raises(ConnectionError):
+        await adapter.new_session(cwd="/tmp", mcp_servers=[_stdio(), http])
+
+    stdio_servers[0].close.assert_awaited_once()
+    assert (await adapter.list_sessions()).sessions == []
+
+
+async def test_new_session_fails_when_an_mcp_server_cannot_be_loaded(
+    adapter, mcp_loader
+):
+    mcp_loader.side_effect = ConnectionError("mcp server down")
+    srv = HttpMcpServer(type="http", name="m", url="http://x/mcp", headers=[])
+
+    with pytest.raises(ConnectionError, match="mcp server down"):
+        await adapter.new_session(cwd="/tmp", mcp_servers=[srv])
+    assert (await adapter.list_sessions()).sessions == []
+
+
+@tool
+def base_tool(x: str) -> str:
+    """Base tool."""
+    return f"base {x}"
+
+
+@tool
+def runtime_tool(x: str) -> str:
+    """Tool added after the agent was built."""
+    return f"runtime {x}"
+
+
+@tool
+def mcp_tool(x: str) -> str:
+    """Tool served by the MCP server."""
+    return f"mcp {x}"
+
+
+async def _run_agent(agent, state, ctx):
+    async for event in agent.stream(state, ctx=ctx):
+        yield event
+    yield state
+
+
+def _agent_workflow() -> Workflow:
+    wf = Workflow()
+    wf.add_node("run", _run_agent)
+    wf.add_edge(START, "run")
+    wf.add_edge("run", END)
+    return wf
+
+
+@pytest.mark.parametrize(
+    ("built_with", "added", "session_tools"),
+    [
+        ([base_tool], [], ["base_tool", "mcp_tool"]),
+        ([], [runtime_tool], ["mcp_tool", "runtime_tool"]),
+    ],
+    ids=["constructor-tools", "add_tool-tools"],
+)
+async def test_mcp_tools_are_offered_to_the_model_in_that_session_only(
+    mcp_loader, built_with, added, session_tools
+):
+    mcp_loader.return_value = [mcp_tool]
+    llm = ScriptedLLM(call("mcp_tool", {"x": "ok"}), "done", "plain")
+    agent = Agent(name="a", system_prompt="s", llm=llm, tools=built_with)
+    for t in added:
+        agent.add_tool(t)
+    adapter = ACPAdapter(agent=agent, workflow=_agent_workflow())
+    adapter.on_connect(FakeClient())
+    srv = HttpMcpServer(type="http", name="m", url="http://x/mcp", headers=[])
+    with_mcp = await new_session(adapter, mcp_servers=[srv])
+    without = await new_session(adapter)
+
+    await prompt(adapter, with_mcp, "use it")
+    await prompt(adapter, without, "hi")
+
+    assert llm.requests[0].tool_names == session_tools
+    assert llm.requests[1].contents[-1] == "mcp ok"
+    assert llm.requests[2].tool_names == sorted(set(session_tools) - {"mcp_tool"})
+
+
+# --- cancel -----------------------------------------------------------------
+
+
+def _endless_turn(started: asyncio.Event):
+    async def turn(**_):
         yield StartEvent()
         started.set()
         await asyncio.Event().wait()
         yield FinalAnswerEvent(content="never")
 
-    adapter._workflow.create_state.return_value = MagicMock()
-    adapter._workflow.stream = MagicMock(return_value=_endless_stream())
+    return turn
 
-    turn = asyncio.create_task(
-        adapter.prompt(
-            prompt=[TextContentBlock(type="text", text="Hi")],
-            session_id=session.session_id,
-        )
-    )
+
+async def test_cancel_stops_the_running_prompt(adapter, workflow):
+    started = asyncio.Event()
+    workflow.turns.append(_endless_turn(started))
+    sid = await new_session(adapter)
+
+    turn = asyncio.create_task(prompt(adapter, sid, "Hi"))
     await asyncio.wait_for(started.wait(), 1)
-    await adapter.cancel(session_id=session.session_id)
-    result = await asyncio.wait_for(turn, 1)
+    await adapter.cancel(session_id=sid)
 
-    assert result.stop_reason == "cancelled"
-
-
-@pytest.mark.asyncio
-async def test_cancel_without_a_running_prompt_does_nothing():
-    adapter = _make_adapter()
-    session = await adapter.new_session(cwd="/tmp")
-
-    await adapter.cancel(session_id=session.session_id)
+    assert (await asyncio.wait_for(turn, 1)).stop_reason == "cancelled"
 
 
-@pytest.mark.asyncio
-async def test_cancelling_the_prompt_itself_is_not_swallowed():
-    adapter = _make_adapter()
-    session = await adapter.new_session(cwd="/tmp")
-    _connected_client(adapter)
+async def test_closing_a_session_stops_its_running_prompt(adapter, workflow):
+    started = asyncio.Event()
+    workflow.turns.append(_endless_turn(started))
+    sid = await new_session(adapter)
+
+    turn = asyncio.create_task(prompt(adapter, sid, "Hi"))
+    await asyncio.wait_for(started.wait(), 1)
+    await adapter.close_session(session_id=sid)
+
+    assert (await asyncio.wait_for(turn, 1)).stop_reason == "cancelled"
+
+
+async def test_closing_a_session_stops_its_running_code_command(make_adapter):
     started = asyncio.Event()
 
-    async def _endless_stream(**_):
-        yield StartEvent()
+    async def endless(ctx: ACPCommandContext) -> str:
         started.set()
         await asyncio.Event().wait()
-        yield FinalAnswerEvent(content="never")
+        return "never"
 
-    adapter._workflow.create_state.return_value = MagicMock()
-    adapter._workflow.stream = MagicMock(return_value=_endless_stream())
+    adapter = make_adapter(commands=_code_command("wait", endless))
+    sid = await new_session(adapter)
 
-    turn = asyncio.create_task(
-        adapter.prompt(
-            prompt=[TextContentBlock(type="text", text="Hi")],
-            session_id=session.session_id,
-        )
-    )
+    turn = asyncio.create_task(prompt(adapter, sid, "/wait"))
+    await asyncio.wait_for(started.wait(), 1)
+    await adapter.close_session(session_id=sid)
+
+    assert (await asyncio.wait_for(turn, 1)).stop_reason == "cancelled"
+
+
+async def test_cancelling_the_prompt_itself_is_not_swallowed(adapter, workflow):
+    started = asyncio.Event()
+    workflow.turns.append(_endless_turn(started))
+    sid = await new_session(adapter)
+
+    turn = asyncio.create_task(prompt(adapter, sid, "Hi"))
     await asyncio.wait_for(started.wait(), 1)
     turn.cancel()
 
@@ -871,44 +851,24 @@ async def test_cancelling_the_prompt_itself_is_not_swallowed():
         await turn
 
 
-@pytest.mark.asyncio
-async def test_a_finished_prompt_does_not_unregister_a_later_one():
-    adapter = _make_adapter()
-    session = await adapter.new_session(cwd="/tmp")
-    _connected_client(adapter)
+async def test_a_finished_prompt_does_not_unregister_a_later_one(adapter, workflow):
     release_first = asyncio.Event()
     second_started = asyncio.Event()
 
-    async def _first(**_):
+    async def first_turn(**_):
         yield StartEvent()
         await release_first.wait()
         yield FinalAnswerEvent(content="first")
 
-    async def _second(**_):
-        yield StartEvent()
-        second_started.set()
-        await asyncio.Event().wait()
-        yield FinalAnswerEvent(content="never")
+    workflow.turns += [first_turn, _endless_turn(second_started)]
+    sid = await new_session(adapter)
 
-    adapter._workflow.create_state.return_value = MagicMock()
-    adapter._workflow.stream = MagicMock(side_effect=[_first(), _second()])
-
-    def prompt():
-        return asyncio.create_task(
-            adapter.prompt(
-                prompt=[TextContentBlock(type="text", text="Hi")],
-                session_id=session.session_id,
-            )
-        )
-
-    first = prompt()
+    first = asyncio.create_task(prompt(adapter, sid, "Hi"))
     await asyncio.sleep(0)
-    second = prompt()
+    second = asyncio.create_task(prompt(adapter, sid, "Hi"))
     await asyncio.wait_for(second_started.wait(), 1)
     release_first.set()
     await asyncio.wait_for(first, 1)
+    await adapter.cancel(session_id=sid)
 
-    await adapter.cancel(session_id=session.session_id)
-    result = await asyncio.wait_for(second, 1)
-
-    assert result.stop_reason == "cancelled"
+    assert (await asyncio.wait_for(second, 1)).stop_reason == "cancelled"

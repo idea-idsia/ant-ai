@@ -1,8 +1,9 @@
 name: Release
 
 on:
-    pull_request:
-        types: [closed]
+    workflow_run:
+        workflows: [CI]
+        types: [completed]
         branches: [main]
     workflow_dispatch:
         inputs:
@@ -15,59 +16,78 @@ on:
                     - minor
                     - major
 
+# One release at a time; a second one waits instead of racing for the same version.
+concurrency:
+    group: release
+    cancel-in-progress: false
+
 jobs:
     release:
         if: >-
             github.event_name == 'workflow_dispatch' || (
-              github.event.pull_request.merged == true && (
-                contains(github.event.pull_request.labels.*.name, 'bump:patch') ||
-                contains(github.event.pull_request.labels.*.name, 'bump:minor') ||
-                contains(github.event.pull_request.labels.*.name, 'bump:major')
-              )
+              github.event.workflow_run.event == 'push' &&
+              github.event.workflow_run.conclusion == 'success'
             )
         runs-on: ubuntu-latest
+        timeout-minutes: 10
         permissions:
             contents: write
+            pull-requests: read
 
         steps:
+            - name: Determine bump type
+              id: bump
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  SHA: ${{ github.event.workflow_run.head_sha }}
+                  INPUT: ${{ github.event.inputs.bump_type }}
+              run: |
+                  if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+                    echo "type=$INPUT" >> $GITHUB_OUTPUT
+                    exit 0
+                  fi
+                  LABELS=$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/pulls" \
+                    --jq '[.[] | select(.merged_at != null) | .labels[].name] | join(" ")')
+                  for type in major minor patch; do
+                    if [[ " $LABELS " == *" bump:$type "* ]]; then
+                      echo "type=$type" >> $GITHUB_OUTPUT
+                      exit 0
+                    fi
+                  done
+                  echo "No bump label on the PR merged as $SHA; nothing to release."
+
             - uses: actions/checkout@v7.0.1
+              if: steps.bump.outputs.type
               with:
                   fetch-depth: 0
-                  ref: main
+                  ref: ${{ github.event.workflow_run.head_sha || 'main' }}
                   token: ${{ secrets.RELEASE_PAT }}
 
-            - uses: astral-sh/setup-uv@v10.3.3
+            - uses: astral-sh/setup-uv@v10.4.0
+              if: steps.bump.outputs.type
               with:
                   python-version: "3.14"
                   enable-cache: true
 
-            - name: Determine bump type
-              id: bump
-              run: |
-                  if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-                    echo "type=${{ github.event.inputs.bump_type }}" >> $GITHUB_OUTPUT
-                  elif ${{ contains(github.event.pull_request.labels.*.name, 'bump:major') }}; then
-                    echo "type=major" >> $GITHUB_OUTPUT
-                  elif ${{ contains(github.event.pull_request.labels.*.name, 'bump:minor') }}; then
-                    echo "type=minor" >> $GITHUB_OUTPUT
-                  else
-                    echo "type=patch" >> $GITHUB_OUTPUT
-                  fi
-
             - name: Bump version
+              if: steps.bump.outputs.type
               id: version
+              env:
+                  BUMP: ${{ steps.bump.outputs.type }}
               run: |
-                  uv version --bump ${{ steps.bump.outputs.type }}
+                  uv version --bump "$BUMP"
                   uv lock
                   NEW=$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
                   echo "new=$NEW" >> $GITHUB_OUTPUT
 
             - name: Commit and push tag
+              if: steps.bump.outputs.type
+              env:
+                  NEW: ${{ steps.version.outputs.new }}
               run: |
                   git config user.name "github-actions[bot]"
                   git config user.email "github-actions[bot]@users.noreply.github.com"
                   git add pyproject.toml uv.lock
-                  git commit -m "chore(release): bump version to v${{ steps.version.outputs.new }}"
-                  git tag "v${{ steps.version.outputs.new }}"
-                  git push origin HEAD:main
-                  git push origin "v${{ steps.version.outputs.new }}"
+                  git commit -m "chore(release): bump version to v$NEW"
+                  git tag "v$NEW"
+                  git push --atomic origin HEAD:main "v$NEW"

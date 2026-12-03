@@ -180,6 +180,10 @@ class CompletedEvent(WorkflowEvent):
     """Emitted when a workflow completes successfully."""
 
     kind: Literal["completed"] = "completed"
+    answer: str | None = Field(
+        default=None,
+        description="The workflow's final message, when it ended on an assistant's answer.",
+    )
 
 
 class ContentDeltaEvent(AgentEvent):
@@ -257,7 +261,9 @@ def event_to_message(event: BaseEvent) -> AnyMessage | None:
         `FinalAnswerEvent`, or `None` for any other event.
     """
     if isinstance(event, ToolCallingEvent):
-        return ToolCallMessage(tool_calls=list(event.tool_calls))
+        return ToolCallMessage(
+            content=event.content or None, tool_calls=list(event.tool_calls)
+        )
     if isinstance(event, ToolResultEvent):
         return ToolCallResultMessage(
             name=event.name,

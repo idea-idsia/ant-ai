@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any, Self
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
+from pydantic import BaseModel, ConfigDict, Field
 
 from ant_ai.core.message import BaseMessage
 
@@ -81,7 +81,11 @@ class State(BaseModel):
 
     messages: list[BaseMessage] = Field(default_factory=list)
     artefacts: list[Any] = Field(default_factory=list)
-    _compression_context: list[BaseMessage] | None = PrivateAttr(default=None)
+    compression_context: list[BaseMessage] | None = Field(
+        default=None,
+        exclude=True,
+        description="The compressed conversation baseline, set when history compression fires this turn, so a transport can persist it.",
+    )
 
     @property
     def last_message(self) -> BaseMessage:

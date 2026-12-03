@@ -17,10 +17,13 @@ concurrency:
 jobs:
     lint:
         runs-on: ubuntu-latest
+        timeout-minutes: 10
         steps:
             - uses: actions/checkout@v7.0.1
+              with:
+                  persist-credentials: false
 
-            - uses: astral-sh/setup-uv@v10.3.3
+            - uses: astral-sh/setup-uv@v10.4.0
               with:
                   python-version: "3.14"
                   enable-cache: true
@@ -33,11 +36,13 @@ jobs:
 
     type-check:
         runs-on: ubuntu-latest
-        continue-on-error: true
+        timeout-minutes: 10
         steps:
             - uses: actions/checkout@v7.0.1
+              with:
+                  persist-credentials: false
 
-            - uses: astral-sh/setup-uv@v10.3.3
+            - uses: astral-sh/setup-uv@v10.4.0
               with:
                   python-version: "3.14"
                   enable-cache: true
@@ -46,21 +51,41 @@ jobs:
 
             - run: uv run ty check
 
-    run-pytest:
+    docs:
         runs-on: ubuntu-latest
+        timeout-minutes: 10
         steps:
             - uses: actions/checkout@v7.0.1
+              with:
+                  persist-credentials: false
 
-            - uses: astral-sh/setup-uv@v10.3.3
+            - uses: astral-sh/setup-uv@v10.4.0
               with:
                   python-version: "3.14"
                   enable-cache: true
 
-            - run: sudo apt-get install -y graphviz
+            - run: uv sync --locked --group docs --extra viz
+
+            - run: uv run mkdocs build
+
+    run-pytest:
+        runs-on: ubuntu-latest
+        timeout-minutes: 20
+        steps:
+            - uses: actions/checkout@v7.0.1
+              with:
+                  persist-credentials: false
+
+            - uses: astral-sh/setup-uv@v10.4.0
+              with:
+                  python-version: "3.14"
+                  enable-cache: true
+
+            - run: sudo apt-get install -y --no-install-recommends graphviz
 
             - run: uv sync --locked --all-packages --all-groups --all-extras
 
-            - run: uv run pytest -m "not vllm and not external" --cov --cov-report=term --cov-report=xml --junitxml=junit.xml
+            - run: uv run pytest -m "not vllm and not external and not postgres" -n auto --cov=src --cov-report=term --cov-report=xml --junitxml=junit.xml
 
             - uses: codecov/codecov-action@v7.1.1
               with:
@@ -82,6 +107,7 @@ jobs:
 
     run-pytest-postgres:
         runs-on: ubuntu-latest
+        timeout-minutes: 20
         services:
             postgres:
                 image: postgres:18.1
@@ -98,15 +124,17 @@ jobs:
                     - 5432:5432
         steps:
             - uses: actions/checkout@v7.0.1
+              with:
+                  persist-credentials: false
 
-            - uses: astral-sh/setup-uv@v10.3.3
+            - uses: astral-sh/setup-uv@v10.4.0
               with:
                   python-version: "3.14"
                   enable-cache: true
 
             - run: uv sync --locked --all-packages --all-groups --all-extras
 
-            - run: uv run pytest -m "postgres" --cov --cov-report=term --junitxml=report-postgres.xml
+            - run: uv run pytest -m "postgres" --cov=src --cov-report=term --junitxml=report-postgres.xml
               env:
                   POSTGRES_TEST_URL: "postgresql+asyncpg://postgres:postgres@localhost:5432/tasks"
 

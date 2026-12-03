@@ -136,6 +136,17 @@ tools = await mcp_tools_from_url("http://localhost:8000/mcp", namespace="remote"
 agent = Agent(..., tools=tools)
 ```
 
+A server that runs locally over stdio is started with [`MCPStdioServer`][ant_ai.tools.tool.MCPStdioServer]. The process keeps running, and keeps its state, until you close it:
+
+```python
+from ant_ai.tools import MCPStdioServer
+
+server = MCPStdioServer("npx", ["-y", "@modelcontextprotocol/server-memory"])
+agent = Agent(..., tools=await server.open())
+...
+await server.close()
+```
+
 ### Agents as tools (subagents)
 
 An agent in the `tools` of another agent becomes one of its tools, in the same process. Each call runs the agent on a new conversation that holds only the task, so the files it reads and the tools it calls stay out of the caller's conversation: the caller sees one tool call and the final answer.
@@ -154,7 +165,7 @@ explorer = Agent(
 lead = Agent(name="lead", system_prompt="...", llm=llm, tools=[explorer])
 ```
 
-The tool takes the name and description of the agent and has one argument, `message`, as an [`A2AAgentTool`][ant_ai.a2a.agent.A2AAgentTool]: the model has to write the complete task, since the subagent sees nothing else of the conversation. Each run has 10 steps. To change these settings, pass [`as_tool()`][ant_ai.agent.base.BaseAgent.as_tool] instead of the agent: `explorer.as_tool(name="find", max_steps=20)`. The caller's `ctx` is passed on, so the run shares the session and the trace. If the subagent runs out of steps or asks for a clarification, the call fails like a raised [`ToolError`](#reporting-failures). An agent with `planning=True` is refused: only the agent that talks to the user keeps a plan. For agents in other processes, see [Multi-agent setup](../multi-agent/index.md).
+The tool takes the name and description of the agent and has one argument, `message`, as an [`A2AAgentTool`][ant_ai.a2a.client.tool.A2AAgentTool]: the model has to write the complete task, since the subagent sees nothing else of the conversation. Each run has 10 steps. To change these settings, pass [`as_tool()`][ant_ai.agent.base.BaseAgent.as_tool] instead of the agent: `explorer.as_tool(name="find", max_steps=20)`. The caller's `ctx` is passed on, so the run shares the session and the trace. If the subagent runs out of steps or asks for a clarification, the call fails like a raised [`ToolError`](#reporting-failures). An agent with `planning=True` is refused: only the agent that talks to the user keeps a plan. For agents in other processes, see [Multi-agent setup](../multi-agent/index.md).
 
 ### Subagents created at runtime
 
@@ -191,8 +202,8 @@ def whoami(ctx: InvocationContext) -> str:
 
 Use this for anything scoped to the caller rather than the conversation — per-user data lookups, multi-tenant isolation, audit logging. [`Mem0Memory`][ant_ai.memory.backends.mem0.Mem0Memory] (see [Agent memory](memory.md)) is a built-in example: its `search`/`add` tool methods take `ctx` this way to scope memories per user.
 
-!!! warning "Scoping is only as safe as the identity behind it"
-    Behind an A2A server, `ctx.user_id` comes from the request metadata, which the client writes. Unless the server sets it from an authenticated identity, any client can claim another user's `user_id` and read or change their data. Before relying on `user_id` to keep users apart, authenticate requests and overwrite or reject a `user_id` that does not belong to the caller, for example in your own `from_metadata`.
+!!! warning "`user_id` is trusted, not verified"
+    An A2A server trusts the `user_id` the client sends, with or without authentication: authentication decides who may call, not which user a caller acts for. Without it any client can call and act as any user, which is intended for local development only. In production, [turn on authentication](../multi-agent/index.md#authentication) so that only your own clients and agents can call.
 
 ### Custom invocation context
 
@@ -226,9 +237,9 @@ server = A2AServer(
 
 Two hooks control how the subclass behaves:
 
-- `from_metadata(session_id=..., metadata=...)` builds the context from the request metadata (the A2A message `metadata`, i.e. `request_metadata` on [`A2AClient.send_message`][ant_ai.a2a.client.A2AClient.send_message]). Fields are filled **by name** — a `tenant` key fills `tenant` — and unknown keys are ignored. Override it to map a different wire shape onto your fields.
+- `from_metadata(session_id=..., metadata=...)` builds the context from the request metadata (the A2A message `metadata`, i.e. `request_metadata` on [`A2AClient.send_message`][ant_ai.a2a.client.client.A2AClient.send_message]). Fields are filled **by name** — a `tenant` key fills `tenant` — and unknown keys are ignored. Override it to map a different wire shape onto your fields.
 - `trace_attributes()` returns the fields bound to the run's trace and sent with `workflow.start`. The default is `session_id` and `user_id`. Extend it to surface your own — and keep secrets out, since these reach whatever observability backend is configured.
-- `outbound_metadata()` is what the context forwards when an agent calls *another* agent through [`A2AAgentTool`][ant_ai.a2a.agent.A2AAgentTool] — every set field except `session_id` (it travels as the A2A `context_id`) and the per-callee `llm_settings`/`workflow_settings`. Whether a remote agent *receives* it is decided per agent by `A2AConfig.trusted`: a trusted agent gets the trace context and this metadata; mark third-party agents `trusted=False` and they get the message and the session id only. The callee's `from_metadata` rebuilds it.
+- `outbound_metadata()` is what the context forwards when an agent calls *another* agent through [`A2AAgentTool`][ant_ai.a2a.client.tool.A2AAgentTool] — every set field except `session_id` (it travels as the A2A `context_id`) and the per-callee `llm_settings`/`workflow_settings`. Whether a remote agent *receives* it is decided per agent by `A2AConfig.trusted`: a trusted agent gets the trace context and this metadata; mark third-party agents `trusted=False` and they get the message and the session id only. The callee's `from_metadata` rebuilds it.
 
 When calling the agent directly, construct the subclass yourself: `agent.ainvoke(..., ctx=MyContext(session_id="s1", tenant="acme"))`.
 
@@ -266,7 +277,7 @@ async for event in agent.stream(state, ctx=ctx):
         # then call agent.stream(state, ctx=ctx) again
 ```
 
-Over A2A the task stays `input-required`; the caller continues it by sending the answer with the task's `task_id`, as A2A specifies, and the agent resumes with the task's history and the turns it references.
+Over A2A the task stays `input-required`; the caller continues it by sending the answer with the task's `task_id`, as A2A specifies, and the agent resumes with the task's history and the earlier turns of its conversation.
 
 Use a clarification when the run genuinely cannot proceed without the answer. If the tool just needs to *tell* the user something and let the model carry on — a precondition it can't satisfy, say — raise a [`ToolError`](#reporting-failures) instead: the model sees the message, does what it can, and relays it in its answer.
 

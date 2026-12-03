@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from ant_ai.acp.commands import ACPCommand, parse_slash_command
+from ant_ai.acp.server.commands import ACPCommand, parse_slash_command
 
 
 @pytest.mark.parametrize(
@@ -29,42 +29,28 @@ def test_code_command_requires_handler() -> None:
         ACPCommand(name="x", description="d", kind="code")
 
 
-def test_code_command_with_handler_ok() -> None:
-    async def _h(_ctx):  # noqa: ANN001
-        return None
-
-    cmd = ACPCommand(name="x", description="d", kind="code", handler=_h)
-    assert cmd.handler is _h
-
-
-def test_expand_with_template() -> None:
-    cmd = ACPCommand(
-        name="plan", description="d", kind="prompt", template="Plan for:\n{args}"
-    )
-    assert cmd.expand("ship it") == "Plan for:\nship it"
-
-
-def test_expand_without_template_is_identity() -> None:
-    assert (
-        ACPCommand(name="p", description="d").expand("hello {world}") == "hello {world}"
-    )
+@pytest.mark.parametrize(
+    ("template", "args", "expanded"),
+    [
+        ("Plan for:\n{args}", "ship it", "Plan for:\nship it"),
+        (None, "hello {world}", "hello {world}"),
+        ("<<{args}>>", '{"k": 1}', '<<{"k": 1}>>'),
+    ],
+    ids=["template", "no-template", "braces-in-args"],
+)
+def test_expand(template, args, expanded) -> None:
+    cmd = ACPCommand(name="p", description="d", kind="prompt", template=template)
+    assert cmd.expand(args) == expanded
 
 
-def test_expand_leaves_braces_in_args_untouched() -> None:
-    cmd = ACPCommand(name="p", description="d", kind="prompt", template="<<{args}>>")
-    assert cmd.expand('{"k": 1}') == '<<{"k": 1}>>'
-
-
-def test_to_available_command_carries_hint() -> None:
+@pytest.mark.parametrize(
+    ("hint", "expected_hint"),
+    [("install <name>", "install <name>"), (None, None)],
+    ids=["with-hint", "without-hint"],
+)
+def test_to_available_command(hint, expected_hint) -> None:
     ac = ACPCommand(
-        name="skill", description="manage skills", input_hint="install <name>"
+        name="skill", description="manage skills", input_hint=hint
     ).to_available_command()
-    assert ac.name == "skill"
-    assert ac.description == "manage skills"
-    assert ac.input is not None
-    assert ac.input.root.hint == "install <name>"
-
-
-def test_to_available_command_without_hint() -> None:
-    ac = ACPCommand(name="compact", description="d").to_available_command()
-    assert ac.input is None
+    assert (ac.name, ac.description) == ("skill", "manage skills")
+    assert (ac.input.root.hint if ac.input else None) == expected_hint

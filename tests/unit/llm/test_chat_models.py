@@ -1,0 +1,138 @@
+"""Behavior both chat backends share, run against each."""
+
+from __future__ import annotations
+
+import httpx
+import litellm
+import openai
+import pytest
+
+from ant_ai.core.message import Message
+from ant_ai.llm import ContextWindowExceededError
+from tests.unit.llm.support import (
+    MESSAGES,
+    Backend,
+    chunk,
+    completion,
+    function_call,
+    respond,
+    tool_fragment,
+)
+
+MODES = ["invoke", "ainvoke"]
+TOOLS = [{"type": "function", "function": {"name": "hello", "parameters": {}}}]
+
+
+async def _stream(backend: Backend, **kwargs) -> list:
+    return [c async for c in backend.llm.stream(MESSAGES, **kwargs)]
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_text_answer(backend: Backend, mode: str):
+    backend.reply = completion("Hi there!")
+    result = await respond(backend.llm, mode)
+
+    assert result.message == Message(role="assistant", content="Hi there!")
+    assert result.tool_calls == []
+    assert result.usage is not None and result.usage["total_tokens"] == 12
+    assert backend.sent[0]["model"] == "m"
+    assert backend.sent[0]["messages"] == [m.to_provider_dict() for m in MESSAGES]
+    assert "tools" not in backend.sent[0]
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_tool_calls_and_reasoning(backend: Backend, mode: str):
+    backend.reply = completion(
+        "",
+        tool_calls=[function_call("call_1", "get_weather", '{"city": "Rome"}')],
+        reasoning_content="thinking",
+    )
+    result = await respond(backend.llm, mode, tools=TOOLS)
+
+    assert [
+        (tc.id, tc.function.name, tc.function.arguments) for tc in result.tool_calls
+    ] == [("call_1", "get_weather", '{"city": "Rome"}')]
+    assert result.reasoning == "thinking"
+    assert backend.sent[0]["tools"] == TOOLS
+
+
+async def test_stream_yields_text_and_skips_empty_deltas(backend: Backend):
+    backend.reply = [chunk(p) for p in ["Hel", None, "", "lo ", "world", None]]
+    chunks = await _stream(backend)
+
+    assert [c.delta.delta for c in chunks] == ["Hel", "lo ", "world"]
+    assert {c.delta.role for c in chunks} == {"assistant"}
+    assert backend.sent[0]["stream"] is True
+
+
+async def test_stream_yields_tool_call_fragments_in_order(backend: Backend):
+    backend.reply = [
+        tool_fragment(0, "call-1", "my_tool", '{"a"'),
+        tool_fragment(0, arguments=": 1}"),
+    ]
+    chunks = await _stream(backend, tools=TOOLS)
+
+    assert [c.tool_calls for c in chunks] == [
+        {"index": 0, "id": "call-1", "name": "my_tool", "arguments": '{"a"'},
+        {"index": 0, "id": None, "name": None, "arguments": ": 1}"},
+    ]
+    assert backend.sent[0]["tools"] == TOOLS
+
+
+@pytest.mark.parametrize("mode", [*MODES, "stream"])
+async def test_dict_response_format_is_passed_through(backend: Backend, mode: str):
+    response_format = {"type": "json_object"}
+    if mode == "stream":
+        await _stream(backend, response_format=response_format)
+    else:
+        await respond(backend.llm, mode, response_format=response_format)
+    assert backend.sent[0]["response_format"] == response_format
+
+
+def _overflow(backend: Backend) -> Exception:
+    if backend.name == "litellm":
+        return litellm.ContextWindowExceededError(
+            message="prompt is 200001 tokens", model="m", llm_provider="openai"
+        )
+    return _openai_bad_request("context_length_exceeded")
+
+
+def _other_bad_request(backend: Backend) -> Exception:
+    if backend.name == "litellm":
+        return litellm.BadRequestError(
+            message="unknown parameter", model="m", llm_provider="openai"
+        )
+    return _openai_bad_request("invalid_value")
+
+
+def _openai_bad_request(code: str) -> Exception:
+    response = httpx.Response(
+        400, request=httpx.Request("POST", "https://api.openai.com/v1/chat")
+    )
+    return openai.BadRequestError(
+        "provider text with the prompt 200001 in it",
+        response=response,
+        body={"code": code, "message": "provider text", "type": "invalid_request"},
+    )
+
+
+@pytest.mark.parametrize("mode", [*MODES, "stream"])
+async def test_context_window_overflow_raises_the_library_exception(
+    backend: Backend, mode: str
+):
+    backend.reply = _overflow(backend)
+    with pytest.raises(ContextWindowExceededError) as info:
+        if mode == "stream":
+            await _stream(backend)
+        else:
+            await respond(backend.llm, mode)
+    assert info.value.model == "m"
+    assert info.value.__cause__ is backend.reply
+    assert "200001" not in str(info.value)
+
+
+async def test_other_bad_requests_pass_through_untouched(backend: Backend):
+    backend.reply = error = _other_bad_request(backend)
+    with pytest.raises(type(error)) as info:
+        backend.llm.invoke(MESSAGES)
+    assert info.value is error

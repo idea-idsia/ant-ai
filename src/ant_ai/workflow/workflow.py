@@ -15,7 +15,7 @@ from ant_ai.core.events import (
     StartEvent,
     UpdateEvent,
 )
-from ant_ai.core.message import BaseMessage
+from ant_ai.core.message import BaseMessage, Message
 from ant_ai.core.types import InvocationContext, State
 from ant_ai.observer import obs
 
@@ -56,6 +56,13 @@ class _RunState[S: State]:
 
 def _final_content(state: State) -> str | None:
     return state.last_message.content if state.messages else None
+
+
+def _final_answer(state: State) -> str | None:
+    if not state.messages:
+        return None
+    last: BaseMessage = state.last_message
+    return last.content if type(last) is Message and last.role == "assistant" else None
 
 
 async def _maybe_await(x: Any) -> Any:
@@ -335,6 +342,7 @@ class Workflow[StateT: State = State](BaseModel):
                             layer="workflow", node=current, run_step=run.step
                         ),
                         content=final_content or "Workflow completed",
+                        answer=_final_answer(run.state),
                         session_id=session_id,
                     )
                     return

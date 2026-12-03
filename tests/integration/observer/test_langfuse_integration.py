@@ -83,22 +83,6 @@ def _state_with_message(content: str = "hello world") -> State:
     return st
 
 
-def _noop_workflow() -> Workflow:
-    w = Workflow()
-
-    async def noop(agent, state, ctx):
-        async def _gen():
-            if False:
-                yield
-
-        return _gen()
-
-    w.add_node("node_a", noop)
-    w.add_edge(START, "node_a")
-    w.add_edge("node_a", END)
-    return w
-
-
 def _two_node_workflow() -> Workflow:
     w = Workflow()
 
@@ -162,107 +146,33 @@ def reset_obs_after():
     obs.configure(None)
 
 
-@pytest.mark.integration
 @pytest.mark.external
 @pytest.mark.langfuse
-async def test_single_node_workflow_creates_trace():
-    lf = _langfuse_client()
-    sink = LangfuseSink(langfuse=lf)
-    obs.configure(sink)
-
-    agent = _DummyAgent(name="integration_agent")
-    ctx = InvocationContext(session_id="integ-test-1")
-    workflow: Workflow = _noop_workflow()
-
-    await workflow.ainvoke(agent, ctx=ctx, state=_state_with_message())
-    _flush_and_shutdown(lf)
-
-    assert sink.last_trace_id is not None, (
-        "trace_id was not captured from workflow.start"
-    )
-
-    trace = _get_trace(lf, sink.last_trace_id, min_obs=2)
-    assert trace.name == "integration_agent"
-    assert trace.input == "hello world"
-    assert trace.output == "hello world"
-
-
-@pytest.mark.integration
-@pytest.mark.external
-@pytest.mark.langfuse
-async def test_single_node_workflow_has_node_span():
-    lf = _langfuse_client()
-    sink = LangfuseSink(langfuse=lf)
-    obs.configure(sink)
-
-    agent = _DummyAgent(name="integration_agent")
-    ctx = InvocationContext(session_id="integ-test-1b")
-    workflow: Workflow = _noop_workflow()
-
-    await workflow.ainvoke(agent, ctx=ctx, state=_state_with_message())
-    _flush_and_shutdown(lf)
-
-    assert sink.last_trace_id is not None
-
-    trace = _get_trace(lf, sink.last_trace_id, min_obs=2)
-    obs_names = {o.name for o in trace.observations}
-    assert "node_a" in obs_names, f"Expected 'node_a' span, got {obs_names}"
-
-
-@pytest.mark.integration
-@pytest.mark.external
-@pytest.mark.langfuse
-async def test_two_node_workflow_has_both_spans():
-    lf = _langfuse_client()
-    sink = LangfuseSink(langfuse=lf)
-    obs.configure(sink)
-
-    agent = _DummyAgent(name="integration_agent")
-    ctx = InvocationContext(session_id="integ-test-2")
-    workflow = _two_node_workflow()
-
-    await workflow.ainvoke(agent, ctx=ctx, state=_state_with_message())
-    _flush_and_shutdown(lf)
-
-    assert sink.last_trace_id is not None
-
-    trace = _get_trace(lf, sink.last_trace_id, min_obs=3)
-    obs_names = {o.name for o in trace.observations}
-    assert "node_a" in obs_names, f"Expected 'node_a', got {obs_names}"
-    assert "node_b" in obs_names, f"Expected 'node_b', got {obs_names}"
-
-
-@pytest.mark.integration
-@pytest.mark.external
-@pytest.mark.langfuse
-async def test_workflow_trace_and_observations_have_session_id():
+async def test_workflow_run_creates_a_trace_with_node_spans_and_session():
     lf = _langfuse_client()
     sink = LangfuseSink(langfuse=lf)
     obs.configure(sink)
 
     agent = _DummyAgent(name="integration_agent")
     ctx = InvocationContext(session_id="integ-test-session")
-    workflow: Workflow = _two_node_workflow()
 
-    await workflow.ainvoke(agent, ctx=ctx, state=_state_with_message())
+    await _two_node_workflow().ainvoke(agent, ctx=ctx, state=_state_with_message())
     _flush_and_shutdown(lf)
 
-    assert sink.last_trace_id is not None
-
     trace = _get_trace(lf, sink.last_trace_id, min_obs=3)
-
+    assert (trace.name, trace.input, trace.output) == (
+        "integration_agent",
+        "hello world",
+        "hello world",
+    )
     assert getattr(trace, "session_id", None) == "integ-test-session"
-
-    obs_session_ids = {
-        ((getattr(o, "metadata", None) or {}).get("session_id"))
+    assert {"node_a", "node_b"} <= {o.name for o in trace.observations}
+    assert "integ-test-session" in {
+        (getattr(o, "metadata", None) or {}).get("session_id")
         for o in trace.observations
     }
-    assert "integ-test-session" in obs_session_ids, (
-        f"Expected observation metadata session_id propagation, got {obs_session_ids}"
-    )
 
 
-@pytest.mark.integration
 @pytest.mark.external
 @pytest.mark.langfuse
 async def test_failing_node_span_has_error_level():
@@ -287,7 +197,6 @@ async def test_failing_node_span_has_error_level():
     assert any("intentional failure" in (o.status_message or "") for o in error_obs)
 
 
-@pytest.mark.integration
 @pytest.mark.external
 @pytest.mark.langfuse
 async def test_llm_span_input_is_stored():
@@ -326,7 +235,6 @@ async def test_llm_span_input_is_stored():
     assert str(trace.output) == "4"
 
 
-@pytest.mark.integration
 @pytest.mark.external
 @pytest.mark.langfuse
 async def test_tool_span_input_is_stored():
@@ -370,7 +278,6 @@ async def test_tool_span_input_is_stored():
     assert trace.output == tool_output
 
 
-@pytest.mark.integration
 @pytest.mark.external
 @pytest.mark.langfuse
 async def test_conditional_router_appears_as_span():
@@ -403,7 +310,6 @@ async def test_conditional_router_appears_as_span():
     )
 
 
-@pytest.mark.integration
 @pytest.mark.external
 @pytest.mark.langfuse
 async def test_span_error_marks_observation_as_error():

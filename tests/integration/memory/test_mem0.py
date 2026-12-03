@@ -49,21 +49,6 @@ async def test_mem0_add_and_search_roundtrip():
 
 @pytest.mark.external
 @pytest.mark.mem0
-async def test_mem0_search_returns_strings():
-    """search() always returns a list of non-empty strings."""
-    ctx = _user("test")
-    memory = Mem0Memory()
-
-    await memory.add(["I live in Zurich."], ctx=ctx)
-
-    results = await memory.search("location", ctx=ctx)
-
-    assert isinstance(results, list)
-    assert all(isinstance(r, str) and r for r in results)
-
-
-@pytest.mark.external
-@pytest.mark.mem0
 async def test_mem0_empty_search_returns_empty_list():
     """search() returns [] when no relevant memories exist for the user."""
     memory = Mem0Memory()
