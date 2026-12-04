@@ -22,7 +22,7 @@ jobs:
                   fetch-depth: 0
                   persist-credentials: false
 
-            - uses: astral-sh/setup-uv@v10.4.0
+            - uses: astral-sh/setup-uv@v10.4.1
               with:
                   python-version: "3.14"
                   enable-cache: true
