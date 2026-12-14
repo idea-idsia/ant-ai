@@ -153,11 +153,17 @@ async def test_unknown_event_raises():
 
 
 async def test_usage_with_a_known_context_window_is_sent_to_the_client():
-    usage = TokenUsage(input_tokens=1200, output_tokens=30, context_window=200_000)
+    usage = TokenUsage(input_tokens=1200, output_tokens=30)
     reason, start, tool_usage = await _sent(
-        ToolCallingEvent(tool_calls=(_call("tc1", "search"),), usage=usage)
+        ToolCallingEvent(
+            tool_calls=(_call("tc1", "search"),),
+            usage=usage,
+            context_window=200_000,
+        )
     )
-    answer, final_usage = await _sent(FinalAnswerEvent(content="done", usage=usage))
+    answer, final_usage = await _sent(
+        FinalAnswerEvent(content="done", usage=usage, context_window=200_000)
+    )
 
     assert isinstance(reason, AgentMessageChunk)
     assert isinstance(start, ToolCallStart)

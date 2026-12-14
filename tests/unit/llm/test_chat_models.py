@@ -8,6 +8,7 @@ import openai
 import pytest
 
 from ant_ai.core.message import Message
+from ant_ai.core.response import TokenUsage
 from ant_ai.llm import ContextWindowExceededError
 from tests.unit.llm.support import (
     MESSAGES,
@@ -34,7 +35,7 @@ async def test_text_answer(backend: Backend, mode: str):
 
     assert result.message == Message(role="assistant", content="Hi there!")
     assert result.tool_calls == []
-    assert result.usage is not None and result.usage["total_tokens"] == 12
+    assert result.usage == TokenUsage(input_tokens=5, output_tokens=7)
     assert backend.sent[0]["model"] == "m"
     assert backend.sent[0]["messages"] == [m.to_provider_dict() for m in MESSAGES]
     assert "tools" not in backend.sent[0]
@@ -53,8 +54,16 @@ async def test_tool_calls_and_reasoning(backend: Backend, mode: str):
         (tc.id, tc.function.name, tc.function.arguments) for tc in result.tool_calls
     ] == [("call_1", "get_weather", '{"city": "Rome"}')]
     assert result.reasoning == "thinking"
-    assert result.usage is not None and result.usage["total_tokens"] == 12
+    assert result.usage == TokenUsage(input_tokens=5, output_tokens=7)
     assert backend.sent[0]["tools"] == TOOLS
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_no_usage_when_the_server_reports_none(backend: Backend, mode: str):
+    backend.reply = {**completion("Hi"), "usage": None}
+    result = await respond(backend.llm, mode)
+
+    assert result.usage is None
 
 
 async def test_stream_yields_text_and_skips_empty_deltas(backend: Backend):
@@ -86,8 +95,7 @@ async def test_stream_requests_and_yields_usage_once(
         [(content, None)] if content else []
     )
     assert last.delta.delta == ""
-    assert last.usage is not None
-    assert {key: last.usage[key] for key in usage} == usage
+    assert last.usage == TokenUsage(input_tokens=8, output_tokens=2)
 
 
 async def test_stream_yields_tool_call_fragments_in_order(backend: Backend):

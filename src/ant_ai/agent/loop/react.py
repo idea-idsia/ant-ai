@@ -55,6 +55,7 @@ class _Turn:
     result: StepResult | None = None
     stream_id: str | None = None
     usage: TokenUsage | None = None
+    context_window: int | None = None
     done: bool = False
 
     def reply(self) -> tuple[StepResult, LLMOutput]:
@@ -150,6 +151,7 @@ class ReActLoop(BaseAgentLoop):
                     ctx,
                     stream_id=turn.stream_id,
                     usage=turn.usage,
+                    context_window=turn.context_window,
                 )
                 record_answer(state, final_event.content)
                 turn.done = True
@@ -176,6 +178,7 @@ class ReActLoop(BaseAgentLoop):
                 # and the token usage of the model call that wrote it.
                 turn.stream_id = item.stream_id
                 turn.usage = item.usage
+                turn.context_window = item.context_window
             else:
                 yield item
 
@@ -234,11 +237,14 @@ class ReActLoop(BaseAgentLoop):
         *,
         stream_id: str | None = None,
         usage: TokenUsage | None = None,
+        context_window: int | None = None,
     ) -> FinalAnswerEvent:
         final_text: str = text
         if response_schema is not None:
             final_text: str = await self._coerce_to_schema(text, response_schema, ctx)
-        return final_answer_event(final_text, loop_step, stream_id, usage)
+        return final_answer_event(
+            final_text, loop_step, stream_id, usage, context_window
+        )
 
     async def _coerce_to_schema(
         self,

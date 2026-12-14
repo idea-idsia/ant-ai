@@ -17,10 +17,24 @@ from loguru import logger
 from pydantic import BaseModel
 
 from ant_ai.core.message import BaseMessage, Message, MessageChunk, ToolFunction
-from ant_ai.core.response import ChatLLMResponse, ChatLLMStreamChunk, ToolCall
+from ant_ai.core.response import (
+    ChatLLMResponse,
+    ChatLLMStreamChunk,
+    TokenUsage,
+    ToolCall,
+)
 from ant_ai.core.types import InvocationContext
 from ant_ai.llm.exceptions import ContextWindowExceededError
 from ant_ai.llm.protocol import ChatLLM
+
+
+def _token_usage(usage: Any) -> TokenUsage | None:
+    """The usage of an OpenAI-shaped response, in the library's own type."""
+    if usage is None or usage.prompt_tokens is None or usage.completion_tokens is None:
+        return None
+    return TokenUsage(
+        input_tokens=usage.prompt_tokens, output_tokens=usage.completion_tokens
+    )
 
 
 @cache
@@ -68,7 +82,7 @@ def to_chatllm_response(
     return ChatLLMResponse(
         message=message,
         tool_calls=tool_calls,
-        usage=resp.usage.model_dump(),  # ty:ignore[missing-attribute]
+        usage=_token_usage(getattr(resp, "usage", None)),
         reasoning=reasoning,
     )
 
@@ -237,11 +251,11 @@ class LiteLLMChat(ChatLLM):
                     if chunk.choices:
                         for item in _delta_chunks(chunk.choices[0].delta):
                             yield item
-                    usage = getattr(chunk, "usage", None) or usage
+                    usage = _token_usage(getattr(chunk, "usage", None)) or usage
                 if usage is not None:
                     yield ChatLLMStreamChunk(
                         delta=MessageChunk(role="assistant", delta=""),
-                        usage=usage.model_dump(),
+                        usage=usage,
                     )
 
         return gen()

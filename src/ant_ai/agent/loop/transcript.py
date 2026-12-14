@@ -39,6 +39,7 @@ def final_answer_event(
     loop_step: int,
     stream_id: str | None,
     usage: TokenUsage | None = None,
+    context_window: int | None = None,
 ) -> FinalAnswerEvent:
     """The `FinalAnswerEvent` of an answer given at `loop_step`."""
     return FinalAnswerEvent(
@@ -46,6 +47,7 @@ def final_answer_event(
         content=content,
         stream_id=stream_id,
         usage=usage,
+        context_window=context_window,
     )
 
 

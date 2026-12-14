@@ -44,17 +44,8 @@ class LLMStep(BaseModel):
     def _build_llm_input(self, state: State) -> list[BaseMessage]:
         return [self.system_message, *state.messages]
 
-    def _token_usage(self, usage: dict | None) -> TokenUsage | None:
-        usage = usage or {}
-        input_tokens = usage.get("prompt_tokens")
-        output_tokens = usage.get("completion_tokens")
-        if input_tokens is None or output_tokens is None:
-            return None
-        return TokenUsage(
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
-            context_window=getattr(self.llm, "context_window", None),
-        )
+    def _context_window(self) -> int | None:
+        return getattr(self.llm, "context_window", None)
 
     def _generation_span(self, llm_input: list[BaseMessage], state: State):
         return generation_span(
@@ -96,15 +87,16 @@ class LLMStep(BaseModel):
             if response_model is not None:
                 update_payload["model"] = response_model
 
-            usage_details = getattr(response, "usage", None)
-            if usage_details is not None:
-                update_payload["usage"] = usage_details
+            usage: TokenUsage | None = response.usage
+            if usage is not None:
+                update_payload["usage"] = usage.model_dump()
 
             span.update(**update_payload)
 
         reasoning = getattr(response, "reasoning", None)
-        usage = self._token_usage(usage_details)
-        for item in response_items(raw, tool_calls, reasoning, None, usage):
+        for item in response_items(
+            raw, tool_calls, reasoning, None, usage, self._context_window()
+        ):
             yield item
 
     async def stream(
@@ -138,7 +130,7 @@ class LLMStep(BaseModel):
                 "metadata": {"tool_call_count": len(tool_calls)},
             }
             if response.usage is not None:
-                update_payload["usage"] = response.usage
+                update_payload["usage"] = response.usage.model_dump()
             span.update(**update_payload)
 
         for item in response_items(
@@ -146,6 +138,7 @@ class LLMStep(BaseModel):
             tool_calls,
             response.reasoning,
             response.stream_id,
-            self._token_usage(response.usage),
+            response.usage,
+            self._context_window(),
         ):
             yield item

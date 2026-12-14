@@ -252,7 +252,8 @@ async def test_prompt_sums_usage_once_per_model_call(adapter, workflow):
         [
             ToolCallingEvent(
                 tool_calls=(_ask_call(), _ask_call("c2")),
-                usage=TokenUsage(input_tokens=10, output_tokens=2, context_window=100),
+                usage=TokenUsage(input_tokens=10, output_tokens=2),
+                context_window=100,
             ),
             FinalAnswerEvent(
                 content="Done.",

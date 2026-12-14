@@ -79,23 +79,35 @@ class Critic(AgentHook):
         return PostModelRetry(reason=f"critique-{self.critiques}")
 
 
+class KnownWindowLLM(ScriptedLLM):
+    @property
+    def context_window(self) -> int:
+        return 1_000
+
+
 @pytest.mark.parametrize("hooks", [[], [Critic()]], ids=["streaming", "buffered"])
 async def test_usage_reaches_the_tool_call_and_final_answer_once(hooks):
     tool_reply = call("spin", {}).model_copy(
-        update={"usage": {"prompt_tokens": 900, "completion_tokens": 40}},
+        update={"usage": TokenUsage(input_tokens=900, output_tokens=40)},
     )
-    final_reply = answer("done", usage={"prompt_tokens": 980, "completion_tokens": 12})
-    lead, _ = agent(tool_reply, final_reply, tools=[spin], hooks=hooks)
+    final_reply = answer("done", usage=TokenUsage(input_tokens=980, output_tokens=12))
+    lead = Agent(
+        name="a",
+        system_prompt="sys",
+        llm=KnownWindowLLM(tool_reply, final_reply),
+        tools=[spin],
+        hooks=hooks,
+    )
 
     events = await run(lead)
 
     assert [
-        (type(e), e.usage)
+        (type(e), e.usage, e.context_window)
         for e in events
         if isinstance(e, (ToolCallingEvent, FinalAnswerEvent))
     ] == [
-        (ToolCallingEvent, TokenUsage(input_tokens=900, output_tokens=40)),
-        (FinalAnswerEvent, TokenUsage(input_tokens=980, output_tokens=12)),
+        (ToolCallingEvent, TokenUsage(input_tokens=900, output_tokens=40), 1_000),
+        (FinalAnswerEvent, TokenUsage(input_tokens=980, output_tokens=12), 1_000),
     ]
 
 

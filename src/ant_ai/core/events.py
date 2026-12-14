@@ -119,6 +119,10 @@ class FinalAnswerEvent(AgentEvent):
         default=None,
         description="Tokens of the model call that produced the answer, when the model reports them.",
     )
+    context_window: int | None = Field(
+        default=None,
+        description="Maximum input tokens of the model that made the call, when known.",
+    )
 
 
 class MaxStepsReachedEvent(AgentEvent):
@@ -154,6 +158,10 @@ class ToolCallingEvent(AgentEvent):
     usage: TokenUsage | None = Field(
         default=None,
         description="Tokens of the model call that requested the tools, when the model reports them.",
+    )
+    context_window: int | None = Field(
+        default=None,
+        description="Maximum input tokens of the model that made the call, when known.",
     )
 
 
