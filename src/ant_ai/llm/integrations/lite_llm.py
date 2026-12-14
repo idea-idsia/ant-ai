@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 from collections.abc import AsyncIterator, Generator, Iterator
 from contextlib import contextmanager
+from functools import cache
 from typing import Any, cast
 
 import litellm
@@ -19,8 +20,15 @@ from ant_ai.core.message import BaseMessage, Message, MessageChunk, ToolFunction
 from ant_ai.core.response import ChatLLMResponse, ChatLLMStreamChunk, ToolCall
 from ant_ai.core.types import InvocationContext
 from ant_ai.llm.exceptions import ContextWindowExceededError
-from ant_ai.llm.integrations._model_info import model_context_window
 from ant_ai.llm.protocol import ChatLLM
+
+
+@cache
+def _registry_context_window(model: str) -> int | None:
+    try:
+        return litellm.get_model_info(model).get("max_input_tokens")
+    except Exception:
+        return None
 
 
 def _skip_custom_call(call_id: str | None) -> None:
@@ -110,6 +118,9 @@ class LiteLLMChat(ChatLLM):
             environment variable when not given, so a deployment can keep its
             secret under its own name and pass it here.
         api_base: Endpoint URL. Falls back to `LITELLM_API_BASE`.
+        context_window: Maximum input tokens of the model. Falls back to
+            LiteLLM's model registry, which does not know every model (a local
+            vLLM name, for example).
     """
 
     def __init__(
@@ -118,8 +129,10 @@ class LiteLLMChat(ChatLLM):
         *,
         api_key: str | None = None,
         api_base: str | None = None,
+        context_window: int | None = None,
     ) -> None:
         self.model: str = model
+        self._context_window: int | None = context_window
         self.api_key: str | None = (
             api_key if api_key is not None else os.getenv("LITELLM_API_KEY")
         )
@@ -130,7 +143,9 @@ class LiteLLMChat(ChatLLM):
 
     @property
     def context_window(self) -> int | None:
-        return model_context_window(self.model)
+        if self._context_window is not None:
+            return self._context_window
+        return _registry_context_window(self.model)
 
     @staticmethod
     def _to_litellm_messages(messages: list[BaseMessage]) -> list[dict[str, str]]:

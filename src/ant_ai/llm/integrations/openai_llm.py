@@ -12,7 +12,6 @@ from ant_ai.core.message import BaseMessage, Message, MessageChunk, ToolFunction
 from ant_ai.core.response import ChatLLMResponse, ChatLLMStreamChunk, ToolCall
 from ant_ai.core.types import InvocationContext
 from ant_ai.llm.exceptions import ContextWindowExceededError
-from ant_ai.llm.integrations._model_info import model_context_window
 from ant_ai.llm.protocol import ChatLLM
 
 
@@ -102,6 +101,8 @@ class OpenAIChat(ChatLLM):
         api_base: Endpoint URL, for any OpenAI-compatible server (vLLM, a
             proxy, …). Falls back to `OPENAI_BASE_URL`, then to the SDK's
             default of `https://api.openai.com/v1`.
+        context_window: Maximum input tokens of the model, when known. Left
+            unknown by default: the SDK has no registry of model sizes.
     """
 
     def __init__(
@@ -110,8 +111,10 @@ class OpenAIChat(ChatLLM):
         *,
         api_key: str | None = None,
         api_base: str | None = None,
+        context_window: int | None = None,
     ) -> None:
         self.model: str = model
+        self._context_window: int | None = context_window
         self.api_key: str | None = (
             api_key if api_key is not None else os.getenv("OPENAI_API_KEY")
         )
@@ -123,7 +126,7 @@ class OpenAIChat(ChatLLM):
 
     @property
     def context_window(self) -> int | None:
-        return model_context_window(self.model)
+        return self._context_window
 
     @staticmethod
     def _to_openai_messages(

@@ -52,5 +52,10 @@ def test_api_base_none_uses_the_sdk_default(monkeypatch: pytest.MonkeyPatch):
     assert str(chat.client.base_url) == "https://api.openai.com/v1/"
 
 
-def test_context_window_resolves_an_openai_model_name():
-    assert OpenAIChat("gpt-4o-mini", api_key="dummy").context_window == 128_000
+def test_context_window_is_unknown_unless_given():
+    assert OpenAIChat("gpt-4o-mini", api_key="dummy").context_window is None
+
+
+def test_context_window_is_the_given_value():
+    llm = OpenAIChat("my-vllm-model", api_key="dummy", context_window=32_000)
+    assert llm.context_window == 32_000

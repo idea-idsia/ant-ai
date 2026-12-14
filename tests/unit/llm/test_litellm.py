@@ -102,3 +102,7 @@ def test_credentials(
 )
 def test_context_window_uses_the_litellm_registry(model: str, expected: int | None):
     assert LiteLLMChat(model).context_window == expected
+
+
+def test_context_window_given_wins_over_the_registry():
+    assert LiteLLMChat("gpt-4o-mini", context_window=32_000).context_window == 32_000

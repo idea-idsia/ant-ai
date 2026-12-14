@@ -16,7 +16,8 @@ class ChatLLM(Protocol):
     """Interface for a language model that generates chat responses.
 
     Every backend is constructed as `Backend(model, *, api_key=None,
-    api_base=None)` and exposes the three as attributes. A caller can therefore
+    api_base=None, context_window=None)` and exposes the first three as
+    attributes. A caller can therefore
     point any backend at its own deployment (a vLLM server, a proxy, …) without
     knowing which one it holds, and keep the secret under its own name instead
     of the one the provider's SDK reads from the environment.
