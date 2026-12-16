@@ -124,6 +124,19 @@ type AnyMessage = Annotated[
 """Type alias for any message type in the system, discriminated by the `_kind` field."""
 
 
+def last_handoff(messages: list[BaseMessage]) -> str | None:
+    """The agent the conversation was last handed to, or None if it never was.
+
+    Read from the metadata of the handoff's result message, or of the summary
+    that replaced it when the history was compressed.
+    """
+    for message in reversed(messages):
+        target = message.metadata.get("handoff")
+        if isinstance(target, str):
+            return target
+    return None
+
+
 def sanitize_messages(messages: list[BaseMessage]) -> list[BaseMessage]:
     """Return a copy of *messages* with every incomplete tool-call group removed.
 

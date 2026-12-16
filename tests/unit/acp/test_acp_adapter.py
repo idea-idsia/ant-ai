@@ -37,6 +37,7 @@ from ant_ai.core.message import (
     ToolFunction,
 )
 from ant_ai.tools.tool import tool
+from ant_ai.workflow import handoff_workflow
 from ant_ai.workflow.workflow import END, START, Workflow
 from tests.fakes import ScriptedLLM, call
 from tests.unit.acp.support import FakeClient, new_session, prompt
@@ -781,6 +782,30 @@ async def test_mcp_tools_are_offered_to_the_model_in_that_session_only(
     assert llm.requests[0].tool_names == session_tools
     assert llm.requests[1].contents[-1] == "mcp ok"
     assert llm.requests[2].tool_names == sorted(set(session_tools) - {"mcp_tool"})
+
+
+async def test_the_next_prompt_goes_to_the_agent_that_was_handed_the_session(
+    mcp_loader,
+):
+    mcp_loader.return_value = [mcp_tool]
+    billing_llm = ScriptedLLM("Refunded.", "That one too.")
+    billing = Agent(name="billing", system_prompt="b", llm=billing_llm)
+    triage_llm = ScriptedLLM(call("transfer_to_billing"))
+    triage = Agent(
+        name="triage", system_prompt="t", llm=triage_llm, tools=[billing.as_handoff()]
+    )
+    adapter = ACPAdapter(agent=triage, workflow=handoff_workflow(triage, billing))
+    adapter.on_connect(FakeClient())
+    srv = HttpMcpServer(type="http", name="m", url="http://x/mcp", headers=[])
+    session = await new_session(adapter, mcp_servers=[srv])
+
+    await prompt(adapter, session, "refund")
+    await prompt(adapter, session, "and the other order?")
+
+    assert len(triage_llm.requests) == 1
+    assert billing_llm.requests[1].contents[-1] == "and the other order?"
+    # The session's MCP tools reach the agent it was opened with.
+    assert "mcp_tool" in triage_llm.requests[0].tool_names
 
 
 # --- cancel -----------------------------------------------------------------

@@ -4,9 +4,17 @@ import pytest
 
 from ant_ai.agent.agent import Agent
 from ant_ai.core.events import CompletedEvent, HandoffEvent
-from ant_ai.core.message import Message
+from ant_ai.core.message import Message, last_handoff
 from ant_ai.core.types import InvocationContext, State
-from ant_ai.workflow import END, START, Workflow, agent_node, handoff_router
+from ant_ai.workflow import (
+    END,
+    START,
+    Workflow,
+    agent_node,
+    current_agent_router,
+    handoff_router,
+    handoff_workflow,
+)
 from ant_ai.workflow.visualize import build_workflow_mermaid
 from tests.fakes import ScriptedLLM, call
 
@@ -112,3 +120,95 @@ def test_the_router_draws_an_edge_to_each_target_and_its_default():
     assert "r_billing -.-> n_triage" in mermaid
     assert "r_triage -.-> n_END" in mermaid
     assert 'r_triage{"handoff_router"}' in mermaid
+
+
+def pair(triage_llm: ScriptedLLM, billing_llm: ScriptedLLM) -> tuple[Agent, Agent]:
+    """Two agents that can hand off to each other."""
+    triage, billing = agent("triage", triage_llm), agent("billing", billing_llm)
+    triage.add_tool(billing.as_handoff())
+    billing.add_tool(triage.as_handoff())
+    return triage, billing
+
+
+def follow_up(state: State, text: str) -> State:
+    state.add_message(Message(role="user", content=text))
+    return state
+
+
+async def test_the_next_message_goes_to_the_agent_that_holds_the_conversation():
+    triage_llm = ScriptedLLM(call("transfer_to_billing"), "We open at 9.")
+    billing_llm = ScriptedLLM("Refunded.", "That one too.", call("transfer_to_triage"))
+    triage, billing = pair(triage_llm, billing_llm)
+    wf = handoff_workflow(triage, billing)
+
+    state = await wf.ainvoke(triage, state=asking("refund"))
+    assert state.last_message.content == "Refunded."
+
+    state = await wf.ainvoke(triage, state=follow_up(state, "and the other order?"))
+    assert state.last_message.content == "That one too."
+    assert len(triage_llm.requests) == 1
+
+    # Billing hands back, and triage holds the conversation again.
+    state = await wf.ainvoke(triage, state=follow_up(state, "opening hours?"))
+    assert state.last_message.content == "We open at 9."
+    assert last_handoff(state.messages) == "triage"
+
+
+def test_a_conversation_held_by_an_unknown_agent_starts_at_the_first():
+    router = current_agent_router("triage", "billing")
+    gone = Message(role="system", content="s", metadata={"handoff": "gone"})
+
+    assert router(None, State(messages=[gone]), None) == "triage"
+    assert router(None, State(), None) == "triage"
+
+
+def test_handoff_workflow_connects_the_agents_by_their_handoff_tools():
+    triage, billing = pair(ScriptedLLM(), ScriptedLLM())
+    tech = agent("tech", ScriptedLLM())
+    triage.add_tool(tech.as_handoff(name="call_an_engineer"))
+
+    wf = handoff_workflow(triage, billing, tech)
+
+    assert {name: r.destinations for name, r in wf.conditional_edges.items()} == {
+        "triage": ["billing", "tech", END],
+        "billing": ["triage", END],
+        "tech": [END],
+        START: ["triage", "billing", "tech"],
+    }
+
+
+async def test_handoff_workflow_bounds_the_handoffs():
+    triage, billing = pair(
+        ScriptedLLM(respond=lambda _: call("transfer_to_billing")),
+        ScriptedLLM(respond=lambda _: call("transfer_to_triage")),
+    )
+
+    with pytest.raises(RuntimeError, match="Max steps exceeded"):
+        await handoff_workflow(triage, billing, max_steps=3).ainvoke(
+            triage, state=asking("help")
+        )
+
+
+def test_handoff_workflow_refuses_agents_that_do_not_fit_together():
+    triage, billing = pair(ScriptedLLM(), ScriptedLLM())
+
+    with pytest.raises(ValueError, match="'triage' hands off to 'billing'"):
+        handoff_workflow(triage)
+    with pytest.raises(ValueError, match="No agent hands off to 'tech'"):
+        handoff_workflow(triage, billing, agent("tech", ScriptedLLM()))
+
+
+async def test_a_node_runs_the_given_agent_when_it_is_the_same_one_extended():
+    own, extended = ScriptedLLM("own"), ScriptedLLM("extended")
+    node = agent_node(agent("triage", own))
+
+    async def answer(given: Agent) -> str:
+        return [e async for e in node(given, asking("hi"), None)][-1].content
+
+    assert await answer(agent("triage", extended)) == "extended"
+    assert await answer(agent("billing", extended)) == "own"
+
+
+def test_a_node_needs_at_least_one_step():
+    with pytest.raises(ValueError, match="at least 1"):
+        agent_node(agent("triage", ScriptedLLM()), max_steps=0)

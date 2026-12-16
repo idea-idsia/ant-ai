@@ -413,11 +413,11 @@ The workflow enforces that each non-conditional node has exactly one outgoing ed
 
 With [`as_tool()`](#agents-as-tools-subagents) the caller waits for an answer and keeps control. In a _handoff_, the model decides that another agent should take over: its own run ends, and the other agent continues the same conversation and answers the user.
 
-[`as_handoff()`][ant_ai.agent.base.BaseAgent.as_handoff] makes the tool, `transfer_to_<agent name>` by default, and a workflow runs the agents. Each agent is a node with the agent's name, built with [`agent_node`][ant_ai.workflow.handoff.agent_node], and a [`handoff_router`][ant_ai.workflow.handoff.handoff_router] follows the handoff, or goes to `END` if there was none:
+[`as_handoff()`][ant_ai.agent.base.BaseAgent.as_handoff] makes the tool, `transfer_to_<agent name>` by default, and [`handoff_workflow`][ant_ai.workflow.handoff.handoff_workflow] builds a workflow that runs the agents, starting with the first:
 
 ```python
 from ant_ai.agent import Agent
-from ant_ai.workflow import START, Workflow, agent_node, handoff_router
+from ant_ai.workflow import handoff_workflow
 
 billing = Agent(
     name="billing", description="Refunds and invoices.", system_prompt="...", llm=llm
@@ -427,19 +427,36 @@ triage = Agent(
 )
 billing.add_tool(triage.as_handoff())  # billing can hand back
 
-workflow = Workflow(max_steps=10)
-workflow.add_node("triage", agent_node(triage))
-workflow.add_node("billing", agent_node(billing))
-workflow.add_edge(START, "triage")
-workflow.add_conditional_edge("triage", handoff_router("billing"))
-workflow.add_conditional_edge("billing", handoff_router("triage"))
-
+workflow = handoff_workflow(triage, billing)
 state = await workflow.ainvoke(triage, state=initial_state)
 ```
 
-The next agent sees the whole conversation and the optional `note` of the handoff, under its own system prompt and with its own tools. The agent that hands off emits a [`HandoffEvent`][ant_ai.core.events.HandoffEvent] and no `FinalAnswerEvent`. The other tools called in the same step still run, but two handoffs in one step, or a handoff next to a [question for the user](#asking-the-user-for-input), are refused as tool errors. The workflow's `max_steps` bounds how often the agents can hand off back and forth.
+The next agent sees the whole conversation and the optional `note` of the handoff, under its own system prompt and with its own tools. The agent that hands off emits a [`HandoffEvent`][ant_ai.core.events.HandoffEvent] and no `FinalAnswerEvent`. The other tools called in the same step still run, but two handoffs in one step, or a handoff next to a [question for the user](#asking-the-user-for-input), are refused as tool errors. `max_steps` (10 by default) bounds how many agents can run for one message of the user, so they cannot hand off back and forth forever.
 
-Each run of the workflow begins at `START`: to let the agent that answered last take the user's next message, pass its node as `start_at`.
+The user's next message goes to the agent that holds the conversation: after triage hands off to billing, billing also gets the follow-up, or the answer to a question it asked, until it hands back. This works over A2A and ACP too, and when [`HistoryCompressionHook`][ant_ai.hooks.builtins.history_compression.HistoryCompressionHook] summarises the handoff.
+
+A handoff needs something to run the next agent. Without a workflow, `stream()` ends at the `HandoffEvent`, and `ainvoke()` and `invoke()` raise a `RuntimeError`, since there is no answer to return.
+
+To put handoffs next to other nodes, wire the same workflow by hand. Each agent is a node with the agent's name:
+
+```python
+from ant_ai.workflow import (
+    START,
+    Workflow,
+    agent_node,
+    current_agent_router,
+    handoff_router,
+)
+
+workflow = Workflow(max_steps=10)
+workflow.add_node("triage", agent_node(triage))
+workflow.add_node("billing", agent_node(billing))
+workflow.add_conditional_edge(START, current_agent_router("triage", "billing"))
+workflow.add_conditional_edge("triage", handoff_router("billing"))
+workflow.add_conditional_edge("billing", handoff_router("triage"))
+```
+
+[`handoff_router`][ant_ai.workflow.handoff.handoff_router] goes to `END`, or to its `default`, when the agent did not hand off.
 
 ### Running the workflow
 

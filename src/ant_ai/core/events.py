@@ -263,7 +263,8 @@ def event_to_message(event: BaseEvent) -> AnyMessage | None:
     Replaying these messages after a run rebuilds what the model saw: tool
     calls, their results, and the final answer. A run that stopped on a
     clarification ends with the clarified call's result (its question), so the
-    user's reply can follow it directly. Every other event (reasoning, deltas,
+    user's reply can follow it directly. The metadata of a tool result is kept,
+    since it says which agent a handoff went to. Every other event (reasoning, deltas,
     status updates, the `ClarificationNeededEvent` itself) adds nothing.
 
     Args:
@@ -284,6 +285,7 @@ def event_to_message(event: BaseEvent) -> AnyMessage | None:
             tool_call_id=event.tool_call_id,
             content=event.content,
             is_error=event.is_error,
+            metadata=dict(event.metadata),
         )
     if isinstance(event, FinalAnswerEvent):
         return Message(role="assistant", content=event.content)

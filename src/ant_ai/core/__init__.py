@@ -30,6 +30,7 @@ from ant_ai.core.message import (
     ToolCallMessage,
     ToolCallResultMessage,
     ToolFunction,
+    last_handoff,
     sanitize_messages,
 )
 from ant_ai.core.response import ChatLLMResponse, ChatLLMStreamChunk
@@ -81,6 +82,7 @@ __all__ = [
     "ToolFunction",
     "ToolCall",
     "AnyMessage",
+    "last_handoff",
     "sanitize_messages",
     # response
     "ChatLLMResponse",

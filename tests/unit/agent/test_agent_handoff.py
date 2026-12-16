@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import pytest
 
-from ant_ai.agent.agent import Agent
-from ant_ai.core.events import FinalAnswerEvent, HandoffEvent
+from ant_ai.agent import Agent, SubagentTool
+from ant_ai.core.events import FinalAnswerEvent, HandoffEvent, ToolResultEvent
 from ant_ai.core.message import ToolCallResultMessage
+from ant_ai.tools.tool import ToolError
 from tests.fakes import ScriptedLLM, call, user_state
 
 
@@ -63,3 +64,40 @@ async def test_two_agents_can_hand_off_to_each_other():
 
     assert "transfer_to_billing" in triage.registry
     assert "transfer_to_triage" in billing.registry
+
+
+async def test_ainvoke_fails_on_a_handoff_instead_of_returning_no_answer():
+    billing = agent(ScriptedLLM())
+    llm = ScriptedLLM(call("transfer_to_billing"))
+    triage = agent(llm, name="triage", tools=[billing.as_handoff()])
+
+    with pytest.raises(RuntimeError, match="'triage' handed .* to 'billing'"):
+        await triage.ainvoke(user_state("refund me"))
+
+
+async def test_ainvoke_returns_the_answer_of_an_agent_that_could_have_handed_off():
+    billing = agent(ScriptedLLM())
+    triage = agent(ScriptedLLM("9 to 5."), name="triage", tools=[billing.as_handoff()])
+
+    assert await triage.ainvoke(user_state("hours?")) == "9 to 5."
+
+
+async def test_a_subagent_that_hands_off_is_a_tool_error():
+    billing = agent(ScriptedLLM())
+    llm = ScriptedLLM(call("transfer_to_billing"))
+    triage = agent(llm, name="triage", tools=[billing.as_handoff()])
+
+    with pytest.raises(ToolError, match="triage handed off to billing"):
+        await triage.as_tool().ainvoke(message="refund")
+
+
+async def test_subagents_created_at_runtime_are_not_offered_handoffs():
+    billing = agent(ScriptedLLM())
+    spawn = {"name": "s", "task": "t", "tools": ["transfer_to_billing"]}
+    llm = ScriptedLLM(call("subagent", spawn), "done")
+    triage = agent(llm, name="triage", tools=[billing.as_handoff(), SubagentTool()])
+
+    events = [e async for e in triage.stream(user_state("go"))]
+
+    (result,) = [e for e in events if isinstance(e, ToolResultEvent)]
+    assert result.is_error and "unknown tool 'transfer_to_billing'" in result.content

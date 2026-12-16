@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from ant_ai.core.events import (
     ClarificationNeededEvent,
     FinalAnswerEvent,
+    HandoffEvent,
     MaxStepsReachedEvent,
 )
 from ant_ai.core.message import Message
@@ -69,6 +70,11 @@ def agent_as_tool(
                 if isinstance(event, ClarificationNeededEvent):
                     raise ToolError(
                         f"{agent.name} needs more information: {event.content}"
+                    )
+                if isinstance(event, HandoffEvent):
+                    raise ToolError(
+                        f"{agent.name} handed off to {event.target} instead of "
+                        "answering, which a subagent cannot do"
                     )
                 if isinstance(event, MaxStepsReachedEvent):
                     raise ToolError(

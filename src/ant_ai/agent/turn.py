@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from ant_ai.core.events import FinalAnswerEvent
+from ant_ai.core.events import FinalAnswerEvent, HandoffEvent
 from ant_ai.observer import obs
 
 if TYPE_CHECKING:
@@ -49,9 +49,19 @@ async def stream_turn(
 
 
 async def final_answer(events: AsyncIterator[BaseEvent]) -> str:
-    """The content of the last `FinalAnswerEvent` of `events`, or ""."""
+    """The content of the last `FinalAnswerEvent` of `events`, or "".
+
+    Raises:
+        RuntimeError: The agent handed off, so the answer is another agent's to give.
+    """
     final = ""
     async for event in events:
+        if isinstance(event, HandoffEvent):
+            raise RuntimeError(
+                f"Agent '{event.origin.agent}' handed the conversation to "
+                f"'{event.target}', and nothing here runs '{event.target}': run "
+                "the agents in a workflow, such as `handoff_workflow(...)`."
+            )
         if isinstance(event, FinalAnswerEvent):
             final = event.content
     return final

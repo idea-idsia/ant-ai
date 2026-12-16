@@ -8,6 +8,7 @@ from ant_ai.core.message import (
     Message,
     ToolCallMessage,
     ToolCallResultMessage,
+    last_handoff,
 )
 from ant_ai.core.types import State
 from ant_ai.hooks.builtins.history_compression import (
@@ -254,3 +255,23 @@ async def test_tool_call_groups_are_never_split(messages, options, expected):
 async def test_checkpoint_baseline_for_a2a_persistence(messages, options, baseline):
     state, _ = await compress(messages, **options)
     assert labels(state.compression_context) == baseline
+
+
+async def test_the_summary_keeps_which_agent_holds_the_conversation():
+    handoff = res("a").model_copy(update={"metadata": {"handoff": "billing"}})
+    messages = [u("1"), call("a"), handoff, u("2"), u("3")]
+
+    state, _ = await compress(messages, max_messages=5, keep_last=1)
+    assert labels(state.messages) == ["SUMMARY", "3"]
+    assert last_handoff(state.messages) == "billing"
+
+    # A summary of a summary keeps it too.
+    again, _ = await compress(
+        [*state.messages, u("4"), u("5")], max_messages=4, keep_last=1
+    )
+    assert last_handoff(again.messages) == "billing"
+
+
+async def test_the_summary_of_a_conversation_never_handed_off_names_no_agent():
+    state, _ = await compress([u("1"), u("2"), u("3")], max_messages=3, keep_last=1)
+    assert last_handoff(state.messages) is None

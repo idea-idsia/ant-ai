@@ -9,6 +9,7 @@ from ant_ai.core.message import (
     Message,
     ToolCallMessage,
     ToolCallResultMessage,
+    last_handoff,
     sanitize_messages,
 )
 from ant_ai.core.types import InvocationContext, State
@@ -157,8 +158,14 @@ class HistoryCompressionHook(AgentHook, BaseModel):
         response = await self.llm.ainvoke(summary_request)
         summary = response.message.content or ""
 
+        # Which agent holds the conversation must outlive the summarised handoff.
+        holder = last_handoff(to_compress)
         state.messages = [
-            Message(role="system", content=f"{_SUMMARY_PREFIX}{summary}"),
+            Message(
+                role="system",
+                content=f"{_SUMMARY_PREFIX}{summary}",
+                metadata={"handoff": holder} if holder else {},
+            ),
             *keep,
         ]
         # Record the compressed baseline (everything before the current trigger message)

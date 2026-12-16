@@ -16,7 +16,7 @@ from pydantic import (
 
 from ant_ai.agent.agent_tool import agent_as_tool
 from ant_ai.agent.extensions import AgentExtensions
-from ant_ai.agent.handoff import agent_as_handoff
+from ant_ai.agent.handoff import HandoffTool, agent_as_handoff
 from ant_ai.agent.skill_support import AgentSkills
 from ant_ai.agent.subagent import SubagentTool
 from ant_ai.agent.turn import final_answer, stream_turn
@@ -96,10 +96,10 @@ class BaseAgent(AgentSkills, AgentExtensions):
         return self
 
     def _register_tool(self, tool: Tool) -> None:
-        """Register `tool`, keeping subagent and planning tools from subagents."""
+        """Register `tool`, keeping subagent, planning and handoff tools from subagents."""
         if isinstance(tool, SubagentTool):
             tool = tool._bind(self)
-        elif not isinstance(tool, PlanningTool):
+        elif not isinstance(tool, (PlanningTool, HandoffTool)):
             self._registry.register(tool)
             return
         before: set[int] = {id(t) for t in self._registry.tools}
@@ -212,6 +212,10 @@ class BaseAgent(AgentSkills, AgentExtensions):
 
         Returns:
             The content of the `FinalAnswerEvent`.
+
+        Raises:
+            RuntimeError: The agent handed off (see `as_handoff()`), so it has
+                no answer; run the agents in a workflow instead.
         """
         return await final_answer(
             self.stream(
@@ -253,7 +257,8 @@ class BaseAgent(AgentSkills, AgentExtensions):
             The content of the `FinalAnswerEvent`.
 
         Raises:
-            RuntimeError: If called from a thread with an active event loop.
+            RuntimeError: If called from a thread with an active event loop, or
+                if the agent handed off, as for `ainvoke`.
         """
         try:
             asyncio.get_running_loop()
@@ -326,9 +331,9 @@ class BaseAgent(AgentSkills, AgentExtensions):
         Unlike `as_tool()`, nothing comes back: the agent that calls the tool
         ends its run with a `HandoffEvent` and no final answer, and this agent
         is meant to continue the same conversation. The tool does not run this
-        agent; whoever runs the agents does, such as a `Workflow` whose nodes
-        are `agent_node`s and whose edges are `handoff_router`s. The tool keeps
-        only this agent's name, so two agents can hand off to each other.
+        agent; whoever runs the agents does, such as the workflow that
+        `handoff_workflow` builds. The tool keeps only this agent's name, so two
+        agents can hand off to each other.
 
         Example:
 

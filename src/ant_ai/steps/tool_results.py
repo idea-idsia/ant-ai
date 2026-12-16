@@ -109,13 +109,14 @@ class ToolResults:
         content = f"Transferred to {handoff.target}."
         if handoff.note:
             content += f" Note: {handoff.note}"
+        metadata = {"handoff": handoff.target, "note": handoff.note}
         self._results.append(
             {
                 "tool_call_id": handoff.tool_call_id,
                 "name": handoff.tool_name,
                 "content": content,
                 "is_error": False,
-                "metadata": {"handoff": handoff.target, "note": handoff.note},
+                "metadata": metadata,
             }
         )
         return [
@@ -123,6 +124,7 @@ class ToolResults:
                 content=content,
                 tool_call_id=handoff.tool_call_id,
                 name=handoff.tool_name,
+                metadata=dict(metadata),
             ),
             HandoffEvent(
                 content=handoff.note,

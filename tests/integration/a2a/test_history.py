@@ -8,6 +8,8 @@ from uuid import uuid4
 import pytest
 
 from ant_ai.a2a.client import A2AClient
+from ant_ai.a2a.colony import Colony
+from ant_ai.agent.agent import Agent
 from ant_ai.core.events import (
     ClarificationNeededEvent,
     ContentDeltaEvent,
@@ -18,6 +20,8 @@ from ant_ai.core.message import Message
 from ant_ai.core.result import ClarificationNeededOutput
 from ant_ai.hooks.builtins.history_compression import HistoryCompressionHook
 from ant_ai.tools.tool import tool
+from ant_ai.workflow import handoff_workflow
+from tests.fakes import ScriptedLLM, call
 from tests.integration.a2a.hive import (
     STICKY_AGENT_SYS,
     a2a_client,
@@ -25,8 +29,11 @@ from tests.integration.a2a.hive import (
     make_colony,
 )
 from tests.integration.support import (
+    agent_card,
+    bound_socket,
     make_text_response,
     make_tool_response,
+    port_of,
     serving,
     stream_chunk,
 )
@@ -431,3 +438,58 @@ async def test_a_new_task_referencing_a_task_that_asked_sees_the_question(
     assert "Weather tomorrow?" in text
     assert "Which city?" in text
     assert text.count("Lugano") == 1
+
+
+@pytest.mark.parametrize("compress", [False, True], ids=["replayed", "compressed"])
+async def test_the_agent_handed_to_gets_the_answer_to_its_question_and_later_turns(
+    compress,
+):
+    summariser = HistoryCompressionHook(
+        llm=ScriptedLLM(respond=lambda _: "S"), max_messages=4, keep_last=1
+    )
+    billing_llm = ScriptedLLM(
+        call("ask_city", call_id="q"), "Refunded.", "That too.", "Bye."
+    )
+    billing = Agent(
+        name="billing",
+        system_prompt="b",
+        llm=billing_llm,
+        tools=[ask_city],
+        hooks=[summariser] if compress else [],
+    )
+    triage_llm = ScriptedLLM(call("transfer_to_billing", {"note": "order 42"}))
+    triage = Agent(
+        name="triage", system_prompt="t", llm=triage_llm, tools=[billing.as_handoff()]
+    )
+    sock = bound_socket()
+    colony = Colony()
+    colony.agent(
+        "triage",
+        agent=triage,
+        workflow=handoff_workflow(triage, billing),
+        card=agent_card("triage", port_of(sock)),
+    )
+    ctx = str(uuid4())
+    async with (
+        serving(colony.asgi(agent_name="triage"), sock) as port,
+        a2a_client(port) as client,
+    ):
+        waiting = await _ask(client, "Refund me", context_id=ctx)
+        answered = [
+            ev
+            async for ev in client.send_message(
+                "Lugano", context_id=ctx, task_id=waiting
+            )
+        ]
+        later, _ = await _send_turn(client, "And the other one?", context_id=ctx)
+        last, _ = await _send_turn(client, "Thanks", context_id=ctx)
+
+    assert [e.content for e in answered if isinstance(e, FinalAnswerEvent)] == [
+        "Refunded."
+    ]
+    assert [e.content for e in later if isinstance(e, FinalAnswerEvent)] == [
+        "That too."
+    ]
+    assert [e.content for e in last if isinstance(e, FinalAnswerEvent)] == ["Bye."]
+    assert len(triage_llm.requests) == 1
+    assert ("[Conversation summary] S" in billing_llm.requests[-1].contents) is compress
