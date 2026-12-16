@@ -128,6 +128,19 @@ class ClarificationNeededEvent(AgentEvent):
     kind: Literal["input_required"] = "input_required"
 
 
+class HandoffEvent(AgentEvent):
+    """Emitted when the agent hands the conversation to another agent and stops.
+
+    `content` is the note the agent left for `target`.
+    """
+
+    kind: Literal["handoff"] = "handoff"
+    target: str = Field(
+        default="",
+        description="Name of the agent that takes over.",
+    )
+
+
 class UpdateEvent(WorkflowEvent):
     """Emitted for intermediate status updates during execution."""
 
@@ -233,6 +246,7 @@ type AnyEvent = Annotated[
     | FinalAnswerEvent
     | MaxStepsReachedEvent
     | ClarificationNeededEvent
+    | HandoffEvent
     | UpdateEvent
     | ToolCallingEvent
     | ToolResultEvent

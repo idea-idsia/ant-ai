@@ -16,6 +16,7 @@ from pydantic import (
 
 from ant_ai.agent.agent_tool import agent_as_tool
 from ant_ai.agent.extensions import AgentExtensions
+from ant_ai.agent.handoff import agent_as_handoff
 from ant_ai.agent.skill_support import AgentSkills
 from ant_ai.agent.subagent import SubagentTool
 from ant_ai.agent.turn import final_answer, stream_turn
@@ -312,6 +313,44 @@ class BaseAgent(AgentSkills, AgentExtensions):
         return agent_as_tool(
             self, name=name, description=description, max_steps=max_steps
         )
+
+    def as_handoff(
+        self,
+        *,
+        name: str | None = None,
+        description: str | None = None,
+    ) -> Tool:
+        """
+        Return a tool that hands the conversation to this agent.
+
+        Unlike `as_tool()`, nothing comes back: the agent that calls the tool
+        ends its run with a `HandoffEvent` and no final answer, and this agent
+        is meant to continue the same conversation. The tool does not run this
+        agent; whoever runs the agents does, such as a `Workflow` whose nodes
+        are `agent_node`s and whose edges are `handoff_router`s. The tool keeps
+        only this agent's name, so two agents can hand off to each other.
+
+        Example:
+
+            billing = Agent(name="billing", description="Refunds and invoices.",
+                            system_prompt="...", llm=llm, tools=[refund])
+            triage = Agent(name="triage", system_prompt="...", llm=llm,
+                           tools=[billing.as_handoff()])  # transfer_to_billing
+            billing.add_tool(triage.as_handoff())
+
+        Args:
+            name: Tool name, by default `transfer_to_<agent name>`. Providers
+                accept only letters, digits, `_` and `-`.
+            description: Tool description, by default built from the agent's
+                name and description.
+
+        Returns:
+            A tool with one optional argument, `note`, for the next agent.
+
+        Raises:
+            ValueError: The tool name is not one providers accept.
+        """
+        return agent_as_handoff(self, name=name, description=description)
 
     @abstractmethod
     def add_tool(self, tool: Tool | BaseAgent) -> None:

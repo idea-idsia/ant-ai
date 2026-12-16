@@ -9,6 +9,7 @@ from ant_ai.core.events import (
     Event,
     EventOrigin,
     FinalAnswerEvent,
+    HandoffEvent,
     MaxStepsReachedEvent,
     ReasoningEvent,
     StartEvent,
@@ -34,6 +35,7 @@ from ant_ai.core.message import (
 from ant_ai.core.response import ChatLLMResponse, ChatLLMStreamChunk
 from ant_ai.core.result import (
     ClarificationNeededOutput,
+    HandoffOutput,
     LLMOutput,
     StepOutput,
     StepResult,
@@ -55,6 +57,7 @@ __all__ = [
     "FinalAnswerEvent",
     "MaxStepsReachedEvent",
     "ClarificationNeededEvent",
+    "HandoffEvent",
     "UpdateEvent",
     "ToolCallingEvent",
     "ToolResultEvent",
@@ -88,6 +91,7 @@ __all__ = [
     "LLMOutput",
     "ToolOutput",
     "ClarificationNeededOutput",
+    "HandoffOutput",
     "StepOutput",
     "StepResult",
     # types

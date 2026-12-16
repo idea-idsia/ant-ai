@@ -409,6 +409,38 @@ workflow.add_edge("revise", "validate")  # retry loop
 
 The workflow enforces that each non-conditional node has exactly one outgoing edge. Conditional edges replace static edges on the same source node.
 
+### Handing off between agents
+
+With [`as_tool()`](#agents-as-tools-subagents) the caller waits for an answer and keeps control. In a _handoff_, the model decides that another agent should take over: its own run ends, and the other agent continues the same conversation and answers the user.
+
+[`as_handoff()`][ant_ai.agent.base.BaseAgent.as_handoff] makes the tool, `transfer_to_<agent name>` by default, and a workflow runs the agents. Each agent is a node with the agent's name, built with [`agent_node`][ant_ai.workflow.handoff.agent_node], and a [`handoff_router`][ant_ai.workflow.handoff.handoff_router] follows the handoff, or goes to `END` if there was none:
+
+```python
+from ant_ai.agent import Agent
+from ant_ai.workflow import START, Workflow, agent_node, handoff_router
+
+billing = Agent(
+    name="billing", description="Refunds and invoices.", system_prompt="...", llm=llm
+)
+triage = Agent(
+    name="triage", system_prompt="...", llm=llm, tools=[billing.as_handoff()]
+)
+billing.add_tool(triage.as_handoff())  # billing can hand back
+
+workflow = Workflow(max_steps=10)
+workflow.add_node("triage", agent_node(triage))
+workflow.add_node("billing", agent_node(billing))
+workflow.add_edge(START, "triage")
+workflow.add_conditional_edge("triage", handoff_router("billing"))
+workflow.add_conditional_edge("billing", handoff_router("triage"))
+
+state = await workflow.ainvoke(triage, state=initial_state)
+```
+
+The next agent sees the whole conversation and the optional `note` of the handoff, under its own system prompt and with its own tools. The agent that hands off emits a [`HandoffEvent`][ant_ai.core.events.HandoffEvent] and no `FinalAnswerEvent`. The other tools called in the same step still run, but two handoffs in one step, or a handoff next to a [question for the user](#asking-the-user-for-input), are refused as tool errors. The workflow's `max_steps` bounds how often the agents can hand off back and forth.
+
+Each run of the workflow begins at `START`: to let the agent that answered last take the user's next message, pass its node as `start_at`.
+
 ### Running the workflow
 
 ```python

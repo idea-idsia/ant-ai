@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any
 from pydantic import BaseModel
 
 from ant_ai.core.message import ToolCallResultMessage
-from ant_ai.core.result import ClarificationNeededOutput
+from ant_ai.core.result import ClarificationNeededOutput, HandoffOutput
 from ant_ai.steps.tracing import tool_span
 from ant_ai.tools.tool import current_tool_call
 
@@ -72,8 +72,8 @@ async def run_tool_call(
     registry: ToolRegistry,
     tool_call: ToolCall,
     ctx: InvocationContext | None,
-) -> ToolCallResultMessage | ClarificationNeededOutput:
-    """Execute a single tool call and return its result or a clarification request.
+) -> ToolCallResultMessage | ClarificationNeededOutput | HandoffOutput:
+    """Execute a single tool call and return its result, a clarification request or a handoff.
 
     Args:
         registry: The tools the call can name.
@@ -82,7 +82,8 @@ async def run_tool_call(
 
     Returns:
         A `ToolCallResultMessage` with the serialized result, or a
-        `ClarificationNeededOutput` if the tool needs human input.
+        `ClarificationNeededOutput` if the tool needs human input, or a
+        `HandoffOutput` if it hands the conversation to another agent.
     """
     tool_name: str = getattr(tool_call.function, "name", "<unknown>")
     tool_call_id: str = getattr(tool_call, "id", "<unknown>")
@@ -112,6 +113,10 @@ async def run_tool_call(
                     question=res.question,
                     tool_call_id=tool_call_id,
                     tool_name=tool_name,
+                )
+            if isinstance(res, HandoffOutput):
+                return res.model_copy(
+                    update={"tool_call_id": tool_call_id, "tool_name": tool_name}
                 )
             serialized = serialize_result(res)
             span.update(output=serialized)

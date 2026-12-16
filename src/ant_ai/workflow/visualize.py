@@ -43,8 +43,13 @@ def _router_destinations(router: RouterAction) -> list[str]:
     is the router's declared contract and survives dynamic return
     expressions (ternaries, enum lookups, etc.) that a source-level scan
     would miss. Falls back to an AST scan for direct string-literal
-    ``return`` statements when there is no ``Literal`` annotation.
+    ``return`` statements when there is no ``Literal`` annotation. A router
+    that lists its own ``destinations`` (such as ``handoff_router``) is taken
+    at its word.
     """
+    declared = getattr(router, "destinations", None)
+    if declared is not None:
+        return list(declared)
     try:
         hints = get_type_hints(router)
     except Exception:

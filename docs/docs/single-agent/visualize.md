@@ -119,7 +119,7 @@ def my_router(agent, state, ctx) -> Literal["validate", "publish"]:
     return "publish"  # ← edge 2
 ```
 
-Variable returns (e.g. `return node_name`) are not collected — use string literals in router functions.
+Variable returns (e.g. `return node_name`) are not collected — use string literals in router functions. A [`handoff_router`][ant_ai.workflow.handoff.handoff_router] lists its own destinations, so its edges are always drawn.
 
 ## Example
 

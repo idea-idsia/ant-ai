@@ -201,9 +201,10 @@ class ReActLoop(BaseAgentLoop):
             )
         record_tool_results(state, act_result.output)
         if act_result.transition.action == TransitionAction.END:
-            # A tool asked for human input. The transcript is complete
-            # up to the question; the caller resumes by adding the
-            # user's reply and running again.
+            # A tool asked for human input, or handed off. The transcript
+            # is complete up to the question or the transfer; the caller
+            # resumes by adding the user's reply and running again, or by
+            # running the agent handed to.
             turn.done = True
 
     def _classify_llm_result(self, result: StepResult) -> ToolRequest | FinalResponse:

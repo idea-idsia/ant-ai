@@ -15,6 +15,7 @@ from ant_ai.core.events import (
     ContentDeltaEvent,
     Event,
     FinalAnswerEvent,
+    HandoffEvent,
     MaxStepsReachedEvent,
     ReasoningEvent,
     StartEvent,
@@ -69,6 +70,7 @@ async def test_text_events_become_one_chunk(event, kind, text):
     [
         StartEvent(),
         UpdateEvent(content="Starting action 'run'"),
+        HandoffEvent(target="billing"),
         MaxStepsReachedEvent(),
         CompletedEvent(),
         ContentDeltaEvent(delta='{"x":', stream_id="s1", target_kind="tool_calling"),
@@ -79,6 +81,7 @@ async def test_text_events_become_one_chunk(event, kind, text):
     ids=[
         "start",
         "update",
+        "handoff",
         "max-steps",
         "completed",
         "tool-call-delta",

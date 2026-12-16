@@ -24,6 +24,7 @@ def record_tool_results(state: State, output: ToolOutput) -> None:
                 tool_call_id=r["tool_call_id"],
                 content=r["content"],
                 is_error=r.get("is_error", False),
+                metadata=r.get("metadata", {}),
             )
         )
 

@@ -21,7 +21,7 @@ class Transition(BaseModel):
     `LLMStep` emits `CONTINUE, next_step="tool"` when the model requested
     tool calls, or `END` when it produced a final text answer. `ToolStep`
     emits `CONTINUE, next_step="llm"` after executing tools, or `END` when
-    a tool signalled that human clarification is needed.
+    a tool signalled that human clarification is needed or handed off.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -91,6 +91,35 @@ class ClarificationNeededOutput(BaseModel):
     tool_name: str = Field(
         default="",
         description="Name of the tool that triggered the clarification request.",
+    )
+
+
+class HandoffOutput(BaseModel):
+    """Returned by a tool to hand the conversation to another agent.
+
+    `ToolStep` answers the call, adds `{"handoff": target, "note": note}` to the
+    metadata of its result message, emits a `HandoffEvent`, and ends the run
+    (`TransitionAction.END`) without a final answer. The agent does not run
+    `target` itself: whoever runs the agents does, such as a `Workflow` with
+    `handoff_router`. `BaseAgent.as_handoff()` builds the tool.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    kind: Literal["handoff"] = "handoff"
+
+    target: str = Field(description="Name of the agent that takes over.")
+    note: str = Field(
+        default="",
+        description="What the agent that hands off tells the one that takes over.",
+    )
+    tool_call_id: str = Field(
+        default="",
+        description="ID of the tool call that handed off.",
+    )
+    tool_name: str = Field(
+        default="",
+        description="Name of the tool that handed off.",
     )
 
 

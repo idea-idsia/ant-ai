@@ -14,7 +14,7 @@ if TYPE_CHECKING:
     from asyncio import Task
 
     from ant_ai.core.message import BaseMessage, ToolCall, ToolCallResultMessage
-    from ant_ai.core.result import ClarificationNeededOutput
+    from ant_ai.core.result import ClarificationNeededOutput, HandoffOutput
     from ant_ai.core.types import InvocationContext, State
 
 
@@ -25,7 +25,8 @@ class ToolStep(BaseModel):
     If any tool asked for human input (`ClarificationNeededOutput`), that call
     is answered with its question, a `ClarificationNeededEvent` is emitted, and
     the transition is `END` so the run stops for the user's reply -- with the
-    transcript well-formed for resumption.
+    transcript well-formed for resumption. A tool that hands off
+    (`HandoffOutput`) ends the run the same way, with a `HandoffEvent`.
     """
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
@@ -44,9 +45,9 @@ class ToolStep(BaseModel):
                 f"ToolStep expects last message to be ToolCallMessage, got {type(last).__name__}"
             )
 
-        tasks: list[Task[ToolCallResultMessage | ClarificationNeededOutput]] = [
-            asyncio.create_task(self._run_one(tc, ctx)) for tc in last.tool_calls
-        ]
+        tasks: list[
+            Task[ToolCallResultMessage | ClarificationNeededOutput | HandoffOutput]
+        ] = [asyncio.create_task(self._run_one(tc, ctx)) for tc in last.tool_calls]
         results = ToolResults()
 
         try:
@@ -64,7 +65,7 @@ class ToolStep(BaseModel):
                     task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
 
-        for event in results.answer_clarifications():
+        for event in [*results.answer_clarifications(), *results.answer_handoffs()]:
             yield event
         yield results.step_result()
 
@@ -72,6 +73,6 @@ class ToolStep(BaseModel):
         self,
         tool_call: ToolCall,
         ctx: InvocationContext | None,
-    ) -> ToolCallResultMessage | ClarificationNeededOutput:
+    ) -> ToolCallResultMessage | ClarificationNeededOutput | HandoffOutput:
         """Execute a single tool call against this step's registry."""
         return await run_tool_call(self.registry, tool_call, ctx)

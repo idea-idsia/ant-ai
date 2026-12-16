@@ -20,6 +20,7 @@ from ant_ai.core.events import (
     CompletedEvent,
     ContentDeltaEvent,
     FinalAnswerEvent,
+    HandoffEvent,
     MaxStepsReachedEvent,
     ReasoningEvent,
     StartEvent,
@@ -169,7 +170,9 @@ class HVEventToACP:
             )
         await event_handler(event, client, session_id)
 
-    @handler(StartEvent, UpdateEvent, MaxStepsReachedEvent, CompletedEvent)
+    @handler(
+        StartEvent, UpdateEvent, MaxStepsReachedEvent, HandoffEvent, CompletedEvent
+    )
     async def _noop(self, event: BaseEvent, client: Client, session_id: str) -> None:
         pass
 

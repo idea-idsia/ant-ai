@@ -13,6 +13,7 @@ from ant_ai.core.events import (
     CompletedEvent,
     ContentDeltaEvent,
     FinalAnswerEvent,
+    HandoffEvent,
     MaxStepsReachedEvent,
     ReasoningEvent,
     StartEvent,
@@ -59,7 +60,7 @@ class EventToA2A:
                 await updater.update_status(
                     state=TaskState.TASK_STATE_WORKING, metadata=_metadata(event)
                 )
-            case MaxStepsReachedEvent():
+            case MaxStepsReachedEvent() | HandoffEvent():
                 # A message, so a whole (non-streaming) task still carries it.
                 await _status_message(event, updater, TaskState.TASK_STATE_WORKING)
             case (
@@ -135,6 +136,7 @@ async def _status_message(
     event: AgentMessageEvent
     | ClarificationNeededEvent
     | MaxStepsReachedEvent
+    | HandoffEvent
     | CompletedEvent,
     updater: TaskUpdater,
     state: TaskState,

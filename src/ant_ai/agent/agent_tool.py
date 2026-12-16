@@ -21,6 +21,21 @@ if TYPE_CHECKING:
 _TOOL_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
+def valid_tool_name(name: str, method: str) -> str:
+    """`name`, if providers accept it as a tool name.
+
+    Raises:
+        ValueError: It is not 1-64 letters, digits, `_` or `-`; the message
+            points at `method`'s `name` argument.
+    """
+    if not _TOOL_NAME.fullmatch(name):
+        raise ValueError(
+            f"Tool name {name!r} is not valid: use 1-64 letters, digits, "
+            f"`_` or `-`, e.g. `{method}(name=...)`."
+        )
+    return name
+
+
 class SubagentTask(BaseModel):
     message: str = Field(
         description="The complete task. The subagent sees nothing else of the "
@@ -40,12 +55,7 @@ def agent_as_tool(
         raise ValueError(
             f"Agent '{agent.name}' has planning=True: a subagent does not keep a plan."
         )
-    tool_name = name or agent.name
-    if not _TOOL_NAME.fullmatch(tool_name):
-        raise ValueError(
-            f"Tool name {tool_name!r} is not valid: use 1-64 letters, digits, "
-            "`_` or `-`, e.g. `as_tool(name=...)`."
-        )
+    tool_name = valid_tool_name(name or agent.name, "as_tool")
 
     async def run(message: str, ctx: InvocationContext | None = None) -> str:
         state = State(messages=[Message(role="user", content=message)])

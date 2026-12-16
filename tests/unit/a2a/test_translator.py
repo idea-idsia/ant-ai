@@ -33,6 +33,7 @@ from ant_ai.core.events import (
     CompletedEvent,
     ContentDeltaEvent,
     FinalAnswerEvent,
+    HandoffEvent,
     MaxStepsReachedEvent,
     ReasoningEvent,
     ToolCallingEvent,
@@ -318,11 +319,15 @@ async def test_clarification_survives_a2a_round_trip():
     [
         (MaxStepsReachedEvent(), TaskState.TASK_STATE_WORKING),
         (
+            HandoffEvent(content="wants a refund", target="billing"),
+            TaskState.TASK_STATE_WORKING,
+        ),
+        (
             CompletedEvent(content="PING!", answer="PING!"),
             TaskState.TASK_STATE_COMPLETED,
         ),
     ],
-    ids=["step-limit", "completed"],
+    ids=["step-limit", "handoff", "completed"],
 )
 async def test_run_endings_are_agent_messages_a_whole_task_keeps(event, state):
     raw = await _applied(event)

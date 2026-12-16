@@ -175,6 +175,7 @@ Emitted by the agent's ReAct loop during LLM calls and tool execution.
 | [`FinalAnswerEvent`][ant_ai.core.events.FinalAnswerEvent]                 | `"final_answer"`      | LLM produced a plain-text response (no tool calls); ends the ReAct loop                                        |
 | [`MaxStepsReachedEvent`][ant_ai.core.events.MaxStepsReachedEvent]         | `"max_steps_reached"` | Agent exhausted its maximum allowed ReAct steps                                                                |
 | [`ClarificationNeededEvent`][ant_ai.core.events.ClarificationNeededEvent] | `"input_required"`    | Agent determined it needs human input to proceed                                                               |
+| [`HandoffEvent`][ant_ai.core.events.HandoffEvent]                         | `"handoff"`           | Agent handed the conversation to `target` and stopped without an answer; `content` is its note                 |
 
 ### Consuming events
 

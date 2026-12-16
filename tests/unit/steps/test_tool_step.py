@@ -7,9 +7,14 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
-from ant_ai.core.events import ClarificationNeededEvent, ToolResultEvent
+from ant_ai.core.events import ClarificationNeededEvent, HandoffEvent, ToolResultEvent
 from ant_ai.core.message import Message, ToolCallMessage
-from ant_ai.core.result import ClarificationNeededOutput, StepResult, TransitionAction
+from ant_ai.core.result import (
+    ClarificationNeededOutput,
+    HandoffOutput,
+    StepResult,
+    TransitionAction,
+)
 from ant_ai.core.types import InvocationContext, State
 from ant_ai.observer import obs
 from ant_ai.steps.tool_step import ToolStep
@@ -64,6 +69,14 @@ def ask(name: str = "ask", question: str = "Which file?") -> Tool:
         return ClarificationNeededOutput(question=question)
 
     return asking
+
+
+def hand(target: str) -> Tool:
+    @tool(name=f"transfer_to_{target}")
+    def handing(note: str = "") -> HandoffOutput:
+        return HandoffOutput(target=target, note=note)
+
+    return handing
 
 
 async def run(
@@ -307,6 +320,71 @@ async def test_a_clarifying_call_is_answered_with_its_question_and_ends_the_step
     }
     assert tool_events == {"c1": "A?", "c2": "fine", "c3": "B?"}
     assert result.transition.action == TransitionAction.END
+
+
+async def test_a_handoff_is_answered_with_the_transfer_and_ends_the_step():
+    @tool
+    def ok() -> str:
+        return "fine"
+
+    events, result = await run(
+        [hand("billing"), ok],
+        ("transfer_to_billing", '{"note": "wants a refund"}', "c1"),
+        ("ok", "{}", "c2"),
+    )
+
+    (handoff,) = [e for e in events if isinstance(e, HandoffEvent)]
+    assert (handoff.target, handoff.content, handoff.metadata) == (
+        "billing",
+        "wants a refund",
+        {"tool_call_id": "c1", "name": "transfer_to_billing"},
+    )
+    # The transfer is answered last, after every other call of the step.
+    assert [r["tool_call_id"] for r in result.output.results] == ["c2", "c1"]
+    assert result.output.results[-1] == {
+        "tool_call_id": "c1",
+        "name": "transfer_to_billing",
+        "content": "Transferred to billing. Note: wants a refund",
+        "is_error": False,
+        "metadata": {"handoff": "billing", "note": "wants a refund"},
+    }
+    assert result.transition.action == TransitionAction.END
+
+
+@pytest.mark.parametrize(
+    ("tools", "calls", "reason"),
+    [
+        (
+            [hand("billing"), hand("tech")],
+            [("transfer_to_billing", "{}", "c1"), ("transfer_to_tech", "{}", "c2")],
+            "hand off to one agent at a time",
+        ),
+        (
+            [hand("billing"), ask()],
+            [("transfer_to_billing", "{}", "c1"), ("ask", "{}", "c2")],
+            "this step also asks the user a question",
+        ),
+    ],
+    ids=["two-handoffs", "handoff-and-question"],
+)
+async def test_a_handoff_that_cannot_happen_is_refused_as_an_error(
+    tools, calls, reason
+):
+    events, result = await run(tools, *calls)
+
+    assert not any(isinstance(e, HandoffEvent) for e in events)
+    # Every call is answered, so the transcript stays well-formed.
+    assert {r["tool_call_id"] for r in result.output.results} == {"c1", "c2"}
+    refused = [r for r in result.output.results if r["name"].startswith("transfer_to_")]
+    assert refused
+    for r in refused:
+        assert r["content"].startswith("ERROR: Not handed off: ")
+        assert reason in r["content"]
+        assert r["is_error"] and "metadata" not in r
+    asked = any(name == "ask" for name, _, _ in calls)
+    assert result.transition.action == (
+        TransitionAction.END if asked else TransitionAction.CONTINUE
+    )
 
 
 async def test_the_step_needs_a_tool_call_message_last():
