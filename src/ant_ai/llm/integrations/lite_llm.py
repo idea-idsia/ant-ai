@@ -20,21 +20,22 @@ from ant_ai.core.message import BaseMessage, Message, MessageChunk, ToolFunction
 from ant_ai.core.response import (
     ChatLLMResponse,
     ChatLLMStreamChunk,
-    TokenUsage,
     ToolCall,
 )
 from ant_ai.core.types import InvocationContext
 from ant_ai.llm.exceptions import ContextWindowExceededError
+from ant_ai.llm.integrations._usage import token_usage
 from ant_ai.llm.protocol import ChatLLM
 
 
-def _token_usage(usage: Any) -> TokenUsage | None:
-    """The usage of an OpenAI-shaped response, in the library's own type."""
-    if usage is None or usage.prompt_tokens is None or usage.completion_tokens is None:
-        return None
-    return TokenUsage(
-        input_tokens=usage.prompt_tokens, output_tokens=usage.completion_tokens
-    )
+def _provider(model: str) -> str | None:
+    """The provider `model` names: its prefix, or the one the registry lists."""
+    prefix, slash, _ = model.partition("/")
+    if slash and prefix in litellm.provider_list:
+        return prefix
+    provider = litellm.model_cost.get(model, {}).get("litellm_provider")
+    # Gemini models are listed under "vertex_ai-language-models" and the like.
+    return provider.partition("-")[0] if provider else None
 
 
 @cache
@@ -82,7 +83,7 @@ def to_chatllm_response(
     return ChatLLMResponse(
         message=message,
         tool_calls=tool_calls,
-        usage=_token_usage(getattr(resp, "usage", None)),
+        usage=token_usage(getattr(resp, "usage", None)),
         reasoning=reasoning,
     )
 
@@ -146,6 +147,7 @@ class LiteLLMChat(ChatLLM):
         context_window: int | None = None,
     ) -> None:
         self.model: str = model
+        self.provider: str | None = _provider(model)
         self.context_window: int | None = (
             context_window
             if context_window is not None
@@ -249,7 +251,7 @@ class LiteLLMChat(ChatLLM):
                     if chunk.choices:
                         for item in _delta_chunks(chunk.choices[0].delta):
                             yield item
-                    usage = _token_usage(getattr(chunk, "usage", None)) or usage
+                    usage = token_usage(getattr(chunk, "usage", None)) or usage
                 if usage is not None:
                     yield ChatLLMStreamChunk(
                         delta=MessageChunk(role="assistant", delta=""),

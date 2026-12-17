@@ -47,7 +47,9 @@ class LLMStep(BaseModel):
     def _context_window(self) -> int | None:
         return getattr(self.llm, "context_window", None)
 
-    def _generation_span(self, llm_input: list[BaseMessage], state: State):
+    def _generation_span(
+        self, llm_input: list[BaseMessage], state: State, *, stream: bool = False
+    ):
         return generation_span(
             self.llm,
             llm_input,
@@ -56,6 +58,7 @@ class LLMStep(BaseModel):
                 "tool_count": len(self.serialized_tools),
                 "has_response_format": self.response_format is not None,
             },
+            stream=stream,
         )
 
     async def run(
@@ -78,6 +81,7 @@ class LLMStep(BaseModel):
 
             update_payload: dict[str, object] = {
                 "output": raw,
+                "tool_calls": tool_calls,
                 "metadata": {
                     "tool_call_count": len(tool_calls),
                 },
@@ -114,7 +118,7 @@ class LLMStep(BaseModel):
         llm_input: list[BaseMessage] = self._build_llm_input(state)
         response = StreamedResponse(stream_id=str(uuid4()))
 
-        async with self._generation_span(llm_input, state) as span:
+        async with self._generation_span(llm_input, state, stream=True) as span:
             async for chunk in self.llm.stream(
                 messages=llm_input,
                 ctx=ctx,
@@ -127,6 +131,7 @@ class LLMStep(BaseModel):
 
             update_payload: dict[str, object] = {
                 "output": response.raw,
+                "tool_calls": tool_calls,
                 "metadata": {"tool_call_count": len(tool_calls)},
             }
             if response.usage is not None:

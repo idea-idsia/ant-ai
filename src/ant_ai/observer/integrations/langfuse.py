@@ -61,6 +61,15 @@ def _split_attrs(attrs: dict[str, Any]) -> dict[str, Any]:
     return native
 
 
+# `workflow.start` already opens the observation of a run.
+_INVOCATIONS = frozenset({"invoke_agent", "invoke_workflow"})
+
+
+class _NoopSpan:
+    def update(self, **_: object) -> None:
+        pass
+
+
 class _LangfuseSpan:
     """The handle `LangfuseSink.span` yields."""
 
@@ -70,6 +79,7 @@ class _LangfuseSpan:
     def update(self, **fields: Any) -> None:
         """Update the observation, with the token usage under Langfuse's own names."""
         usage = fields.pop("usage", None)
+        fields.pop("tool_calls", None)
         if isinstance(usage, TokenUsage):
             fields["usage_details"] = {
                 "input": usage.input_tokens,
@@ -111,6 +121,9 @@ class LangfuseSink:
 
     @asynccontextmanager
     async def span(self, name: str, **attrs):
+        if attrs.get("as_type") in _INVOCATIONS:
+            yield _NoopSpan()
+            return
         as_type = attrs.pop("as_type", None) or (
             "generation" if name == "llm" else "tool" if name == "tool" else "span"
         )

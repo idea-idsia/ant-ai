@@ -8,6 +8,12 @@ class TokenUsage(BaseModel):
 
     input_tokens: int = Field(description="Tokens of the prompt sent to the model.")
     output_tokens: int = Field(description="Tokens the model generated.")
+    cache_read_tokens: int = Field(
+        default=0, description="Input tokens read from the provider's cache."
+    )
+    reasoning_tokens: int = Field(
+        default=0, description="Output tokens the model spent on reasoning."
+    )
 
     @property
     def total_tokens(self) -> int:
@@ -18,6 +24,8 @@ class TokenUsage(BaseModel):
         return TokenUsage(
             input_tokens=self.input_tokens + other.input_tokens,
             output_tokens=self.output_tokens + other.output_tokens,
+            cache_read_tokens=self.cache_read_tokens + other.cache_read_tokens,
+            reasoning_tokens=self.reasoning_tokens + other.reasoning_tokens,
         )
 
 

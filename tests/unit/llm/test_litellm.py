@@ -106,3 +106,16 @@ def test_context_window_uses_the_litellm_registry(model: str, expected: int | No
 
 def test_context_window_given_wins_over_the_registry():
     assert LiteLLMChat("gpt-4o-mini", context_window=32_000).context_window == 32_000
+
+
+@pytest.mark.parametrize(
+    ("model", "provider"),
+    [
+        ("anthropic/claude-sonnet-4-5", "anthropic"),
+        ("gpt-4o", "openai"),
+        ("hosted_vllm/org/model", "hosted_vllm"),
+        ("my-model", None),
+    ],
+)
+def test_provider_comes_from_the_model_name(model: str, provider: str | None):
+    assert LiteLLMChat(model).provider == provider

@@ -148,6 +148,13 @@ async def test_span_creates_a_typed_observation(lf, name, attrs, as_type, start)
     assert observation.ended
 
 
+async def test_invocation_spans_open_no_observation_of_their_own(lf: FakeLangfuse):
+    async with obs.span("a", as_type="invoke_agent") as span:
+        span.update(output="hi")
+
+    assert lf.observations == []
+
+
 async def test_token_usage_is_recorded_as_usage_details(lf: FakeLangfuse):
     async with obs.span("llm") as span:
         span.update(output="hi", usage=TokenUsage(input_tokens=5, output_tokens=7))

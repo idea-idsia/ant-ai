@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING
 
 from ant_ai.core.events import FinalAnswerEvent
 from ant_ai.observer import obs
+from ant_ai.steps.tracing import agent_span
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, AsyncIterator
@@ -31,21 +32,22 @@ async def stream_turn(
         session_id=ctx.session_id if ctx else "",
         agent_name=agent_name,
     ):
-        await hooks.run_before_agent(state, ctx)
-        try:
-            async for event in loop.stream(
-                state,
-                ctx,
-                max_steps=max_steps,
-                response_schema=response_schema,
-            ):
-                if event.origin.agent is None:
-                    event.origin.agent = agent_name
-                if ctx is not None and event.session_id is None:
-                    event.session_id = ctx.session_id
-                yield event
-        finally:
-            await hooks.run_after_agent(state, ctx)
+        async with agent_span(agent_name):
+            await hooks.run_before_agent(state, ctx)
+            try:
+                async for event in loop.stream(
+                    state,
+                    ctx,
+                    max_steps=max_steps,
+                    response_schema=response_schema,
+                ):
+                    if event.origin.agent is None:
+                        event.origin.agent = agent_name
+                    if ctx is not None and event.session_id is None:
+                        event.session_id = ctx.session_id
+                    yield event
+            finally:
+                await hooks.run_after_agent(state, ctx)
 
 
 async def final_answer(events: AsyncIterator[BaseEvent]) -> str:
