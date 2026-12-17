@@ -139,7 +139,7 @@ def test_invoke_runs_the_turn_synchronously():
 async def test_invoke_inside_a_running_event_loop_is_refused():
     lead, _ = agent("unused")
 
-    with pytest.raises(RuntimeError, match="Use `await ainvoke"):
+    with pytest.raises(RuntimeError, match="use `await ainvoke"):
         lead.invoke(question())
 
 

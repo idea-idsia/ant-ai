@@ -6,7 +6,14 @@ from typing import Annotated
 
 from fastapi import FastAPI
 from loguru import logger
-from pydantic import BaseModel, ConfigDict, Field, SkipValidation
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    SkipValidation,
+    model_validator,
+)
 from starlette.applications import Starlette
 from starlette.routing import WebSocketRoute
 from starlette.websockets import WebSocket
@@ -16,6 +23,7 @@ from ant_ai.acp.server.commands import ACPCommand
 from ant_ai.agent.agent import Agent
 from ant_ai.core.serving import run_uvicorn
 from ant_ai.core.types import InvocationContext
+from ant_ai.sandbox.sessions import MakeSandbox, SessionSandboxes, session_sandboxes
 from ant_ai.workflow.workflow import Workflow
 
 
@@ -25,10 +33,15 @@ def build_acp_ws_route(
     *,
     commands: list[ACPCommand] | None = None,
     context_class: type[InvocationContext] = InvocationContext,
+    sandbox: SessionSandboxes | MakeSandbox | None = None,
 ) -> WebSocketRoute:
     """Return a Starlette WebSocketRoute that bridges ACP over WebSocket at ``/acp/ws``."""
     adapter = ACPAdapter(
-        agent, workflow, commands=commands, context_class=context_class
+        agent,
+        workflow,
+        commands=commands,
+        context_class=context_class,
+        sandbox=sandbox,
     )
 
     async def _handle_ws(websocket: WebSocket) -> None:
@@ -115,6 +128,10 @@ class ACPServer(BaseModel):
         # A2A: POST /  and GET /.well-known/agent-card.json
         # ACP: WS  /acp/ws
     ```
+
+    The routes alone carry neither A2A's `auth` nor the closing of sandboxes: for
+    those, pass `middleware=a2a.starlette_app().user_middleware` and
+    `lifespan=sandboxes.lifespan`, of the `SessionSandboxes` given to both.
     """
 
     agent: Annotated[Agent, SkipValidation]
@@ -130,7 +147,22 @@ class ACPServer(BaseModel):
         ),
     )
 
+    sandbox: SessionSandboxes | MakeSandbox | None = Field(
+        default=None,
+        description=(
+            "Runs the agent's tools in a sandbox per session: a function that "
+            "creates it, or a `SessionSandboxes`."
+        ),
+    )
+
+    _sandboxes: SessionSandboxes | None = PrivateAttr(default=None)
+
     model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    @model_validator(mode="after")
+    def _make_sandboxes(self) -> ACPServer:
+        self._sandboxes = session_sandboxes(self.sandbox)
+        return self
 
     def build_routes(self) -> list:
         return [
@@ -139,16 +171,24 @@ class ACPServer(BaseModel):
                 self.workflow,
                 commands=self.commands or None,
                 context_class=self.context_class,
+                sandbox=self._sandboxes,
             )
         ]
 
     def starlette_app(self) -> Starlette:
         """Create a Starlette application serving ACP over WebSocket."""
-        return Starlette(routes=self.build_routes())
+        return Starlette(
+            routes=self.build_routes(),
+            lifespan=self._sandboxes.lifespan if self._sandboxes else None,
+        )
 
     def fastapi_app(self) -> FastAPI:
         """Create a FastAPI application serving ACP over WebSocket."""
-        return FastAPI(title=self.agent.name, routes=self.build_routes())
+        return FastAPI(
+            title=self.agent.name,
+            routes=self.build_routes(),
+            lifespan=self._sandboxes.lifespan if self._sandboxes else None,
+        )
 
     def serve(self) -> None:
         """Start a uvicorn server exposing ACP over WebSocket at ``/acp/ws``."""
@@ -170,5 +210,13 @@ class ACPServer(BaseModel):
             self.workflow,
             commands=self.commands or None,
             context_class=self.context_class,
+            sandbox=self._sandboxes,
         )
-        asyncio.run(run_agent(adapter, use_unstable_protocol=True))
+
+        async def run() -> None:
+            try:
+                await run_agent(adapter, use_unstable_protocol=True)
+            finally:
+                await adapter.aclose()
+
+        asyncio.run(run())

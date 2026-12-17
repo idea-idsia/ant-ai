@@ -88,8 +88,10 @@ class SubagentTool(Tool):
                 name="subagent", max_steps=self.max_steps
             ).ainvoke(message=task, ctx=ctx)
 
-        return tool(
+        bound: Tool = tool(
             name=self.name,
             description=self.description,
             args_model=SubagentSpec,
         )(run)
+        bound._source = self
+        return bound

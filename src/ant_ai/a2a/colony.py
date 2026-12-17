@@ -16,6 +16,7 @@ from ant_ai.a2a.client.config import A2AConfig
 from ant_ai.a2a.client.tool import A2AAgentTool
 from ant_ai.a2a.server.app import A2AServer
 from ant_ai.agent.agent import Agent
+from ant_ai.sandbox.sessions import MakeSandbox, SessionSandboxes
 from ant_ai.workflow.workflow import Workflow
 
 
@@ -60,6 +61,7 @@ class Colony(BaseModel):
         card: AgentCard,
         stream_artifacts: bool = True,
         auth: AuthenticationBackend | None = None,
+        sandbox: SessionSandboxes | MakeSandbox | None = None,
     ) -> Colony:
         """Adds an agent to the colony.
 
@@ -76,6 +78,8 @@ class Colony(BaseModel):
                 for an agent that's only ever called by other agents.
             auth: Authentication backend for calls to this agent. See `A2AServer`.
                 Agents calling it need `A2AConfig.credentials` on their `collab` edge.
+            sandbox: Runs this agent's tools in a sandbox per conversation. See
+                `A2AServer`. Its calls to other agents of the colony stay outside.
 
         Raises:
             ValueError: If the agent is already registered.
@@ -97,6 +101,7 @@ class Colony(BaseModel):
             card=card,
             stream_artifacts=stream_artifacts,
             auth=auth,
+            sandbox=sandbox,
         )
         return self
 
@@ -158,7 +163,7 @@ class Colony(BaseModel):
             raise KeyError(f"Agent '{agent_name}' is not registered in Colony.")
 
         server: A2AServer = self._build_server(agent_name)
-        self._wire_a2a_tools(agent_name, agent=server.agent)
+        self._wire_a2a_tools(agent_name, server)
 
         return server.fastapi_app() if use_fastapi else server.starlette_app()
 
@@ -174,6 +179,7 @@ class Colony(BaseModel):
             task_store=task_store,
             stream_artifacts=spec.stream_artifacts,
             auth=spec.auth,
+            sandbox=spec.sandbox,
         )
 
     def _add_edge(self, source: str, target: str, *, config: A2AConfig) -> None:
@@ -184,12 +190,12 @@ class Colony(BaseModel):
 
         self._edges.setdefault(source, {})[target] = config
 
-    def _wire_a2a_tools(self, name: str, *, agent: Agent) -> None:
+    def _wire_a2a_tools(self, name: str, server: A2AServer) -> None:
         """
         Wires the remotes agents as tool to the agent.
         Args:
             name: The name of the agent to wire tools for.
-            agent: The agent to wire tools for.
+            server: The server of the agent.
         """
         outgoing: dict[str, A2AConfig] = self._edges.get(name, {})
         if not outgoing:
@@ -197,8 +203,8 @@ class Colony(BaseModel):
 
         for target_key, cfg in outgoing.items():
             target_spec: AgentSpec = self._specs[target_key]
-            if not _has_endpoint_tool(agent, target_spec.url):
-                agent.add_tool(A2AAgentTool.from_card(cfg, target_spec.card))
+            if not _has_endpoint_tool(server.agent, target_spec.url):
+                server._add_tool(A2AAgentTool.from_card(cfg, target_spec.card))
 
     def get_agent_host(self, agent_name: str) -> tuple[str, int]:
         """Get the base URL of the specified agent."""
@@ -254,4 +260,5 @@ class AgentSpec(BaseModel):
     card: AgentCard
     stream_artifacts: bool = True
     auth: AuthenticationBackend | None = None
+    sandbox: SessionSandboxes | MakeSandbox | None = None
     model_config = ConfigDict(arbitrary_types_allowed=True)

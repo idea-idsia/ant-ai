@@ -39,7 +39,7 @@ def builtins(tmp_path: Path) -> dict[str, Tool]:
         ),
         ("FilesystemTool_list_dir", ["path", "depth"], []),
         ("FilesystemTool_search", ["pattern", "path", "depth"], ["pattern"]),
-        ("ShellTool_run", ["command"], ["command"]),
+        ("ShellTool_run", ["command", "timeout"], ["command"]),
         ("HumanInputNeededTool_ask", ["question"], ["question"]),
     ],
 )
@@ -75,7 +75,13 @@ async def test_filesystem_tools_write_then_read(builtins: dict[str, Tool]) -> No
 
 async def test_shell_tool_run(builtins: dict[str, Tool]) -> None:
     result = await builtins["ShellTool_run"].ainvoke(command="echo hi")
-    assert result == {"stdout": "hi\n", "stderr": "", "returncode": 0}
+    assert result == {
+        "stdout": "hi\n",
+        "stderr": "",
+        "returncode": 0,
+        "timed_out": False,
+        "omitted": 0,
+    }
 
 
 async def test_human_input_tool_returns_the_question(

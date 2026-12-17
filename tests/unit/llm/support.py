@@ -11,7 +11,6 @@ import pytest
 from litellm.types.utils import ModelResponseStream
 from openai.types.chat import ChatCompletion, ChatCompletionChunk
 
-import ant_ai.llm.integrations.lite_llm as lite_llm_module
 from ant_ai.core.message import Message
 from ant_ai.llm.integrations.lite_llm import LiteLLMChat
 from ant_ai.llm.integrations.openai_llm import OpenAIChat
@@ -124,8 +123,8 @@ async def _aiter(items: list):
 
 def install_litellm(monkeypatch: pytest.MonkeyPatch, llm: LiteLLMChat) -> Backend:
     backend = Backend("litellm", llm)
-    monkeypatch.setattr(lite_llm_module, "completion", backend.sync)
-    monkeypatch.setattr(lite_llm_module, "acompletion", backend.async_)
+    monkeypatch.setattr(litellm, "completion", backend.sync)
+    monkeypatch.setattr(litellm, "acompletion", backend.async_)
     return backend
 
 

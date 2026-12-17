@@ -66,7 +66,7 @@ agent = Agent(..., tools=[*ACP_FILESYSTEM_TOOLS, *ACP_TERMINAL_TOOLS])
 `ACP_ALL_TOOLS` is all four. A tool of your own can ask the user before it acts with `await request_permission("run pytest", kind="execute")`, which returns the option chosen in the editor (`allow_once`, `allow_always`, `reject_once`, `reject_always`) or `"cancelled"`. The request is shown on the tool call that asks, and an `*_always` answer holds for the rest of the session: by default for that exact action, or for a wider `key=` the tool passes (e.g. `key=f"run:{program}"`). Relative paths are resolved against the session's working directory, so the model can pass a bare filename. Clients declare what they support when they connect; a tool whose capability is missing raises, and the model sees the error as a tool result and can route around it.
 
 !!! warning
-    Terminal commands run on the user's machine with the user's permissions. Constrain what the agent may run through its system prompt.
+    Terminal commands run on the user's machine with the user's permissions. Constrain what the agent may run through its system prompt, or give it `ShellTool` and `FilesystemTool` instead and a [sandbox for each session](../single-agent/sandbox.md#serving-agents) with `ACPServer(..., sandbox=...)`.
 
 ## Slash commands
 
@@ -89,7 +89,7 @@ ACPServer(
 )
 ```
 
-A `kind="prompt"` command expands its template (`{args}` is the text after the command) and runs a normal agent turn. A `kind="code"` command instead runs an async `handler` with no model turn at all — it receives an [`ACPCommandContext`][ant_ai.acp.server.commands.ACPCommandContext] holding the live session: its message history, working directory, and agent. That is enough for a `/compact` that rewrites the transcript in place, or a command that swaps in a differently configured agent for the rest of the session.
+A `kind="prompt"` command expands its template (`{args}` is the text after the command) and runs a normal agent turn. A `kind="code"` command instead runs an async `handler` with no model turn at all — it receives an [`ACPCommandContext`][ant_ai.acp.server.commands.ACPCommandContext] holding the live session: its message history, working directory, and agent. That is enough for a `/compact` that rewrites the transcript in place, or a command that swaps in a differently configured agent for the rest of the session. A handler that runs the agent uses `async with ctx.running_agent() as agent`, which places it in the session's sandbox if the server has one.
 
 ## Sessions
 

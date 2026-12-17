@@ -1,11 +1,11 @@
 import os
 from collections.abc import AsyncIterator, Generator
 from contextlib import contextmanager
-from typing import Any, cast
+from functools import cached_property
+from typing import TYPE_CHECKING, Any, cast
 
+# Only the module, used when a model is called; see `lite_llm`.
 import openai
-from openai import AsyncOpenAI, OpenAI
-from openai.types.chat import ChatCompletion, ChatCompletionMessageParam
 from pydantic import BaseModel
 
 from ant_ai.core.message import BaseMessage, Message, MessageChunk, ToolFunction
@@ -13,6 +13,10 @@ from ant_ai.core.response import ChatLLMResponse, ChatLLMStreamChunk, ToolCall
 from ant_ai.core.types import InvocationContext
 from ant_ai.llm.exceptions import ContextWindowExceededError
 from ant_ai.llm.protocol import ChatLLM
+
+if TYPE_CHECKING:
+    from openai import AsyncOpenAI, OpenAI
+    from openai.types.chat import ChatCompletion, ChatCompletionMessageParam
 
 
 def _drop_none(**kwargs) -> dict[str, Any]:
@@ -98,8 +102,16 @@ class OpenAIChat(ChatLLM):
         self.api_base: str | None = (
             api_base if api_base is not None else os.getenv("OPENAI_BASE_URL")
         )
-        self.client = OpenAI(api_key=self.api_key, base_url=self.api_base)
-        self.async_client = AsyncOpenAI(api_key=self.api_key, base_url=self.api_base)
+
+    # Made at first use: the SDK refuses to make one without a key, which a
+    # process that only imports the model, such as a sandbox, does not have.
+    @cached_property
+    def client(self) -> OpenAI:
+        return openai.OpenAI(api_key=self.api_key, base_url=self.api_base)
+
+    @cached_property
+    def async_client(self) -> AsyncOpenAI:
+        return openai.AsyncOpenAI(api_key=self.api_key, base_url=self.api_base)
 
     @staticmethod
     def _to_openai_messages(
@@ -107,7 +119,7 @@ class OpenAIChat(ChatLLM):
     ) -> list[ChatCompletionMessageParam]:
         """Converts the internal Message objects into the shape expected by the OpenAI Python SDK. Casting just to make hinters happy."""
         return cast(
-            list[ChatCompletionMessageParam],
+            "list[ChatCompletionMessageParam]",
             [m.to_provider_dict() for m in messages],
         )
 

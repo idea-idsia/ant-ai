@@ -95,7 +95,6 @@ class ACPTurnRunner:
         ctx: InvocationContext = self._context_class.from_metadata(
             session_id=session_id
         )
-        agent = sessions.agent(session_id)
         state: State = self._workflow.create_state(messages=history)
 
         # The turn is kept as the model saw it (tool calls and their results
@@ -104,11 +103,13 @@ class ACPTurnRunner:
         turn: list[BaseMessage] = [Message(role="user", content=text)]
 
         async def run() -> PromptResponse:
-            async for event in self._workflow.stream(agent=agent, ctx=ctx, state=state):
-                if client:
-                    await self._translator.apply(event, client, session_id)
-                if (message := event_to_message(event)) is not None:
-                    turn.append(message)
+            async with sessions.running_agent(session_id) as agent:
+                events = self._workflow.stream(agent=agent, ctx=ctx, state=state)
+                async for event in events:
+                    if client:
+                        await self._translator.apply(event, client, session_id)
+                    if (message := event_to_message(event)) is not None:
+                        turn.append(message)
             if session_id in sessions.histories:
                 sessions.histories[session_id].extend(turn)
                 sessions.touch(session_id)

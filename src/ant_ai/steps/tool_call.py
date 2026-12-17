@@ -8,7 +8,7 @@ from pydantic import BaseModel
 from ant_ai.core.message import ToolCallResultMessage
 from ant_ai.core.result import ClarificationNeededOutput
 from ant_ai.steps.tracing import tool_span
-from ant_ai.tools.tool import current_tool_call
+from ant_ai.tools.tool import ToolUnavailableError, current_tool_call
 
 if TYPE_CHECKING:
     from ant_ai.core.message import ToolCall
@@ -83,6 +83,9 @@ async def run_tool_call(
     Returns:
         A `ToolCallResultMessage` with the serialized result, or a
         `ClarificationNeededOutput` if the tool needs human input.
+
+    Raises:
+        ToolUnavailableError: The tool could not be run at all.
     """
     tool_name: str = getattr(tool_call.function, "name", "<unknown>")
     tool_call_id: str = getattr(tool_call, "id", "<unknown>")
@@ -120,6 +123,8 @@ async def run_tool_call(
             tool_call_id=tool_call_id,
             content=serialized,
         )
+    except ToolUnavailableError:
+        raise
     except Exception as exc:
         return _error(tool_name, tool_call_id, str(exc))
     finally:

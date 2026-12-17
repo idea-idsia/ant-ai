@@ -14,7 +14,7 @@ uv add ant-ai
 
 ### Optional extras
 
-Install all optional extras at once:
+Install all optional extras, except `harbor`, at once:
 
 ```bash
 uv add "ant-ai[all]"
@@ -30,6 +30,7 @@ Or pick individual extras:
 | `viz` | Workflow graph visualization |
 | `guardrails-ai` | Guardrail hooks via [Guardrails AI](https://www.guardrailsai.com/) — see [below](#guardrails-ai-extra) for the extra hub-install step |
 | `datafog` | `PIIGuardrailHook`, a native PII-scanning guardrail hook — no hub install needed |
+| `harbor` | Running agents on [Harbor](https://github.com/harbor-framework/harbor) benchmarks, see [Sandbox](../single-agent/sandbox.md#benchmarks). Not part of `all` |
 
 ```bash
 uv add "ant-ai[openai]"
@@ -38,6 +39,7 @@ uv add "ant-ai[mem0]"
 uv add "ant-ai[viz]"
 uv add "ant-ai[guardrails-ai]"
 uv add "ant-ai[datafog]"
+uv add "ant-ai[harbor]"
 ```
 
 ### Guardrails AI extra

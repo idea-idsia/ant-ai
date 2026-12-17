@@ -19,10 +19,11 @@ from a2a.server.tasks import (
 from a2a.types import AgentCard, Message, SendMessageRequest, Task
 from fastapi import FastAPI
 from loguru import logger
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 from starlette.applications import Starlette
 from starlette.authentication import AuthenticationBackend
-from starlette.routing import BaseRoute
+from starlette.routing import BaseRoute, Match, Mount
+from starlette.types import Scope
 
 from ant_ai.a2a.protocol import AGENT_ONLY_KEYS, with_extension
 from ant_ai.a2a.server.auth import auth_middleware
@@ -31,6 +32,12 @@ from ant_ai.a2a.server.executor import A2AExecutor
 from ant_ai.agent.agent import Agent
 from ant_ai.core.serving import run_uvicorn
 from ant_ai.core.types import InvocationContext
+from ant_ai.sandbox.sessions import (
+    MakeSandbox,
+    SessionSandboxes,
+    session_sandboxes,
+)
+from ant_ai.tools.tool import Tool
 from ant_ai.workflow.workflow import Workflow
 
 
@@ -72,6 +79,16 @@ class A2AServer(BaseModel):
         ),
     )
 
+    sandbox: SessionSandboxes | MakeSandbox | None = Field(
+        default=None,
+        description=(
+            "Runs the agent's tools in a sandbox per conversation: a function that creates it, or a `SessionSandboxes`. Callers are kept apart only if `auth` is set; without it, whoever knows a context ID shares its sandbox."
+        ),
+    )
+
+    _sandboxes: SessionSandboxes | None = PrivateAttr(default=None)
+    _added_tools: list[str] = PrivateAttr(default_factory=list)
+
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     @model_validator(mode="after")
@@ -91,21 +108,29 @@ class A2AServer(BaseModel):
                     f"The agent card's `security_requirements` name schemes missing from `security_schemes`: {sorted(undeclared)}."
                 )
         self.agent_card: AgentCard = with_extension(self.agent_card)
+        self._sandboxes = session_sandboxes(self.sandbox)
         self._request_handler: DefaultRequestHandler = _request_handler(self)
         return self
+
+    def _add_tool(self, tool: Tool) -> None:
+        """Give the agent a tool that runs on the host, also with a sandbox."""
+        self.agent.add_tool(tool)
+        self._added_tools.append(tool.name or "")
 
     def _build_routes(self) -> list[BaseRoute]:
         """The agent card, then the JSON-RPC and HTTP+JSON (REST) bindings."""
         return [
             *create_agent_card_routes(self.agent_card),
             *create_jsonrpc_routes(self._request_handler, rpc_url="/"),
-            *create_rest_routes(self._request_handler),
+            *map(_http_only, create_rest_routes(self._request_handler)),
         ]
 
     def starlette_app(self) -> Starlette:
         """Create a Starlette application for serving the agent"""
         return Starlette(
-            routes=self._build_routes(), middleware=auth_middleware(self.auth)
+            routes=self._build_routes(),
+            middleware=auth_middleware(self.auth),
+            lifespan=self._sandboxes.lifespan if self._sandboxes else None,
         )
 
     def fastapi_app(self) -> FastAPI:
@@ -114,6 +139,7 @@ class A2AServer(BaseModel):
             title=self.agent_card.name,
             routes=self._build_routes(),
             middleware=auth_middleware(self.auth),
+            lifespan=self._sandboxes.lifespan if self._sandboxes else None,
         )
 
     def serve(self, use_fastapi: bool = True) -> None:
@@ -131,6 +157,21 @@ class A2AServer(BaseModel):
         app: Starlette = self.fastapi_app() if use_fastapi else self.starlette_app()
         logger.info(f"Using {'FastAPI' if use_fastapi else 'Starlette'} application")
         run_uvicorn(app, self.host, self.port)
+
+
+class _HttpMount(Mount):
+    """A mount that leaves WebSocket paths, such as ACP's, to the routes after it."""
+
+    def matches(self, scope: Scope) -> tuple[Match, Scope]:
+        if scope["type"] != "http":
+            return Match.NONE, {}
+        return super().matches(scope)
+
+
+def _http_only(route: BaseRoute) -> BaseRoute:
+    if isinstance(route, Mount):
+        return _HttpMount(route.path, routes=route.routes)
+    return route
 
 
 class _RequestHandler(DefaultRequestHandler):
@@ -165,6 +206,8 @@ def _request_handler(server: A2AServer) -> DefaultRequestHandler:
             workflow=server.workflow,
             stream_artifacts=server.stream_artifacts,
             context_class=server.context_class,
+            sandboxes=server._sandboxes,
+            added_tools=server._added_tools,
         ),
         task_store=server.task_store,
         agent_card=server.agent_card,

@@ -3,15 +3,11 @@ from __future__ import annotations
 import os
 from collections.abc import AsyncIterator, Generator
 from contextlib import contextmanager
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
+# Only the module, used when a model is called: a sandbox, where none is, then
+# does not spend a second on loading it.
 import litellm
-from litellm import CustomStreamWrapper, ModelResponse, acompletion, completion
-from litellm.types.utils import (
-    ChatCompletionDeltaCustomToolCall,
-    ChatCompletionMessageCustomToolCall,
-    Choices,
-)
 from loguru import logger
 from pydantic import BaseModel
 
@@ -20,6 +16,10 @@ from ant_ai.core.response import ChatLLMResponse, ChatLLMStreamChunk, ToolCall
 from ant_ai.core.types import InvocationContext
 from ant_ai.llm.exceptions import ContextWindowExceededError
 from ant_ai.llm.protocol import ChatLLM
+
+if TYPE_CHECKING:
+    from litellm import CustomStreamWrapper, ModelResponse
+    from litellm.types.utils import Choices
 
 
 def _skip_custom_call(call_id: str | None) -> None:
@@ -32,6 +32,8 @@ def _skip_custom_call(call_id: str | None) -> None:
 def to_chatllm_response(
     resp: ModelResponse,
 ) -> ChatLLMResponse:
+    from litellm.types.utils import ChatCompletionMessageCustomToolCall
+
     choice: Choices = resp.choices[0]
 
     message = Message(
@@ -155,7 +157,9 @@ class LiteLLMChat(ChatLLM):
         response_format: dict | type[BaseModel] | None = None,
     ) -> ChatLLMResponse:
         with self._completion(messages, tools, response_format) as kwargs:
-            return to_chatllm_response(cast(ModelResponse, completion(**kwargs)))
+            return to_chatllm_response(
+                cast("ModelResponse", litellm.completion(**kwargs))
+            )
 
     async def ainvoke(
         self,
@@ -166,7 +170,9 @@ class LiteLLMChat(ChatLLM):
         response_format: dict | type[BaseModel] | None = None,
     ) -> ChatLLMResponse:
         with self._completion(messages, tools, response_format) as kwargs:
-            return to_chatllm_response(cast(ModelResponse, await acompletion(**kwargs)))
+            return to_chatllm_response(
+                cast("ModelResponse", await litellm.acompletion(**kwargs))
+            )
 
     def stream(
         self,
@@ -176,11 +182,15 @@ class LiteLLMChat(ChatLLM):
         tools: list | None = None,
         response_format: dict | type[BaseModel] | None = None,
     ) -> AsyncIterator[ChatLLMStreamChunk]:
+        from litellm.types.utils import ChatCompletionDeltaCustomToolCall
+
         async def gen() -> AsyncIterator[ChatLLMStreamChunk]:
             with self._completion(
                 messages, tools, response_format, stream=True
             ) as kwargs:
-                stream = cast(CustomStreamWrapper, await acompletion(**kwargs))
+                stream = cast(
+                    "CustomStreamWrapper", await litellm.acompletion(**kwargs)
+                )
                 async for chunk in stream:
                     choice_delta = chunk.choices[0].delta
                     delta = choice_delta.content or ""

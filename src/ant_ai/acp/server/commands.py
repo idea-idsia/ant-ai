@@ -16,6 +16,8 @@ from acp.schema import (
 from ant_ai.core.message import BaseMessage
 
 if TYPE_CHECKING:
+    from contextlib import AbstractAsyncContextManager
+
     from ant_ai.agent.agent import Agent
 
 
@@ -30,6 +32,9 @@ class ACPCommandContext:
 
     ``replace_agent`` swaps the agent used for the rest of the session (e.g.
     ``/skill`` installs a skill by handing back a freshly built agent).
+
+    ``agent`` is not in the session's sandbox, if the server has any. A handler that
+    runs it uses ``async with ctx.running_agent() as agent`` instead.
     """
 
     args: str
@@ -40,6 +45,7 @@ class ACPCommandContext:
     history: list[BaseMessage]
     agent: Agent
     replace_agent: Callable[[Agent], None]
+    running_agent: Callable[[], AbstractAsyncContextManager[Agent]]
 
 
 # Return a string to have the adapter send it to the client as one agent message,

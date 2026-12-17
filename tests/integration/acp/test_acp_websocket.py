@@ -5,12 +5,18 @@ import json
 from collections.abc import AsyncIterator
 from unittest.mock import MagicMock
 
+import httpx
 import pytest
 import websockets
+from a2a.types import AgentCard
 from starlette.applications import Starlette
 
+from ant_ai import Agent, Workflow
+from ant_ai.a2a import A2AServer
 from ant_ai.acp.server import build_acp_ws_route
 from ant_ai.core.events import FinalAnswerEvent
+from ant_ai.workflow import END, START
+from tests.fakes import ScriptedLLM
 from tests.integration.support import bound_socket, serving
 
 
@@ -87,3 +93,25 @@ async def test_websocket_closes_when_the_socket_bridge_cannot_start(
     async with websockets.connect(acp_ws_url) as ws:
         with pytest.raises(websockets.exceptions.ConnectionClosed):
             await ws.recv()
+
+
+@pytest.mark.parametrize("a2a_first", [True, False])
+async def test_one_app_serves_acp_and_a2a(a2a_first):
+    a2a = A2AServer(
+        agent=Agent(name="a", system_prompt="", llm=ScriptedLLM()),
+        workflow=Workflow().add_edge(START, END),
+        agent_card=AgentCard(name="a"),
+    )
+    routes = [a2a.starlette_app().routes, _ws_app().routes]
+    ordered = routes if a2a_first else routes[::-1]
+    app = Starlette(routes=[route for part in ordered for route in part])
+    async with serving(app, bound_socket()) as port:
+        async with websockets.connect(f"ws://127.0.0.1:{port}/acp/ws") as ws:
+            init, _ = await _rpc(
+                ws, 1, "initialize", {"protocolVersion": 1, "clientCapabilities": {}}
+            )
+        assert init["result"]["agentInfo"]["name"] == "TestAgent"
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}") as client:
+            for path in ("/tasks/missing", "/tenant/tasks/missing"):
+                response = await client.get(path, headers={"A2A-Version": "1.0"})
+                assert response.json()["error"]["status"] == "NOT_FOUND"

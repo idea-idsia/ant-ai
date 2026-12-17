@@ -10,6 +10,7 @@ from ant_ai.acp.server.sessions import ACPSessions, McpServers
 from ant_ai.acp.server.translator import history_updates
 from ant_ai.acp.server.turns import ACPTurnRunner, bind_turn, prompt_text
 from ant_ai.core.types import InvocationContext
+from ant_ai.sandbox.sessions import session_sandboxes
 
 if TYPE_CHECKING:
     from acp.interfaces import Client
@@ -31,6 +32,7 @@ if TYPE_CHECKING:
     from ant_ai.acp.server.commands import ACPCommand
     from ant_ai.agent.agent import Agent
     from ant_ai.core.types import State
+    from ant_ai.sandbox.sessions import MakeSandbox, SessionSandboxes
     from ant_ai.workflow.workflow import Workflow
 
     type ConfigOptions = (
@@ -45,7 +47,8 @@ class ACPAdapter(ACPAgentDefaults):
     verify the full protocol surface is covered.
 
     Can be used directly with :func:`acp.run_agent` for stdio mode, or
-    wrapped in an :class:`ACPServer` for WebSocket/ASGI mode.
+    wrapped in an :class:`ACPServer` for WebSocket/ASGI mode. With a `sandbox`,
+    call :meth:`aclose` at the end; `ACPServer` does it itself.
     """
 
     def __init__(
@@ -55,14 +58,20 @@ class ACPAdapter(ACPAgentDefaults):
         *,
         commands: list[ACPCommand] | None = None,
         context_class: type[InvocationContext] = InvocationContext,
+        sandbox: SessionSandboxes | MakeSandbox | None = None,
     ) -> None:
         self._agent: Agent = agent
         self._workflow: Workflow[State] = workflow
         self._client: Client | None = None
         self._client_capabilities: ClientCapabilities | None = None
-        self._sessions = ACPSessions(agent)
+        self._sessions = ACPSessions(agent, session_sandboxes(sandbox))
         self._commands = ACPCommandDispatcher(commands)
         self._turns = ACPTurnRunner(workflow, context_class)
+
+    async def aclose(self) -> None:
+        """Close the sandboxes of the sessions."""
+        if self._sessions.sandboxes is not None:
+            await self._sessions.sandboxes.aclose()
 
     def on_connect(self, conn: Client) -> None:
         self._client = conn

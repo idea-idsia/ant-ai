@@ -42,6 +42,7 @@ dependencies = [
     "mcp>=2.3.0",
     "pathspec>=1.1.1",
     "pydantic>=2.14.3",
+    "python-dotenv>=1.2.1",
     "pyyaml>=6.0.3",
     "starlette>=1.10.0",
     "uvicorn>=0.54.0",
@@ -51,6 +52,7 @@ dependencies = [
 [project.optional-dependencies]
 datafog = ["datafog>=4.9.0"]
 guardrails-ai = ["guardrails-ai>=0.11.0", "tokenizers>=0.23.3", "huggingface-hub>=1.33.0,<2.0"]
+harbor = ["harbor>=0.28.0"]
 langfuse = ["langfuse>=5.2.0"]
 mem0 = ["mem0ai>=2.2.1"]
 openai = ["openai>=2.54.0"]

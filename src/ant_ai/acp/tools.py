@@ -5,7 +5,7 @@ import os
 import uuid
 from collections.abc import Callable
 from contextvars import ContextVar
-from typing import Any, Literal, cast
+from typing import Any, ClassVar, Literal, cast
 
 from acp.interfaces import Client
 from acp.schema import (
@@ -20,7 +20,7 @@ from acp.schema import (
 )
 from loguru import logger
 
-from ant_ai.tools.tool import current_tool_call, tool
+from ant_ai.tools.tool import Tool, current_tool_call
 
 _acp_client: ContextVar[Client | None] = ContextVar("_acp_client", default=None)
 # The session's `*_always` permission answers, by key; kept by the adapter.
@@ -32,6 +32,12 @@ _acp_capabilities: ContextVar[ClientCapabilities | None] = ContextVar(
     "_acp_capabilities", default=None
 )
 _acp_cwd: ContextVar[str | None] = ContextVar("_acp_cwd", default=None)
+
+
+class ACPTool(Tool):
+    """A tool that reaches the editor, over the connection of the agent's process."""
+
+    host_only: ClassVar[bool] = True
 
 
 def _require_context() -> tuple[Client, str]:
@@ -152,7 +158,7 @@ async def request_permission(
     return choice
 
 
-@tool
+@ACPTool._from_function
 async def acp_get_cwd() -> str:
     """Return the working directory set by the user for this IDE session.
 
@@ -187,7 +193,7 @@ def _resolve_path(path: str) -> str:
     return path
 
 
-@tool
+@ACPTool._from_function
 async def acp_list_directory(path: str | None = None) -> str:
     """List files and subdirectories at a path on the agent's filesystem.
 
@@ -219,7 +225,7 @@ async def acp_list_directory(path: str | None = None) -> str:
         raise
 
 
-@tool
+@ACPTool._from_function
 async def acp_fs_read_file(
     path: str,
     line: int | None = None,
@@ -253,7 +259,7 @@ async def acp_fs_read_file(
         raise
 
 
-@tool
+@ACPTool._from_function
 async def acp_fs_write_file(path: str, content: str) -> None:
     """Write or overwrite a text file in the IDE's filesystem via ACP.
 
@@ -281,7 +287,7 @@ async def acp_fs_write_file(path: str, content: str) -> None:
         raise
 
 
-@tool
+@ACPTool._from_function
 async def acp_terminal_create(
     command: str,
     args: list[str] | None = None,
@@ -321,7 +327,7 @@ async def acp_terminal_create(
     return response.terminal_id
 
 
-@tool
+@ACPTool._from_function
 async def acp_terminal_output(terminal_id: str) -> str:
     """Get the current output of a running or completed terminal.
 
@@ -338,7 +344,7 @@ async def acp_terminal_output(terminal_id: str) -> str:
     return response.output
 
 
-@tool
+@ACPTool._from_function
 async def acp_terminal_wait_for_exit(terminal_id: str) -> dict[str, Any]:
     """Block until a terminal command completes.
 
@@ -355,7 +361,7 @@ async def acp_terminal_wait_for_exit(terminal_id: str) -> dict[str, Any]:
     return {"exit_code": response.exit_code, "signal": response.signal}
 
 
-@tool
+@ACPTool._from_function
 async def acp_terminal_kill(terminal_id: str) -> None:
     """Kill a running terminal process (keeps the terminal for output retrieval).
 
@@ -366,7 +372,7 @@ async def acp_terminal_kill(terminal_id: str) -> None:
     await client.kill_terminal(session_id=session_id, terminal_id=terminal_id)
 
 
-@tool
+@ACPTool._from_function
 async def acp_terminal_release(terminal_id: str) -> None:
     """Kill any running process and release terminal resources.
 
@@ -379,7 +385,7 @@ async def acp_terminal_release(terminal_id: str) -> None:
     await client.release_terminal(session_id=session_id, terminal_id=terminal_id)
 
 
-@tool
+@ACPTool._from_function
 async def acp_terminal_run(
     command: str,
     args: list[str] | None = None,
@@ -420,7 +426,7 @@ async def acp_terminal_run(
         await acp_terminal_release(terminal_id)
 
 
-@tool
+@ACPTool._from_function
 async def acp_send_plan(entries: list[dict[str, str]]) -> str:
     """Send an agent plan update to the IDE.
 

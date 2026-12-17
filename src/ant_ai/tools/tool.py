@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import threading
 import typing
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from contextvars import ContextVar
 from functools import partial
-from typing import Any, Literal, cast, overload
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast, overload
 
 import mcp
 from loguru import logger
@@ -28,10 +29,26 @@ from pydantic import (
 
 from ant_ai.core.message import ToolCall
 
+if TYPE_CHECKING:
+    from ant_ai.agent.agent_tool import AgentSource
+    from ant_ai.environment.protocol import Environment
+
 current_tool_call: ContextVar[ToolCall | None] = ContextVar(
     "current_tool_call", default=None
 )
 """The tool call being executed, set by `ToolStep` while its tool runs."""
+
+_cancelled: ContextVar[threading.Event | None] = ContextVar("cancelled", default=None)
+
+
+def is_cancelled() -> bool:
+    """Whether the call of the running sync tool was cancelled.
+
+    Such a tool runs in a thread, which nothing can stop: one that takes long
+    can check this and return early.
+    """
+    event = _cancelled.get()
+    return event is not None and event.is_set()
 
 
 def _is_public_callable(name: str, value: Any) -> bool:
@@ -148,6 +165,13 @@ class ToolError(Exception):
     """
 
 
+class ToolUnavailableError(Exception):
+    """A tool could not be run at all, which ends the agent's run.
+
+    Unlike any other exception of a tool, it is not reported to the model.
+    """
+
+
 class Tool(BaseModel):
     """
     Single public abstraction for tools.
@@ -198,10 +222,20 @@ class Tool(BaseModel):
         description="The parameters needed by the tool. This is a self-constructed field.",
     )
 
+    host_only: ClassVar[bool] = False
+    """Whether the tool runs only in the agent's own process, as one that reaches a
+    service through a connection of it: a sandbox takes it only as a host tool."""
+    part_of_agent: ClassVar[bool] = False
+    """Whether the tool only serves the agent itself, such as its memory: a sandbox
+    leaves it in the agent's process."""
+
     _func: Callable[..., Any] | None = PrivateAttr(default=None)
     __namespace_methods__: list[str] = []
     _func_signature: inspect.Signature | None = PrivateAttr(default=None)
     _wants_ctx: bool = PrivateAttr(default=False)
+    # What the tool was made from: the namespace a method tool belongs to, or the
+    # agent, or `SubagentTool`, its function only runs.
+    _source: Tool | AgentSource | None = PrivateAttr(default=None)
 
     @model_validator(mode="after")
     def _set_defaults(self) -> Tool:
@@ -346,7 +380,7 @@ class Tool(BaseModel):
 
             return result
 
-        inst = cls(
+        inst = MCPTool(
             name=full_name, description=mcp_tool.description or "", parameters=params
         )
         inst._func = _call_mcp
@@ -373,9 +407,27 @@ class Tool(BaseModel):
                 name=f"{ns}_{method_name}",
                 description=doc.strip() or f"Method {method_name} on {ns}",
             )
+            method_tool._source = self
             tools.append(method_tool)
 
         return tools
+
+    @property
+    def is_host_only(self) -> bool:
+        """Whether this tool runs only in the agent's own process; see `host_only`."""
+        owner = self._source if isinstance(self._source, Tool) else self
+        return owner._runs_on_host()
+
+    def _runs_on_host(self) -> bool:
+        """Whether this tool, as it is set up, must run in the agent's own process."""
+        return type(self).host_only
+
+    def _bind_to(self, env: Environment, *, terminal: bool) -> Tool | None:
+        """A copy that acts on `env` from here, if that is all this tool needs.
+
+        `terminal` says whether `env` can run programs in a terminal.
+        """
+        return None
 
     def invoke(self, *args, **kwargs: Any) -> Any:
         """
@@ -405,7 +457,15 @@ class Tool(BaseModel):
             # result should already be a coroutine
             return await cast(Awaitable[Any], result)
 
-        return await asyncio.to_thread(self._call_func, *args, **kwargs)
+        cancelled = threading.Event()
+        token = _cancelled.set(cancelled)
+        try:
+            return await asyncio.to_thread(self._call_func, *args, **kwargs)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+        finally:
+            _cancelled.reset(token)
 
     @model_serializer
     def _serialize(self) -> dict[str, Any]:
@@ -422,6 +482,12 @@ class Tool(BaseModel):
         if self._func is None:
             raise RuntimeError("Cannot call a namespace Tool directly.")
         return self._call_func(*args, **kwargs)
+
+
+class MCPTool(Tool):
+    """A tool of an MCP server, which is reached from the agent's process."""
+
+    host_only: ClassVar[bool] = True
 
 
 @overload

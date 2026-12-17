@@ -82,6 +82,8 @@ python -m myapp start quality   # listens on port 9003
 
 The `Colony` object must be constructed identically in every process so that each agent knows the full collaboration graph and can route calls correctly.
 
+To run the tools of an agent in a container of its own for each conversation, pass `sandbox=` to `colony.agent()`; see [Serving agents](../single-agent/sandbox.md#serving-agents).
+
 ## Authentication
 
 Authentication is off unless you turn it on. To turn it on, give the server a standard Starlette [`AuthenticationBackend`](https://www.starlette.io/authentication/), declare the scheme on the agent card, and give the callers an a2a-sdk `a2a.client.auth.CredentialService` that supplies the token.

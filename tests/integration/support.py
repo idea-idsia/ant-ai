@@ -10,12 +10,12 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
 
+import litellm
 import pytest
 import uvicorn
 from a2a.types import AgentCapabilities, AgentCard, AgentInterface, AgentSkill
 from sse_starlette.sse import AppStatus
 
-import ant_ai.llm.integrations.lite_llm as _llm_mod
 from ant_ai.agent.base import BaseAgent
 from ant_ai.core.types import InvocationContext, State
 from ant_ai.workflow.workflow import END, START, NodeYield, Workflow
@@ -202,7 +202,7 @@ class ScriptedLiteLLM:
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self._monkeypatch = monkeypatch
-        monkeypatch.setattr(_llm_mod, "acompletion", _not_installed)
+        monkeypatch.setattr(litellm, "acompletion", _not_installed)
 
     def install(self, fn: Callable[..., Any]) -> None:
         async def adapted(*, stream: bool = False, **kwargs: Any) -> Any:
@@ -215,4 +215,4 @@ class ScriptedLiteLLM:
                 return gen()
             return result
 
-        self._monkeypatch.setattr(_llm_mod, "acompletion", adapted)
+        self._monkeypatch.setattr(litellm, "acompletion", adapted)

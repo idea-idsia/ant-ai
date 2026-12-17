@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from contextlib import aclosing
-from typing import Literal
+from typing import ClassVar, Literal
 
 from a2a.types import AgentCard
 from pydantic import Field, PrivateAttr
@@ -29,6 +29,8 @@ class A2AAgentTool(Tool):
     Build it with `from_card` when the remote agent's card is known, or with
     `await A2AAgentTool.connect(config)` to fetch it.
     """
+
+    host_only: ClassVar[bool] = True
 
     config: A2AConfig = Field(..., description="Configuration for the A2A client.")
     agent_input_description: str = Field(

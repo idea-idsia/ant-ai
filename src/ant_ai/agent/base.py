@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import asyncio
 from abc import abstractmethod
+from collections.abc import Callable
 from contextlib import aclosing
-from typing import TYPE_CHECKING, Annotated, Any, cast
+from typing import TYPE_CHECKING, Annotated, Any, Self, cast
 
 from pydantic import (
     ConfigDict,
@@ -19,13 +20,16 @@ from ant_ai.agent.extensions import AgentExtensions
 from ant_ai.agent.skill_support import AgentSkills
 from ant_ai.agent.subagent import SubagentTool
 from ant_ai.agent.turn import final_answer, stream_turn
+from ant_ai.core._sync import require_no_loop
 from ant_ai.llm.protocol import ChatLLM
+from ant_ai.tools.builtins.filesystem_tool import FilesystemTool
 from ant_ai.tools.builtins.planning_tool import PlanningTool
 from ant_ai.tools.registry import ToolRegistry
 from ant_ai.tools.tool import Tool
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator
+    from collections.abc import AsyncGenerator, Iterable
+    from pathlib import Path
 
     from pydantic import BaseModel
 
@@ -68,6 +72,12 @@ class BaseAgent(AgentSkills, AgentExtensions):
     _registry: ToolRegistry = PrivateAttr()
     _loop: BaseAgentLoop = PrivateAttr()
     _private_tools: dict[int, Tool] = PrivateAttr(default_factory=dict)
+    # Pydantic validates an agent again when it becomes a field of a model:
+    # building it again would drop the tools added since, and a copy's tools.
+    _built: bool = PrivateAttr(default=False)
+    # Set on a copy whose tools act elsewhere, such as in a sandbox, for the tools
+    # it is given later.
+    _place: Callable[[Tool], list[Tool]] | None = PrivateAttr(default=None)
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
@@ -80,6 +90,8 @@ class BaseAgent(AgentSkills, AgentExtensions):
 
     @model_validator(mode="after")
     def _build(self) -> BaseAgent:
+        if self._built:
+            return self
         # Copies, so the agent's own fields are not changed and a rebuild adds nothing twice.
         # After `_agents_as_tools` the list holds only tools.
         tools: list[Tool] = [
@@ -91,7 +103,9 @@ class BaseAgent(AgentSkills, AgentExtensions):
         for t in tools:
             self._register_tool(t)
         self._load_skills()
+        self._let_read([skill.skill_dir for skill in self._skills])
         self._loop: BaseAgentLoop = self._make_loop()
+        self._built = True
         return self
 
     def _register_tool(self, tool: Tool) -> None:
@@ -99,13 +113,23 @@ class BaseAgent(AgentSkills, AgentExtensions):
         if isinstance(tool, SubagentTool):
             tool = tool._bind(self)
         elif not isinstance(tool, PlanningTool):
-            self._registry.register(tool)
+            for placed in [tool] if self._place is None else self._place(tool):
+                self._registry.register(placed)
             return
         before: set[int] = {id(t) for t in self._registry.tools}
         self._registry.register(tool)
         for t in self._registry.tools:
             if id(t) not in before:
                 self._private_tools[id(t)] = t
+
+    def _let_read(self, directories: Iterable[Path]) -> None:
+        """Let the file tools of this agent read `directories`, such as its skills'."""
+        for tool in self._registry.tools:
+            owner = tool._source
+            if isinstance(owner, FilesystemTool):
+                owner.read_only_dirs = list(
+                    dict.fromkeys([*owner.read_only_dirs, *directories])
+                )
 
     def _delegable_tools(self) -> dict[str, Tool]:
         """The tools a `SubagentTool` can give to a subagent, by name."""
@@ -114,6 +138,24 @@ class BaseAgent(AgentSkills, AgentExtensions):
             for t in self._registry.tools
             if t.name and id(t) not in self._private_tools
         }
+
+    def _with_tools(self, replace: Callable[[Tool], Tool], **update: Any) -> Self:
+        """A copy of this agent with each tool replaced, and the fields in `update`."""
+        copy = self.model_copy(update=update)
+        copy._registry = ToolRegistry()
+        copy._private_tools = {}
+        for tool in self._registry.tools:
+            if isinstance(tool._source, SubagentTool):
+                # Bound to the copy: it gives its subagents the copy's tools.
+                copy._register_tool(tool._source)
+                continue
+            replaced = replace(tool)
+            copy._registry.register(replaced)
+            if id(tool) in self._private_tools:
+                copy._private_tools[id(replaced)] = replaced
+        copy.tools = list(copy._registry.tools)
+        copy._loop = copy._make_loop()
+        return copy
 
     @abstractmethod
     def _make_loop(self) -> BaseAgentLoop:
@@ -254,22 +296,12 @@ class BaseAgent(AgentSkills, AgentExtensions):
         Raises:
             RuntimeError: If called from a thread with an active event loop.
         """
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            return asyncio.run(
-                self.ainvoke(
-                    state,
-                    max_steps=max_steps,
-                    ctx=ctx,
-                    response_schema=response_schema,
-                )
+        require_no_loop("invoke()", "await ainvoke(...)")
+        return asyncio.run(
+            self.ainvoke(
+                state, max_steps=max_steps, ctx=ctx, response_schema=response_schema
             )
-        else:
-            raise RuntimeError(
-                "invoke() cannot be called while an event loop is already running. "
-                "Use `await ainvoke(...)` instead."
-            )
+        )
 
     def as_tool(
         self,

@@ -154,7 +154,7 @@ ACPServer(agent=agent, workflow=workflow).serve_stdio()
 | Guide | What it covers |
 | --- | --- |
 | [Installation](https://idea.idsia.ch/ant-ai/docs/install/) | Extras, installing from source, verifying your setup. |
-| [Single-agent](https://idea.idsia.ch/ant-ai/docs/single-agent/) | Tools, streaming, memory, skills, and visualizing workflows. |
+| [Single-agent](https://idea.idsia.ch/ant-ai/docs/single-agent/) | Tools, streaming, memory, skills, sandboxing, and visualizing workflows. |
 | [Multi-agent](https://idea.idsia.ch/ant-ai/docs/multi-agent/) | Colonies, agent cards, collaboration edges, deployment. |
 | [ACP](https://idea.idsia.ch/ant-ai/docs/acp/) | Serving an agent to an editor, IDE tools, slash commands. |
 | [Architecture](https://idea.idsia.ch/ant-ai/docs/architecture/) | How agents, workflows, and events fit together end-to-end. |

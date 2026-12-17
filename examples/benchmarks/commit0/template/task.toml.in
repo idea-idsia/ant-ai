@@ -1,0 +1,30 @@
+schema_version = "1.4"
+source = "commit0"
+artifacts = [{{ source = "/testbed/{source_dir}", exclude = ["__pycache__", ".git"] }}]
+
+[task]
+name = "commit0/{name}"
+description = "Implement the {name} library so that its tests pass"
+keywords = ["commit0", "python", "library-from-scratch"]
+
+[metadata]
+repository = "{repo}"
+base_commit = "{base_commit}"
+reference_commit = "{reference_commit}"
+specification = "{specification}"
+
+[agent]
+timeout_sec = {agent_timeout}
+
+[verifier]
+timeout_sec = {verifier_timeout}
+environment_mode = "separate"
+
+[environment]
+network_mode = "no-network"
+workdir = "/testbed"
+build_timeout_sec = 1800
+
+[environment.env]
+PATH = "/testbed/.venv/bin:/root/.local/bin:/root/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+VIRTUAL_ENV = "/testbed/.venv"

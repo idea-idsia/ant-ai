@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import ClassVar
+
 from ant_ai.tools.tool import Tool
 
 
@@ -36,3 +38,5 @@ class Memory(Tool):
         (e.g. `ctx.user_id`, to keep each user's memories apart); it is never
         shown to the model.
     """
+
+    part_of_agent: ClassVar[bool] = True

@@ -68,6 +68,7 @@ class ACPCommandDispatcher:
             history=sessions.histories.get(session_id, []),
             agent=sessions.agent(session_id),
             replace_agent=lambda a: sessions.set_agent(session_id, a),
+            running_agent=lambda: sessions.running_agent(session_id),
         )
         try:
             reply = await command.handler(ctx)

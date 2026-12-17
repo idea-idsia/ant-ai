@@ -3,6 +3,8 @@ from ant_ai.tools.tool import (
     MCPStdioServer,
     Tool,
     ToolError,
+    ToolUnavailableError,
+    is_cancelled,
     mcp_tools_from_url,
     tool,
 )
@@ -10,6 +12,8 @@ from ant_ai.tools.tool import (
 __all__ = [
     "Tool",
     "ToolError",
+    "ToolUnavailableError",
+    "is_cancelled",
     "tool",
     "mcp_tools_from_url",
     "MCPStdioServer",

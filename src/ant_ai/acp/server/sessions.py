@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import uuid
 from collections import defaultdict
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
@@ -20,11 +21,15 @@ from acp.schema import (
 )
 from loguru import logger
 
+from ant_ai.sandbox.sessions import SandboxSession
 from ant_ai.tools.tool import MCPStdioServer, mcp_tools_from_url
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncGenerator
+
     from ant_ai.agent.agent import Agent
     from ant_ai.core.message import BaseMessage
+    from ant_ai.sandbox.sessions import SessionSandboxes
     from ant_ai.tools.tool import Tool
 
 McpServer = HttpMcpServer | SseMcpServer | AcpMcpServer | McpServerStdio
@@ -99,25 +104,18 @@ def with_tools(agent: Agent, tools: list[Tool]) -> Agent:
     """Return `agent` extended with `tools`."""
     if not tools:
         return agent
-    # Not model_copy: it skips validators, so the copy would keep
-    # the base agent's registry and loop.
-    extended: Agent = agent.model_validate(
-        {**dict(agent), "tools": [*agent.tools, *tools]}
-    )
-    # Tools added to the base agent with `add_tool` (e.g. by a
-    # colony) are only in its registry, not in `tools`.
-    known = {t.name for t in extended.registry.tools}
-    for tool in agent.registry.tools:
-        if tool.name not in known:
-            extended.add_tool(tool)
+    extended: Agent = agent._with_tools(lambda tool: tool)
+    for tool in tools:
+        extended.add_tool(tool)
     return extended
 
 
 class ACPSessions:
     """The in-memory sessions of an ACP adapter: history, agent, cwd, permissions."""
 
-    def __init__(self, agent: Agent) -> None:
+    def __init__(self, agent: Agent, sandboxes: SessionSandboxes | None = None) -> None:
         self.base_agent: Agent = agent
+        self.sandboxes: SessionSandboxes | None = sandboxes
         self.histories: dict[str, list[BaseMessage]] = {}
         # The agent a session runs: its own agent extended with its MCP tools.
         self.agents: dict[str, Agent] = {}
@@ -132,6 +130,18 @@ class ACPSessions:
 
     def agent(self, session_id: str) -> Agent:
         return self.agents.get(session_id, self.base_agent)
+
+    @asynccontextmanager
+    async def running_agent(self, session_id: str) -> AsyncGenerator[Agent]:
+        """The agent of a session for one turn, its tools in the session's sandbox."""
+        if self.sandboxes is None:
+            yield self.agent(session_id)
+            return
+        session = SandboxSession(id=session_id, cwd=self.cwds.get(session_id))
+        own: Agent = self.own_agents.get(session_id, self.base_agent)
+        async with self.sandboxes.use(session, own) as placed:
+            # The editor's MCP servers stay on the host, where they were started.
+            yield with_tools(placed, self.mcp_tools.get(session_id, []))
 
     def set_agent(self, session_id: str, agent: Agent) -> None:
         self.own_agents[session_id] = agent
@@ -248,6 +258,8 @@ class ACPSessions:
         self.cwds.pop(session_id, None)
         self.updated.pop(session_id, None)
         self.permissions.pop(session_id, None)
+        if self.sandboxes is not None:
+            await self.sandboxes.close(session_id)
 
     async def delete(self, session_id: str) -> DeleteSessionResponse:
         # Sessions live only in memory, so deleting one is the same as closing it.

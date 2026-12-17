@@ -1,8 +1,14 @@
 from __future__ import annotations
 
+import hashlib
+import json
+from collections.abc import AsyncGenerator, Sequence
+from contextlib import asynccontextmanager
+
 from a2a.helpers import new_task_from_user_message
 from a2a.server.agent_execution import AgentExecutor, RequestContext
 from a2a.server.events import EventQueue
+from a2a.server.owner_resolver import resolve_user_scope
 from a2a.server.tasks import TaskUpdater
 from a2a.types import Task
 from a2a.utils.errors import InvalidParamsError, TaskNotFoundError
@@ -15,6 +21,7 @@ from ant_ai.agent.agent import Agent
 from ant_ai.core.events import BaseEvent
 from ant_ai.core.message import BaseMessage
 from ant_ai.core.types import InvocationContext, State
+from ant_ai.sandbox.sessions import SandboxSession, SessionSandboxes
 from ant_ai.workflow.workflow import Workflow
 
 
@@ -32,6 +39,8 @@ class A2AExecutor(AgentExecutor):
         *,
         stream_artifacts: bool = True,
         context_class: type[InvocationContext] = InvocationContext,
+        sandboxes: SessionSandboxes | None = None,
+        added_tools: Sequence[str] = (),
     ):
         """Initialize the A2AExecutor. A2AExecutor is a subclass of AgentExecutor. The AgentExecutor is the a2a-sdk class
         that is responsible for processing the request made to the agent.
@@ -43,10 +52,14 @@ class A2AExecutor(AgentExecutor):
                 artifact-update chunks. See `EventToA2A`.
             context_class: The `InvocationContext` (sub)class built for each
                 request from the message metadata via `from_metadata`.
+            sandboxes: Runs the agent's tools in a sandbox per conversation.
+            added_tools: Names of tools that stay on the host even so.
         """
         self.workflow: Workflow = workflow
         self.agent: Agent = agent
         self.context_class: type[InvocationContext] = context_class
+        self._sandboxes: SessionSandboxes | None = sandboxes
+        self._added_tools: Sequence[str] = added_tools
         self._translator: EventToA2A = EventToA2A(stream_artifacts=stream_artifacts)
         self._history: HistoryBuilder = HistoryBuilder()
 
@@ -114,13 +127,40 @@ class A2AExecutor(AgentExecutor):
             related_tasks, context.get_user_input()
         )
         state: State = self.workflow.create_state(messages=history)
-        await forward_events(
-            self.workflow.stream(agent=self.agent, ctx=ctx, state=state),
-            session_id=ctx.session_id,
-            state=state,
-            updater=updater,
-            apply=self.process_event,
-        )
+        async with self._agent_for(context, task) as agent:
+            await forward_events(
+                self.workflow.stream(agent=agent, ctx=ctx, state=state),
+                session_id=ctx.session_id,
+                state=state,
+                updater=updater,
+                apply=self.process_event,
+            )
+
+    @asynccontextmanager
+    async def _agent_for(
+        self, context: RequestContext, task: Task
+    ) -> AsyncGenerator[Agent]:
+        if self._sandboxes is None:
+            yield self.agent
+            return
+        session = _sandbox_session(context, task.context_id)
+        async with self._sandboxes.use(
+            session, self.agent, host_tools=self._added_tools
+        ) as agent:
+            yield agent
 
     async def process_event(self, event: BaseEvent, updater: TaskUpdater) -> None:
         await self._translator.apply(event=event, updater=updater)
+
+
+def _sandbox_session(context: RequestContext, context_id: str) -> SandboxSession:
+    """The conversation, kept apart by caller as in the task store.
+
+    The caller chooses `context_id`, so the ID is a digest: no caller can name the
+    session of another one, or a path.
+    """
+    owner = resolve_user_scope(context.call_context)
+    key = json.dumps([owner, context_id]).encode()
+    return SandboxSession(
+        id=hashlib.sha256(key).hexdigest()[:32], user_id=owner or None
+    )

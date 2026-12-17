@@ -757,7 +757,7 @@ def _agent_workflow() -> Workflow:
     ("built_with", "added", "session_tools"),
     [
         ([base_tool], [], ["base_tool", "mcp_tool"]),
-        ([], [runtime_tool], ["mcp_tool", "runtime_tool"]),
+        ([], [runtime_tool], ["runtime_tool", "mcp_tool"]),
     ],
     ids=["constructor-tools", "add_tool-tools"],
 )
