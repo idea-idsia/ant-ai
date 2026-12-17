@@ -14,6 +14,12 @@ class TokenUsage(BaseModel):
         """Tokens in the conversation after this call: the prompt and the reply."""
         return self.input_tokens + self.output_tokens
 
+    def __add__(self, other: TokenUsage) -> TokenUsage:
+        return TokenUsage(
+            input_tokens=self.input_tokens + other.input_tokens,
+            output_tokens=self.output_tokens + other.output_tokens,
+        )
+
 
 class ChatLLMResponse(BaseModel):
     """Response from a chat-based LLM. It follows a OpenAI-like structure."""

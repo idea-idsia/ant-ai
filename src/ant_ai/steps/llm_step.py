@@ -89,7 +89,7 @@ class LLMStep(BaseModel):
 
             usage: TokenUsage | None = response.usage
             if usage is not None:
-                update_payload["usage"] = usage.model_dump()
+                update_payload["usage"] = usage
 
             span.update(**update_payload)
 
@@ -130,7 +130,7 @@ class LLMStep(BaseModel):
                 "metadata": {"tool_call_count": len(tool_calls)},
             }
             if response.usage is not None:
-                update_payload["usage"] = response.usage.model_dump()
+                update_payload["usage"] = response.usage
             span.update(**update_payload)
 
         for item in response_items(

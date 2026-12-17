@@ -17,6 +17,12 @@ def test_context_window_defaults_to_none():
     assert _NoOverridesLLM().context_window is None
 
 
+def test_a_backend_can_set_its_context_window():
+    llm = _NoOverridesLLM()
+    llm.context_window = 8_000
+    assert llm.context_window == 8_000
+
+
 async def test_stream_default_replays_ainvoke_as_one_chunk():
     llm = ScriptedLLM(answer("hello", reasoning="thinking"))
     chunks = [c async for c in llm.stream(PROMPT)]

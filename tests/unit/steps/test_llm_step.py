@@ -14,8 +14,10 @@ from ant_ai.core.message import Message, MessageChunk
 from ant_ai.core.response import ChatLLMStreamChunk, TokenUsage
 from ant_ai.core.result import StepResult, TransitionAction
 from ant_ai.core.types import InvocationContext, State
+from ant_ai.observer import obs
 from ant_ai.steps.llm_step import LLMStep
 from tests.fakes import ScriptedLLM, answer, call, tool_call
+from tests.unit.observer.support import RecordingSink
 
 SYSTEM = Message(role="system", content="sys")
 TOOLS = [{"type": "function", "function": {"name": "my_tool", "parameters": {}}}]
@@ -193,9 +195,7 @@ async def test_streaming_splits_whole_calls_a_provider_sends_under_one_index():
 
 
 class KnownWindowLLM(ScriptedLLM):
-    @property
-    def context_window(self) -> int:
-        return 128_000
+    context_window = 128_000
 
 
 @pytest.mark.parametrize("streamed", [False, True], ids=["run", "stream"])
@@ -241,6 +241,22 @@ async def test_a_backend_without_context_window_still_reports_usage(streamed):
     event = next(i for i in out if isinstance(i, ToolCallingEvent))
     assert event.usage == TokenUsage(input_tokens=1200, output_tokens=30)
     assert event.context_window is None
+
+
+@pytest.mark.parametrize("streamed", [False, True], ids=["run", "stream"])
+async def test_the_generation_span_records_the_usage(streamed):
+    reply = answer("hi", usage=TokenUsage(input_tokens=1200, output_tokens=30))
+    sink = RecordingSink()
+    obs.configure(sink)
+    try:
+        await items(
+            LLMStep(llm=ScriptedLLM(reply), system_message=SYSTEM), streamed=streamed
+        )
+    finally:
+        obs.configure(None)
+
+    [fields] = [c[1] for c in sink.calls if c[0] == "update"]
+    assert fields["usage"] == TokenUsage(input_tokens=1200, output_tokens=30)
 
 
 async def test_without_reported_usage_the_event_has_none():

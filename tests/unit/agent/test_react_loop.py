@@ -80,9 +80,7 @@ class Critic(AgentHook):
 
 
 class KnownWindowLLM(ScriptedLLM):
-    @property
-    def context_window(self) -> int:
-        return 1_000
+    context_window = 1_000
 
 
 @pytest.mark.parametrize("hooks", [[], [Critic()]], ids=["streaming", "buffered"])

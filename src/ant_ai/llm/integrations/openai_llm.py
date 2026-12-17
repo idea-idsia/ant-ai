@@ -128,7 +128,7 @@ class OpenAIChat(ChatLLM):
         context_window: int | None = None,
     ) -> None:
         self.model: str = model
-        self._context_window: int | None = context_window
+        self.context_window: int | None = context_window
         self.api_key: str | None = (
             api_key if api_key is not None else os.getenv("OPENAI_API_KEY")
         )
@@ -137,10 +137,6 @@ class OpenAIChat(ChatLLM):
         )
         self.client = OpenAI(api_key=self.api_key, base_url=self.api_base)
         self.async_client = AsyncOpenAI(api_key=self.api_key, base_url=self.api_base)
-
-    @property
-    def context_window(self) -> int | None:
-        return self._context_window
 
     @staticmethod
     def _to_openai_messages(

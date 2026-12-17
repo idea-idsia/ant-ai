@@ -27,6 +27,7 @@ from ant_ai.core.events import (
     event_to_message,
 )
 from ant_ai.core.message import Message
+from ant_ai.core.response import TokenUsage
 
 if TYPE_CHECKING:
     from acp.interfaces import Client
@@ -107,19 +108,16 @@ class ACPTurnRunner:
         # included), so a turn that stopped on a clarification still holds the
         # question when the user's reply arrives as the next prompt.
         turn: list[BaseMessage] = [Message(role="user", content=text)]
-        input_tokens = output_tokens = 0
-        has_usage = False
+        used: TokenUsage | None = None
 
         async def run() -> PromptResponse:
-            nonlocal input_tokens, output_tokens, has_usage
+            nonlocal used
             async for event in self._workflow.stream(agent=agent, ctx=ctx, state=state):
                 if (
                     isinstance(event, (ToolCallingEvent, FinalAnswerEvent))
-                    and (usage := event.usage) is not None
+                    and event.usage is not None
                 ):
-                    input_tokens += usage.input_tokens
-                    output_tokens += usage.output_tokens
-                    has_usage = True
+                    used = event.usage if used is None else used + event.usage
                 if client:
                     await self._translator.apply(event, client, session_id)
                 if (message := event_to_message(event)) is not None:
@@ -130,11 +128,11 @@ class ACPTurnRunner:
             return PromptResponse(stop_reason="end_turn")
 
         response = await self.cancellable(session_id, run())
-        if has_usage:
+        if used is not None:
             response.usage = Usage(
-                input_tokens=input_tokens,
-                output_tokens=output_tokens,
-                total_tokens=input_tokens + output_tokens,
+                input_tokens=used.input_tokens,
+                output_tokens=used.output_tokens,
+                total_tokens=used.total_tokens,
             )
         return response
 

@@ -8,7 +8,7 @@ The [Agent Client Protocol](https://agentclientprotocol.com/) (ACP) is how code 
 
 [`ACPServer`][ant_ai.acp.server.server.ACPServer] serves an [`Agent`][ant_ai.agent.agent.Agent] and its [`Workflow`][ant_ai.workflow.workflow.Workflow] over the protocol. The agent itself needs no changes: the workflow that answers `agent.stream()` also answers a prompt typed in the editor.
 
-When models report token counts, ACP prompt responses include the accumulated input, output, and total tokens for that turn.
+When models report token counts, ACP prompt responses include the accumulated input, output, and total tokens for that turn. Calls made by sub-agents are not included.
 
 ## Core concepts
 

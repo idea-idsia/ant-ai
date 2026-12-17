@@ -16,11 +16,11 @@ class ChatLLM(Protocol):
     """Interface for a language model that generates chat responses.
 
     Every backend is constructed as `Backend(model, *, api_key=None,
-    api_base=None, context_window=None)` and exposes the first three as
-    attributes. A caller can therefore
-    point any backend at its own deployment (a vLLM server, a proxy, …) without
-    knowing which one it holds, and keep the secret under its own name instead
-    of the one the provider's SDK reads from the environment.
+    api_base=None, context_window=None)` and exposes the four as attributes. A
+    caller can therefore point any backend at its own deployment (a vLLM server,
+    a proxy, …) without knowing which one it holds, and keep the secret under
+    its own name instead of the one the provider's SDK reads from the
+    environment.
 
     Attributes:
         model: Model identifier in the backend's own naming scheme.
@@ -32,11 +32,7 @@ class ChatLLM(Protocol):
     model: str
     api_key: str | None
     api_base: str | None
-
-    @property
-    def context_window(self) -> int | None:
-        """Maximum input tokens, when known."""
-        return None
+    context_window: int | None = None
 
     def invoke(
         self,

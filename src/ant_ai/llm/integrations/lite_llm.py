@@ -146,7 +146,11 @@ class LiteLLMChat(ChatLLM):
         context_window: int | None = None,
     ) -> None:
         self.model: str = model
-        self._context_window: int | None = context_window
+        self.context_window: int | None = (
+            context_window
+            if context_window is not None
+            else _registry_context_window(model)
+        )
         self.api_key: str | None = (
             api_key if api_key is not None else os.getenv("LITELLM_API_KEY")
         )
@@ -154,12 +158,6 @@ class LiteLLMChat(ChatLLM):
             api_base if api_base is not None else os.getenv("LITELLM_API_BASE")
         )
         self.default_params: dict = {}
-
-    @property
-    def context_window(self) -> int | None:
-        if self._context_window is not None:
-            return self._context_window
-        return _registry_context_window(self.model)
 
     @staticmethod
     def _to_litellm_messages(messages: list[BaseMessage]) -> list[dict[str, str]]:
