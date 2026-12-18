@@ -54,7 +54,7 @@ ant = "ant_ai.cli:main"
 [project.optional-dependencies]
 cli = [
     "prompt-toolkit>=3.0.50",
-    "rich>=14.0",
+    "rich>=14.3",
     "textual>=8.2",
 ]
 datafog = ["datafog>=4.9.0"]
@@ -65,7 +65,7 @@ openai = ["openai>=2.54.0"]
 viz = ["graphviz>=0.21"]
 all = [
     "prompt-toolkit>=3.0.50",
-    "rich>=14.0",
+    "rich>=14.3",
     "textual>=8.2",
     "datafog>=4.9.0",
     "guardrails-ai>=0.11.0",
