@@ -11,11 +11,13 @@ from ant_ai.core.events import (
     ToolCallingEvent,
 )
 from ant_ai.core.message import Message, MessageChunk
-from ant_ai.core.response import ChatLLMStreamChunk
+from ant_ai.core.response import ChatLLMStreamChunk, TokenUsage
 from ant_ai.core.result import StepResult, TransitionAction
 from ant_ai.core.types import InvocationContext, State
+from ant_ai.observer import obs
 from ant_ai.steps.llm_step import LLMStep
 from tests.fakes import ScriptedLLM, answer, call, tool_call
+from tests.unit.observer.support import RecordingSink
 
 SYSTEM = Message(role="system", content="sys")
 TOOLS = [{"type": "function", "function": {"name": "my_tool", "parameters": {}}}]
@@ -190,3 +192,94 @@ async def test_streaming_splits_whole_calls_a_provider_sends_under_one_index():
         tool_call("tool_a", "{}", "call-0"),
         tool_call("tool_b", "{}", "call-1"),
     )
+
+
+class KnownWindowLLM(ScriptedLLM):
+    context_window = 128_000
+
+
+@pytest.mark.parametrize("streamed", [False, True], ids=["run", "stream"])
+@pytest.mark.parametrize("backend", [KnownWindowLLM, ScriptedLLM])
+async def test_tool_call_event_carries_usage_and_context_window(streamed, backend):
+    response = call("my_tool")
+    response.usage = TokenUsage(input_tokens=1200, output_tokens=30)
+    llm = backend(response)
+
+    out = await items(LLMStep(llm=llm, system_message=SYSTEM), streamed=streamed)
+
+    event = next(i for i in out if isinstance(i, ToolCallingEvent))
+    assert event.usage == TokenUsage(input_tokens=1200, output_tokens=30)
+    assert event.usage.total_tokens == 1230
+    assert event.context_window == llm.context_window
+
+
+class StructuralLLM:
+    """A backend that matches `ChatLLM` without inheriting from it."""
+
+    model = "structural"
+    api_key = None
+    api_base = None
+
+    def __init__(self, *replies) -> None:
+        self._inner = ScriptedLLM(*replies)
+
+    async def ainvoke(self, messages, **kwargs):
+        return await self._inner.ainvoke(messages, **kwargs)
+
+    def stream(self, messages, **kwargs):
+        return self._inner.stream(messages, **kwargs)
+
+
+@pytest.mark.parametrize("streamed", [False, True], ids=["run", "stream"])
+async def test_a_backend_without_context_window_still_reports_usage(streamed):
+    response = call("my_tool")
+    response.usage = TokenUsage(input_tokens=1200, output_tokens=30)
+    step = LLMStep(llm=StructuralLLM(response), system_message=SYSTEM)
+
+    out = await items(step, streamed=streamed)
+
+    event = next(i for i in out if isinstance(i, ToolCallingEvent))
+    assert event.usage == TokenUsage(input_tokens=1200, output_tokens=30)
+    assert event.context_window is None
+
+
+@pytest.mark.parametrize("streamed", [False, True], ids=["run", "stream"])
+async def test_the_generation_span_records_the_usage(streamed):
+    reply = answer("hi", usage=TokenUsage(input_tokens=1200, output_tokens=30))
+    sink = RecordingSink()
+    obs.configure(sink)
+    try:
+        await items(
+            LLMStep(llm=ScriptedLLM(reply), system_message=SYSTEM), streamed=streamed
+        )
+    finally:
+        obs.configure(None)
+
+    [fields] = [c[1] for c in sink.calls if c[0] == "update"]
+    assert fields["usage"] == TokenUsage(input_tokens=1200, output_tokens=30)
+
+
+async def test_without_reported_usage_the_event_has_none():
+    step = LLMStep(llm=ScriptedLLM("hi"), system_message=SYSTEM)
+
+    out = await items(step)
+
+    assert next(i for i in out if isinstance(i, FinalAnswerEvent)).usage is None
+
+
+async def test_a_streamed_answer_carries_the_usage_of_its_last_chunk():
+    chunks = [
+        text("Hello"),
+        ChatLLMStreamChunk(
+            delta=MessageChunk(role="assistant", delta=""),
+            usage=TokenUsage(input_tokens=50, output_tokens=1),
+        ),
+    ]
+    step = LLMStep(llm=ChunkedLLM(chunks), system_message=SYSTEM)
+
+    out = await items(step, streamed=True)
+
+    final = next(i for i in out if isinstance(i, FinalAnswerEvent))
+    assert final.content == "Hello"
+    assert final.usage == TokenUsage(input_tokens=50, output_tokens=1)
+    assert [i.delta for i in out if isinstance(i, ContentDeltaEvent)] == ["Hello"]

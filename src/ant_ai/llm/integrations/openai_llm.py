@@ -1,5 +1,5 @@
 import os
-from collections.abc import AsyncIterator, Generator
+from collections.abc import AsyncIterator, Generator, Iterator
 from contextlib import contextmanager
 from typing import Any, cast
 
@@ -9,10 +9,24 @@ from openai.types.chat import ChatCompletion, ChatCompletionMessageParam
 from pydantic import BaseModel
 
 from ant_ai.core.message import BaseMessage, Message, MessageChunk, ToolFunction
-from ant_ai.core.response import ChatLLMResponse, ChatLLMStreamChunk, ToolCall
+from ant_ai.core.response import (
+    ChatLLMResponse,
+    ChatLLMStreamChunk,
+    TokenUsage,
+    ToolCall,
+)
 from ant_ai.core.types import InvocationContext
 from ant_ai.llm.exceptions import ContextWindowExceededError
 from ant_ai.llm.protocol import ChatLLM
+
+
+def _token_usage(usage: Any) -> TokenUsage | None:
+    """The usage of an OpenAI-shaped response, in the library's own type."""
+    if usage is None or usage.prompt_tokens is None or usage.completion_tokens is None:
+        return None
+    return TokenUsage(
+        input_tokens=usage.prompt_tokens, output_tokens=usage.completion_tokens
+    )
 
 
 def _drop_none(**kwargs) -> dict[str, Any]:
@@ -55,9 +69,28 @@ def _to_chatllm_response(response: ChatCompletion) -> ChatLLMResponse:
     return ChatLLMResponse(
         message=Message(role="assistant", content=message.content or ""),
         tool_calls=tool_calls,
-        usage=response.usage.model_dump() if response.usage else None,
+        usage=_token_usage(response.usage),
         reasoning=getattr(message, "reasoning_content", None) or None,
     )
+
+
+def _delta_chunks(choice_delta: Any) -> Iterator[ChatLLMStreamChunk]:
+    """The text and tool-call fragments of one streamed delta."""
+    if choice_delta.content:
+        yield ChatLLMStreamChunk(
+            delta=MessageChunk(role="assistant", delta=choice_delta.content)
+        )
+
+    for tc in getattr(choice_delta, "tool_calls", None) or []:
+        yield ChatLLMStreamChunk(
+            delta=MessageChunk(role="assistant", delta=""),
+            tool_calls={
+                "index": tc.index,
+                "id": tc.id,
+                "name": getattr(tc.function, "name", None),
+                "arguments": getattr(tc.function, "arguments", None) or "",
+            },
+        )
 
 
 @contextmanager
@@ -82,6 +115,8 @@ class OpenAIChat(ChatLLM):
         api_base: Endpoint URL, for any OpenAI-compatible server (vLLM, a
             proxy, …). Falls back to `OPENAI_BASE_URL`, then to the SDK's
             default of `https://api.openai.com/v1`.
+        context_window: Maximum input tokens of the model, when known. Left
+            unknown by default: the SDK has no registry of model sizes.
     """
 
     def __init__(
@@ -90,8 +125,10 @@ class OpenAIChat(ChatLLM):
         *,
         api_key: str | None = None,
         api_base: str | None = None,
+        context_window: int | None = None,
     ) -> None:
         self.model: str = model
+        self.context_window: int | None = context_window
         self.api_key: str | None = (
             api_key if api_key is not None else os.getenv("OPENAI_API_KEY")
         )
@@ -169,30 +206,23 @@ class OpenAIChat(ChatLLM):
                     model=self.model,
                     messages=openai_messages,
                     stream=True,
+                    stream_options={"include_usage": True},
                     **_drop_none(
                         tools=tools,
                         response_format=_to_response_format(response_format),
                     ),
                 )
 
+                usage = None
                 async for chunk in stream:
-                    choice_delta = chunk.choices[0].delta
-                    delta = choice_delta.content
-                    if delta:
-                        yield ChatLLMStreamChunk(
-                            delta=MessageChunk(role="assistant", delta=delta)
-                        )
-
-                    for tc in getattr(choice_delta, "tool_calls", None) or []:
-                        yield ChatLLMStreamChunk(
-                            delta=MessageChunk(role="assistant", delta=""),
-                            tool_calls={
-                                "index": tc.index,
-                                "id": tc.id,
-                                "name": getattr(tc.function, "name", None),
-                                "arguments": getattr(tc.function, "arguments", None)
-                                or "",
-                            },
-                        )
+                    if chunk.choices:
+                        for item in _delta_chunks(chunk.choices[0].delta):
+                            yield item
+                    usage = _token_usage(chunk.usage) or usage
+                if usage is not None:
+                    yield ChatLLMStreamChunk(
+                        delta=MessageChunk(role="assistant", delta=""),
+                        usage=usage,
+                    )
 
         return gen()

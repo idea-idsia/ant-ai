@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 from opentelemetry.trace import StatusCode
 
+from ant_ai.core.response import TokenUsage
 from ant_ai.observer.integrations.otel import OTelSink
 
 
@@ -18,6 +19,17 @@ async def test_span_records_its_attributes_and_updates(tracer, exporter):
         "tool_calls": "1",
     }
     assert recorded.status.status_code is StatusCode.UNSET
+
+
+async def test_token_usage_is_recorded_as_integers(tracer, exporter):
+    async with OTelSink(tracer).span("llm") as span:
+        span.update(usage=TokenUsage(input_tokens=5, output_tokens=7))
+
+    [recorded] = exporter.get_finished_spans()
+    assert dict(recorded.attributes) == {
+        "gen_ai.usage.input_tokens": 5,
+        "gen_ai.usage.output_tokens": 7,
+    }
 
 
 async def test_error_level_update_sets_the_span_status(tracer, exporter):

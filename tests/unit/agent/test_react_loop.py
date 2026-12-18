@@ -9,9 +9,11 @@ from ant_ai.core.events import (
     ContentDeltaEvent,
     FinalAnswerEvent,
     MaxStepsReachedEvent,
+    ToolCallingEvent,
 )
 from ant_ai.core.exceptions import HookBlockedError, HookMaxRetriesError
 from ant_ai.core.message import Message
+from ant_ai.core.response import TokenUsage
 from ant_ai.core.result import (
     ClarificationNeededOutput,
     LLMOutput,
@@ -28,7 +30,7 @@ from ant_ai.hooks import (
     PostModelRetry,
 )
 from ant_ai.tools.tool import tool
-from tests.fakes import ScriptedLLM, call
+from tests.fakes import ScriptedLLM, answer, call
 
 
 @tool
@@ -75,6 +77,36 @@ class Critic(AgentHook):
             return PostModelPass(result=result)
         self.critiques += 1
         return PostModelRetry(reason=f"critique-{self.critiques}")
+
+
+class KnownWindowLLM(ScriptedLLM):
+    context_window = 1_000
+
+
+@pytest.mark.parametrize("hooks", [[], [Critic()]], ids=["streaming", "buffered"])
+async def test_usage_reaches_the_tool_call_and_final_answer_once(hooks):
+    tool_reply = call("spin", {}).model_copy(
+        update={"usage": TokenUsage(input_tokens=900, output_tokens=40)},
+    )
+    final_reply = answer("done", usage=TokenUsage(input_tokens=980, output_tokens=12))
+    lead = Agent(
+        name="a",
+        system_prompt="sys",
+        llm=KnownWindowLLM(tool_reply, final_reply),
+        tools=[spin],
+        hooks=hooks,
+    )
+
+    events = await run(lead)
+
+    assert [
+        (type(e), e.usage, e.context_window)
+        for e in events
+        if isinstance(e, (ToolCallingEvent, FinalAnswerEvent))
+    ] == [
+        (ToolCallingEvent, TokenUsage(input_tokens=900, output_tokens=40), 1_000),
+        (FinalAnswerEvent, TokenUsage(input_tokens=980, output_tokens=12), 1_000),
+    ]
 
 
 async def test_running_out_of_steps_ends_with_max_steps_and_no_answer():

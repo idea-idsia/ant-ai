@@ -7,8 +7,10 @@ from typing import TYPE_CHECKING, Any
 from acp.schema import (
     EmbeddedResourceContentBlock,
     PromptResponse,
+    StopReason,
     TextContentBlock,
     TextResourceContents,
+    Usage,
 )
 from loguru import logger
 
@@ -20,8 +22,14 @@ from ant_ai.acp.tools import (
     _acp_permissions,
     _acp_session_id,
 )
-from ant_ai.core.events import event_to_message
+from ant_ai.core.events import (
+    FinalAnswerEvent,
+    MaxStepsReachedEvent,
+    ToolCallingEvent,
+    event_to_message,
+)
 from ant_ai.core.message import Message
+from ant_ai.core.response import TokenUsage
 
 if TYPE_CHECKING:
     from acp.interfaces import Client
@@ -102,9 +110,19 @@ class ACPTurnRunner:
         # included), so a turn that stopped on a clarification still holds the
         # question when the user's reply arrives as the next prompt.
         turn: list[BaseMessage] = [Message(role="user", content=text)]
+        used: TokenUsage | None = None
 
         async def run() -> PromptResponse:
+            nonlocal used
+            stop_reason: StopReason = "end_turn"
             async for event in self._workflow.stream(agent=agent, ctx=ctx, state=state):
+                if isinstance(event, MaxStepsReachedEvent):
+                    stop_reason = "max_turn_requests"
+                if (
+                    isinstance(event, (ToolCallingEvent, FinalAnswerEvent))
+                    and event.usage is not None
+                ):
+                    used = event.usage if used is None else used + event.usage
                 if client:
                     await self._translator.apply(event, client, session_id)
                 if (message := event_to_message(event)) is not None:
@@ -112,9 +130,16 @@ class ACPTurnRunner:
             if session_id in sessions.histories:
                 sessions.histories[session_id].extend(turn)
                 sessions.touch(session_id)
-            return PromptResponse(stop_reason="end_turn")
+            return PromptResponse(stop_reason=stop_reason)
 
-        return await self.cancellable(session_id, run())
+        response = await self.cancellable(session_id, run())
+        if used is not None:
+            response.usage = Usage(
+                input_tokens=used.input_tokens,
+                output_tokens=used.output_tokens,
+                total_tokens=used.total_tokens,
+            )
+        return response
 
     async def cancellable(
         self, session_id: str, work: Coroutine[Any, Any, PromptResponse]

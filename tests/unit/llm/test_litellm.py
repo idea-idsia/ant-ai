@@ -94,3 +94,15 @@ def test_credentials(
     backend = install_litellm(monkeypatch, LiteLLMChat("m", **ctor))
     backend.llm.invoke(MESSAGES)
     assert (backend.sent[0]["api_key"], backend.sent[0]["api_base"]) == expected
+
+
+@pytest.mark.parametrize(
+    ("model", "expected"),
+    [("gpt-4o-mini", 128_000), ("no-such-provider/no-such-model", None)],
+)
+def test_context_window_uses_the_litellm_registry(model: str, expected: int | None):
+    assert LiteLLMChat(model).context_window == expected
+
+
+def test_context_window_given_wins_over_the_registry():
+    assert LiteLLMChat("gpt-4o-mini", context_window=32_000).context_window == 32_000

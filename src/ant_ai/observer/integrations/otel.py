@@ -3,6 +3,8 @@ from __future__ import annotations
 from contextlib import asynccontextmanager, contextmanager
 from typing import Any
 
+from ant_ai.core.response import TokenUsage
+
 
 class _OTelSpan:
     """The handle `OTelSink.span` yields."""
@@ -15,6 +17,12 @@ class _OTelSpan:
         from opentelemetry.trace import StatusCode
 
         try:
+            usage = fields.pop("usage", None)
+            if isinstance(usage, TokenUsage):
+                self.span.set_attribute("gen_ai.usage.input_tokens", usage.input_tokens)
+                self.span.set_attribute(
+                    "gen_ai.usage.output_tokens", usage.output_tokens
+                )
             for k, v in fields.items():
                 if v is not None:
                     self.span.set_attribute(k, str(v))

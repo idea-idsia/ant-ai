@@ -4,6 +4,7 @@ from contextlib import contextmanager
 
 import pytest
 
+from ant_ai.core.response import TokenUsage
 from ant_ai.observer import obs
 from ant_ai.observer.integrations.langfuse import LangfuseSink
 from tests.unit.observer.support import FakeLangfuse
@@ -145,6 +146,16 @@ async def test_span_creates_a_typed_observation(lf, name, attrs, as_type, start)
     )
     assert observation.updates == [{"output": "out"}]
     assert observation.ended
+
+
+async def test_token_usage_is_recorded_as_usage_details(lf: FakeLangfuse):
+    async with obs.span("llm") as span:
+        span.update(output="hi", usage=TokenUsage(input_tokens=5, output_tokens=7))
+
+    [generation] = lf.observations
+    assert generation.updates == [
+        {"output": "hi", "usage_details": {"input": 5, "output": 7}}
+    ]
 
 
 async def test_failing_span_is_marked_as_error_and_reraises(lf: FakeLangfuse):

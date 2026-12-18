@@ -3,6 +3,24 @@ from pydantic import BaseModel, Field
 from ant_ai.core.message import Message, MessageChunk, ToolCall
 
 
+class TokenUsage(BaseModel):
+    """The tokens of one model call, in the same shape for every backend."""
+
+    input_tokens: int = Field(description="Tokens of the prompt sent to the model.")
+    output_tokens: int = Field(description="Tokens the model generated.")
+
+    @property
+    def total_tokens(self) -> int:
+        """Tokens in the conversation after this call: the prompt and the reply."""
+        return self.input_tokens + self.output_tokens
+
+    def __add__(self, other: TokenUsage) -> TokenUsage:
+        return TokenUsage(
+            input_tokens=self.input_tokens + other.input_tokens,
+            output_tokens=self.output_tokens + other.output_tokens,
+        )
+
+
 class ChatLLMResponse(BaseModel):
     """Response from a chat-based LLM. It follows a OpenAI-like structure."""
 
@@ -17,9 +35,9 @@ class ChatLLMResponse(BaseModel):
         default=None,
         description="The reason the model stopped generating (e.g. 'stop', 'tool_calls').",
     )
-    usage: dict | None = Field(
+    usage: TokenUsage | None = Field(
         default=None,
-        description="Token usage statistics reported by the model.",
+        description="Tokens of the call, when the model reports them.",
     )
     reasoning: str | None = Field(
         default=None,
@@ -40,4 +58,8 @@ class ChatLLMStreamChunk(BaseModel):
     tool_calls: dict | None = Field(
         default=None,
         description="Partial tool call data streamed incrementally alongside the delta.",
+    )
+    usage: TokenUsage | None = Field(
+        default=None,
+        description="Tokens of the whole response, on the chunk that reports them (usually the last).",
     )

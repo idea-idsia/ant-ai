@@ -145,8 +145,8 @@ class _FakeMessage:
 
 
 class _FakeUsage:
-    def model_dump(self) -> dict:
-        return {"in_tokens": 1, "out_tokens": 1}
+    prompt_tokens = 1
+    completion_tokens = 1
 
 
 def _completion(content: str, tool_calls: list) -> SimpleNamespace:

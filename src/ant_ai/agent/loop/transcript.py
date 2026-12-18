@@ -34,13 +34,17 @@ def record_answer(state: State, content: str) -> None:
 
 
 def final_answer_event(
-    content: str, loop_step: int, stream_id: str | None
+    content: str, loop_step: int, answer: FinalAnswerEvent | None
 ) -> FinalAnswerEvent:
-    """The `FinalAnswerEvent` of an answer given at `loop_step`."""
-    return FinalAnswerEvent(
-        origin=EventOrigin(layer="agent", run_step=loop_step),
-        content=content,
-        stream_id=stream_id,
+    """The `FinalAnswerEvent` of an answer given at `loop_step`.
+
+    `answer` is the event of the model call that wrote it, if there was one.
+    """
+    return (answer or FinalAnswerEvent()).model_copy(
+        update={
+            "origin": EventOrigin(layer="agent", run_step=loop_step),
+            "content": content,
+        }
     )
 
 

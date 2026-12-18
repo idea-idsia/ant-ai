@@ -31,7 +31,7 @@ from ant_ai.core.message import (
     ToolFunction,
     sanitize_messages,
 )
-from ant_ai.core.response import ChatLLMResponse, ChatLLMStreamChunk
+from ant_ai.core.response import ChatLLMResponse, ChatLLMStreamChunk, TokenUsage
 from ant_ai.core.result import (
     ClarificationNeededOutput,
     LLMOutput,
@@ -82,6 +82,7 @@ __all__ = [
     # response
     "ChatLLMResponse",
     "ChatLLMStreamChunk",
+    "TokenUsage",
     # result
     "TransitionAction",
     "Transition",

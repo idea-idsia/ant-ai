@@ -9,6 +9,8 @@ from langfuse import propagate_attributes
 from opentelemetry import context as _otel_context
 from opentelemetry.propagate import extract as _otel_extract, inject as _otel_inject
 
+from ant_ai.core.response import TokenUsage
+
 # Workflow-level observation and its context managers (kept across event callbacks)
 _workflow_obs: ContextVar[Any | None] = ContextVar("lf_workflow_obs", default=None)  # noqa: B039
 _workflow_cm: ContextVar[Any | None] = ContextVar("lf_workflow_cm", default=None)  # noqa: B039
@@ -59,6 +61,23 @@ def _split_attrs(attrs: dict[str, Any]) -> dict[str, Any]:
     return native
 
 
+class _LangfuseSpan:
+    """The handle `LangfuseSink.span` yields."""
+
+    def __init__(self, observation: Any) -> None:
+        self.observation = observation
+
+    def update(self, **fields: Any) -> None:
+        """Update the observation, with the token usage under Langfuse's own names."""
+        usage = fields.pop("usage", None)
+        if isinstance(usage, TokenUsage):
+            fields["usage_details"] = {
+                "input": usage.input_tokens,
+                "output": usage.output_tokens,
+            }
+        self.observation.update(**fields)
+
+
 class LangfuseSink:
     """
     Sends workflow and agent telemetry to Langfuse v4.
@@ -101,7 +120,7 @@ class LangfuseSink:
             name=name, as_type=as_type, **kwargs
         ) as obs:
             try:
-                yield obs
+                yield _LangfuseSpan(obs)
             except BaseException as exc:
                 with suppress(Exception):
                     obs.update(level="ERROR", status_message=str(exc))

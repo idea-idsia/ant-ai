@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import os
-from collections.abc import AsyncIterator, Generator
+from collections.abc import AsyncIterator, Generator, Iterator
 from contextlib import contextmanager
-from typing import cast
+from functools import cache
+from typing import Any, cast
 
 import litellm
 from litellm import CustomStreamWrapper, ModelResponse, acompletion, completion
@@ -16,10 +17,32 @@ from loguru import logger
 from pydantic import BaseModel
 
 from ant_ai.core.message import BaseMessage, Message, MessageChunk, ToolFunction
-from ant_ai.core.response import ChatLLMResponse, ChatLLMStreamChunk, ToolCall
+from ant_ai.core.response import (
+    ChatLLMResponse,
+    ChatLLMStreamChunk,
+    TokenUsage,
+    ToolCall,
+)
 from ant_ai.core.types import InvocationContext
 from ant_ai.llm.exceptions import ContextWindowExceededError
 from ant_ai.llm.protocol import ChatLLM
+
+
+def _token_usage(usage: Any) -> TokenUsage | None:
+    """The usage of an OpenAI-shaped response, in the library's own type."""
+    if usage is None or usage.prompt_tokens is None or usage.completion_tokens is None:
+        return None
+    return TokenUsage(
+        input_tokens=usage.prompt_tokens, output_tokens=usage.completion_tokens
+    )
+
+
+@cache
+def _registry_context_window(model: str) -> int | None:
+    try:
+        return litellm.get_model_info(model).get("max_input_tokens")
+    except Exception:
+        return None
 
 
 def _skip_custom_call(call_id: str | None) -> None:
@@ -59,9 +82,35 @@ def to_chatllm_response(
     return ChatLLMResponse(
         message=message,
         tool_calls=tool_calls,
-        usage=resp.usage.model_dump(),  # ty:ignore[missing-attribute]
+        usage=_token_usage(getattr(resp, "usage", None)),
         reasoning=reasoning,
     )
+
+
+def _delta_chunks(choice_delta: Any) -> Iterator[ChatLLMStreamChunk]:
+    """The text, reasoning and tool-call fragments of one streamed delta."""
+    delta = choice_delta.content or ""
+    reasoning_delta = getattr(choice_delta, "reasoning_content", None) or None
+    if delta or reasoning_delta:
+        yield ChatLLMStreamChunk(
+            delta=MessageChunk(role="assistant", delta=delta),
+            reasoning_delta=reasoning_delta,
+        )
+
+    for tc in getattr(choice_delta, "tool_calls", None) or []:
+        if isinstance(tc, ChatCompletionDeltaCustomToolCall):
+            if tc.id:  # only the first fragment carries the ID
+                _skip_custom_call(tc.id)
+            continue
+        yield ChatLLMStreamChunk(
+            delta=MessageChunk(role="assistant", delta=""),
+            tool_calls={
+                "index": tc.index,
+                "id": tc.id,
+                "name": getattr(tc.function, "name", None),
+                "arguments": getattr(tc.function, "arguments", None) or "",
+            },
+        )
 
 
 @contextmanager
@@ -83,6 +132,9 @@ class LiteLLMChat(ChatLLM):
             environment variable when not given, so a deployment can keep its
             secret under its own name and pass it here.
         api_base: Endpoint URL. Falls back to `LITELLM_API_BASE`.
+        context_window: Maximum input tokens of the model. Falls back to
+            LiteLLM's model registry, which does not know every model (a local
+            vLLM name, for example).
     """
 
     def __init__(
@@ -91,8 +143,14 @@ class LiteLLMChat(ChatLLM):
         *,
         api_key: str | None = None,
         api_base: str | None = None,
+        context_window: int | None = None,
     ) -> None:
         self.model: str = model
+        self.context_window: int | None = (
+            context_window
+            if context_window is not None
+            else _registry_context_window(model)
+        )
         self.api_key: str | None = (
             api_key if api_key is not None else os.getenv("LITELLM_API_KEY")
         )
@@ -124,6 +182,11 @@ class LiteLLMChat(ChatLLM):
         }
 
         kwargs["stream"] = stream
+        if stream:
+            kwargs["stream_options"] = {
+                **(kwargs.get("stream_options") or {}),
+                "include_usage": True,
+            }
         if tools:
             kwargs["tools"] = tools
         if response_format is not None:
@@ -181,32 +244,16 @@ class LiteLLMChat(ChatLLM):
                 messages, tools, response_format, stream=True
             ) as kwargs:
                 stream = cast(CustomStreamWrapper, await acompletion(**kwargs))
+                usage = None
                 async for chunk in stream:
-                    choice_delta = chunk.choices[0].delta
-                    delta = choice_delta.content or ""
-                    reasoning_delta = (
-                        getattr(choice_delta, "reasoning_content", None) or None
+                    if chunk.choices:
+                        for item in _delta_chunks(chunk.choices[0].delta):
+                            yield item
+                    usage = _token_usage(getattr(chunk, "usage", None)) or usage
+                if usage is not None:
+                    yield ChatLLMStreamChunk(
+                        delta=MessageChunk(role="assistant", delta=""),
+                        usage=usage,
                     )
-                    if delta or reasoning_delta:
-                        yield ChatLLMStreamChunk(
-                            delta=MessageChunk(role="assistant", delta=delta),
-                            reasoning_delta=reasoning_delta,
-                        )
-
-                    for tc in getattr(choice_delta, "tool_calls", None) or []:
-                        if isinstance(tc, ChatCompletionDeltaCustomToolCall):
-                            if tc.id:  # only the first fragment carries the ID
-                                _skip_custom_call(tc.id)
-                            continue
-                        yield ChatLLMStreamChunk(
-                            delta=MessageChunk(role="assistant", delta=""),
-                            tool_calls={
-                                "index": tc.index,
-                                "id": tc.id,
-                                "name": getattr(tc.function, "name", None),
-                                "arguments": getattr(tc.function, "arguments", None)
-                                or "",
-                            },
-                        )
 
         return gen()
