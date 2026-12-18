@@ -3,19 +3,18 @@ from __future__ import annotations
 from typing import Any
 from urllib.parse import urlparse
 
-from a2a.server.tasks import InMemoryTaskStore, TaskStore
-from a2a.server.tasks.database_task_store import DatabaseTaskStore
+from a2a.server.tasks import TaskStore
 from a2a.types import AgentCard
 from fastapi import FastAPI
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
-from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from starlette.applications import Starlette
 from starlette.authentication import AuthenticationBackend
 
 from ant_ai.a2a.client.config import A2AConfig
 from ant_ai.a2a.client.tool import A2AAgentTool
 from ant_ai.a2a.server.app import A2AServer
-from ant_ai.agent.agent import Agent
+from ant_ai.a2a.server.stores import TaskStores
+from ant_ai.agent.base import BaseAgent
 from ant_ai.workflow.workflow import Workflow
 
 
@@ -55,7 +54,7 @@ class Colony(BaseModel):
         self,
         name: str,
         *,
-        agent: Agent,
+        agent: BaseAgent,
         workflow: Workflow[Any],
         card: AgentCard,
         stream_artifacts: bool = True,
@@ -184,7 +183,7 @@ class Colony(BaseModel):
 
         self._edges.setdefault(source, {})[target] = config
 
-    def _wire_a2a_tools(self, name: str, *, agent: Agent) -> None:
+    def _wire_a2a_tools(self, name: str, *, agent: BaseAgent) -> None:
         """
         Wires the remotes agents as tool to the agent.
         Args:
@@ -208,30 +207,7 @@ class Colony(BaseModel):
         return spec.host, spec.port
 
 
-class TaskStores:
-    """Makes the task store of each agent: a table of `db_url`, else in memory."""
-
-    def __init__(self, db_url: str | None) -> None:
-        self._db_engine: AsyncEngine | None = (
-            create_async_engine(db_url, echo=False, pool_pre_ping=True)
-            if db_url
-            else None
-        )
-
-    def get(self, table: str) -> TaskStore:
-        if self._db_engine is not None:
-            return DatabaseTaskStore(
-                engine=self._db_engine, create_table=True, table_name=table
-            )
-        return InMemoryTaskStore()
-
-    async def aclose(self) -> None:
-        """Dispose the async engine, returning all connections to the pool."""
-        if self._db_engine is not None:
-            await self._db_engine.dispose()
-
-
-def _has_endpoint_tool(agent: Agent, endpoint: str) -> bool:
+def _has_endpoint_tool(agent: BaseAgent, endpoint: str) -> bool:
     endpoint = _normalize_url(endpoint)
     return any(
         isinstance(t, A2AAgentTool)
@@ -246,7 +222,7 @@ class AgentSpec(BaseModel):
     Specification of a remote agent.
     """
 
-    agent: Agent
+    agent: BaseAgent
     workflow: Workflow
     url: str
     host: str

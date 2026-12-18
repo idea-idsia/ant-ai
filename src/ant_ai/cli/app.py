@@ -191,8 +191,50 @@ class Session:
         return True
 
 
-async def _repl(session: Session, hint: str, renderer: Renderer) -> None:
+def _resume(session: Session, renderer: Renderer) -> None:
+    if session.resume():
+        renderer.note(f"resumed: {len(session.state.messages)} messages")
+
+
+def _clear(session: Session, renderer: Renderer) -> None:
+    session.clear()
+    renderer.note("new conversation")
+
+
+def _toggle_details(session: Session, renderer: Renderer) -> None:
+    renderer.verbose = not renderer.verbose
+    renderer.note(f"details {'on' if renderer.verbose else 'off'}")
+
+
+COMMANDS: dict[str, Callable[[Session, Renderer], None]] = {
+    "/model": lambda session, renderer: renderer.note(f"model {session.label}"),
+    "/help": lambda _session, renderer: renderer.note(HELP),
+    "/clear": _clear,
+    "/resume": _resume,
+    "/details": _toggle_details,
+}
+"""The slash commands of the prompt, but `/exit` and `/quit`."""
+
+
+async def _run_turn(session: Session, text: str, renderer: Renderer) -> None:
+    """Run one turn; Ctrl-C cancels it."""
     loop = asyncio.get_running_loop()
+    renderer.user(text)
+    turn = asyncio.ensure_future(session.ask(text))
+    with contextlib.suppress(NotImplementedError):  # no signal handlers on Windows
+        loop.add_signal_handler(signal.SIGINT, turn.cancel)
+    try:
+        await turn
+    except Exception as e:
+        # A failed model request: the conversation is saved and the user
+        # can go on. The turn is not retried, its tools may have run.
+        renderer.note(f"error: {e}")
+    finally:
+        with contextlib.suppress(NotImplementedError):
+            loop.remove_signal_handler(signal.SIGINT)
+
+
+async def _repl(session: Session, hint: str, renderer: Renderer) -> None:
     while True:
         line = await prompt.read_message(hint)
         if line is None:
@@ -202,42 +244,12 @@ async def _repl(session: Session, hint: str, renderer: Renderer) -> None:
             continue
         if text in ("/exit", "/quit"):
             return
-        if text == "/model":
-            renderer.note(f"model {session.label}")
-            renderer.console.print()
+        command = COMMANDS.get(text)
+        if command is None:
+            await _run_turn(session, text, renderer)
             continue
-        if text == "/help":
-            renderer.note(HELP)
-            renderer.console.print()
-            continue
-        if text == "/clear":
-            session.clear()
-            renderer.note("new conversation")
-            renderer.console.print()
-            continue
-        if text == "/resume":
-            if session.resume():
-                renderer.note(f"resumed: {len(session.state.messages)} messages")
-            renderer.console.print()
-            continue
-        if text == "/details":
-            renderer.verbose = not renderer.verbose
-            renderer.note(f"details {'on' if renderer.verbose else 'off'}")
-            renderer.console.print()
-            continue
-        renderer.user(text)
-        turn = asyncio.ensure_future(session.ask(text))
-        with contextlib.suppress(NotImplementedError):  # no signal handlers on Windows
-            loop.add_signal_handler(signal.SIGINT, turn.cancel)
-        try:
-            await turn
-        except Exception as e:
-            # A failed model request: the conversation is saved and the user
-            # can go on. The turn is not retried, its tools may have run.
-            renderer.note(f"error: {e}")
-        finally:
-            with contextlib.suppress(NotImplementedError):
-                loop.remove_signal_handler(signal.SIGINT)
+        command(session, renderer)
+        renderer.console.print()
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -315,6 +327,102 @@ def _serve_command(args: argparse.Namespace) -> list[str]:
     return command
 
 
+def _error(console: Console, message: str) -> int:
+    console.print(Text(f"ant: {message}", style="red"))
+    return 2
+
+
+def _usage_error(args: argparse.Namespace) -> str | None:
+    if not args.model and not args.agent:
+        return "no model. Pass --model, or set ANT_MODEL in ~/.ant/env."
+    if not args.workspace.is_dir():
+        return f"not a directory: {args.workspace}"
+    return None
+
+
+def _run_tui(args: argparse.Namespace, console: Console) -> int:
+    """Open the full-screen view on `--agent`, or on this agent served over ACP."""
+    from ant_ai.cli.tui import run
+
+    try:
+        command = shlex.split(args.agent) if args.agent else _serve_command(args)
+    except ValueError as e:
+        command, error = [], str(e)
+    else:
+        error = "empty command"
+    if not command:
+        return _error(console, f"--agent: {error}")
+    model = None if args.agent else args.model
+    run(
+        command,
+        args.workspace,
+        label=model_label(model) if model else command[0],
+        model=model,
+        max_steps=None if args.agent else args.max_steps,
+        task=" ".join(args.prompt) or None,
+    )
+    return 0
+
+
+def _llm(args: argparse.Namespace) -> ChatLLM:
+    import litellm
+
+    from ant_ai.llm.integrations import LiteLLMChat
+
+    # LiteLLM prints a provider list when it has no price for the model; not for the user.
+    litellm.suppress_debug_info = True
+    return LiteLLMChat(
+        model=args.model,
+        api_base=args.api_base,
+        api_key=os.environ.get("ANT_API_KEY"),
+    )
+
+
+def _run_serve(args: argparse.Namespace, llm: ChatLLM) -> int:
+    from ant_ai.cli.serve import serve
+
+    serve(
+        llm,
+        args.workspace.resolve(),
+        max_steps=args.max_steps,
+        auto_approve=args.yes,
+    )
+    return 0
+
+
+def _run_terminal(args: argparse.Namespace, console: Console, llm: ChatLLM) -> int:
+    """Run the one-shot task of the arguments, or the prompt until the user quits."""
+    session = Session(
+        llm,
+        args.workspace,
+        renderer=Renderer(console),
+        auto_approve=args.yes,
+        max_steps=args.max_steps,
+    )
+    if args.resume:
+        session.resume()
+    try:
+        if args.prompt:
+            asyncio.run(session.ask(" ".join(args.prompt)))
+            return 0
+        workspace = str(session.workspace).replace(str(Path.home()), "~", 1)
+        session.renderer.banner(args.model, workspace)
+        asyncio.run(
+            _repl(
+                session,
+                f"{model_label(args.model)} · {workspace} · /help",
+                session.renderer,
+            )
+        )
+    except KeyboardInterrupt:
+        pass
+    except Exception as e:
+        # A failed model request in a one-shot run; the conversation is saved.
+        console.print(Text(f"ant: {e}", style="red"))
+        return 1
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """The `ant` command.
 
@@ -329,92 +437,11 @@ def main(argv: list[str] | None = None) -> int:
     console = Console(highlight=False, stderr=args.serve)
     for warning in warnings:
         console.print(Text(f"ant: {warning}", style="yellow"))
-    if not args.model and not args.agent:
-        console.print(
-            Text(
-                "ant: no model. Pass --model, or set ANT_MODEL in ~/.ant/env.",
-                style="red",
-            )
-        )
-        return 2
-    if not args.workspace.is_dir():
-        console.print(Text(f"ant: not a directory: {args.workspace}", style="red"))
-        return 2
-
+    if (error := _usage_error(args)) is not None:
+        return _error(console, error)
     if args.tui or args.agent:
-        from ant_ai.cli.tui import run
-
-        try:
-            command = shlex.split(args.agent) if args.agent else _serve_command(args)
-        except ValueError as e:
-            command, error = [], str(e)
-        else:
-            error = "empty command"
-        if not command:
-            console.print(Text(f"ant: --agent: {error}", style="red"))
-            return 2
-        model = None if args.agent else args.model
-        label = model_label(model) if model else command[0]
-        max_steps = None if args.agent else args.max_steps
-        run(
-            command,
-            args.workspace,
-            label=label,
-            model=model,
-            max_steps=max_steps,
-            task=" ".join(args.prompt) or None,
-        )
-        return 0
-
-    import litellm
-
-    from ant_ai.llm.integrations import LiteLLMChat
-
-    # LiteLLM prints a provider list when it has no price for the model; not for the user.
-    litellm.suppress_debug_info = True
-    llm = LiteLLMChat(
-        model=args.model,
-        api_base=args.api_base,
-        api_key=os.environ.get("ANT_API_KEY"),
-    )
+        return _run_tui(args, console)
+    llm = _llm(args)
     if args.serve:
-        from ant_ai.cli.serve import serve
-
-        serve(
-            llm,
-            args.workspace.resolve(),
-            max_steps=args.max_steps,
-            auto_approve=args.yes,
-        )
-        return 0
-
-    session = Session(
-        llm,
-        args.workspace,
-        renderer=Renderer(console),
-        auto_approve=args.yes,
-        max_steps=args.max_steps,
-    )
-    if args.resume:
-        session.resume()
-    try:
-        if args.prompt:
-            asyncio.run(session.ask(" ".join(args.prompt)))
-            return 0
-        else:
-            workspace = str(session.workspace).replace(str(Path.home()), "~", 1)
-            session.renderer.banner(args.model, workspace)
-            asyncio.run(
-                _repl(
-                    session,
-                    f"{model_label(args.model)} · {workspace} · /help",
-                    session.renderer,
-                )
-            )
-    except KeyboardInterrupt:
-        pass
-    except Exception as e:
-        # A failed model request in a one-shot run; the conversation is saved.
-        console.print(Text(f"ant: {e}", style="red"))
-        return 1
-    return 0
+        return _run_serve(args, llm)
+    return _run_terminal(args, console, llm)

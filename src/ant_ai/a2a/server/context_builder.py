@@ -78,50 +78,14 @@ class HistoryRequestContextBuilder(RequestContextBuilder):
             and potentially a list of related tasks.
         """
 
-        related_tasks: list[Task] | None = None
-
-        reference_ids: list[str] = (
-            list(params.message.reference_task_ids) if params else []
+        continued: Task | None = await self._continued_task(context, task, task_id)
+        related_tasks: list[Task] | None = (
+            await self._related_tasks(
+                context, self._task_store, params, task_id, context_id, continued
+            )
+            if self._task_store and self._should_populate_referred_tasks
+            else None
         )
-        # A message that continues a task (one waiting on input) does not
-        # reference the earlier turns itself: the task's own messages do.
-        # Some request handlers pass only the id of that task, not the task.
-        continued: Task | None = task
-        if continued is None and task_id and self._task_store:
-            continued = await self._task_store.get(task_id, context=context)
-        if continued is not None:
-            reference_ids += _referenced_ids(continued)
-
-        if self._task_store and self._should_populate_referred_tasks:
-            # The task being continued is not related to itself.
-            own: set[str] = {task_id} if task_id else set()
-            if continued is not None:
-                own.add(continued.id)
-            earlier: list[Task] = (
-                await self.collect_context_tasks(
-                    context, self._task_store, context_id, exclude=own
-                )
-                if context_id
-                else []
-            )
-            for item in earlier:
-                reference_ids += _referenced_ids(item)
-            referenced: list[Task] = (
-                await self.collect_all_referenced_tasks(
-                    context,
-                    self._task_store,
-                    reference_ids,
-                    visited=own | {item.id for item in earlier},
-                    context_id=context_id,
-                )
-                if reference_ids
-                else []
-            )
-            if earlier or referenced:
-                related_tasks = _in_conversation_order(
-                    [*earlier, *referenced],
-                    [*(item.id for item in earlier), *reference_ids],
-                )
 
         return RequestContext(
             call_context=context,
@@ -132,6 +96,61 @@ class HistoryRequestContextBuilder(RequestContextBuilder):
             related_tasks=related_tasks,
             task_id_generator=self._task_id_generator,
             context_id_generator=self._context_id_generator,
+        )
+
+    async def _continued_task(
+        self, context: ServerCallContext, task: Task | None, task_id: str | None
+    ) -> Task | None:
+        """The task the message continues; some request handlers pass only its id."""
+        if task is None and task_id and self._task_store:
+            return await self._task_store.get(task_id, context=context)
+        return task
+
+    async def _related_tasks(
+        self,
+        context: ServerCallContext,
+        task_store: TaskStore,
+        params: SendMessageRequest | None,
+        task_id: str | None,
+        context_id: str | None,
+        continued: Task | None,
+    ) -> list[Task] | None:
+        """The earlier tasks of the conversation and those referenced, in conversation order."""
+        # A message that continues a task (one waiting on input) does not
+        # reference the earlier turns itself: the task's own messages do.
+        reference_ids: list[str] = (
+            list(params.message.reference_task_ids) if params else []
+        )
+        # The task being continued is not related to itself.
+        own: set[str] = {task_id} if task_id else set()
+        if continued is not None:
+            reference_ids += _referenced_ids(continued)
+            own.add(continued.id)
+        earlier: list[Task] = (
+            await self.collect_context_tasks(
+                context, task_store, context_id, exclude=own
+            )
+            if context_id
+            else []
+        )
+        for item in earlier:
+            reference_ids += _referenced_ids(item)
+        referenced: list[Task] = (
+            await self.collect_all_referenced_tasks(
+                context,
+                task_store,
+                reference_ids,
+                visited=own | {item.id for item in earlier},
+                context_id=context_id,
+            )
+            if reference_ids
+            else []
+        )
+        if not (earlier or referenced):
+            return None
+        return _in_conversation_order(
+            [*earlier, *referenced],
+            [*(item.id for item in earlier), *reference_ids],
         )
 
     async def collect_context_tasks(

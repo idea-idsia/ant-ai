@@ -1,7 +1,5 @@
-import os
-from collections.abc import AsyncIterator, Generator, Iterator
-from contextlib import contextmanager
-from typing import Any, cast
+from collections.abc import Iterator
+from typing import Any, ClassVar, cast
 
 import openai
 from openai import AsyncOpenAI, OpenAI
@@ -14,10 +12,8 @@ from ant_ai.core.response import (
     ChatLLMStreamChunk,
     ToolCall,
 )
-from ant_ai.core.types import InvocationContext
-from ant_ai.llm.exceptions import ContextWindowExceededError
-from ant_ai.llm.integrations._usage import token_usage
-from ant_ai.llm.protocol import ChatLLM
+from ant_ai.llm._usage import token_usage
+from ant_ai.llm.base import BaseChatLLM
 
 
 def _drop_none(**kwargs) -> dict[str, Any]:
@@ -84,18 +80,7 @@ def _delta_chunks(choice_delta: Any) -> Iterator[ChatLLMStreamChunk]:
         )
 
 
-@contextmanager
-def _translate_errors(model: str) -> Generator[None]:
-    """Raise the library's own exception for conditions callers may act on."""
-    try:
-        yield
-    except openai.BadRequestError as exc:
-        if exc.code == "context_length_exceeded":
-            raise ContextWindowExceededError(model) from exc
-        raise
-
-
-class OpenAIChat(ChatLLM):
+class OpenAIChat(BaseChatLLM):
     """Chat model backed by the OpenAI Python SDK.
 
     Args:
@@ -110,6 +95,9 @@ class OpenAIChat(ChatLLM):
             unknown by default: the SDK has no registry of model sizes.
     """
 
+    api_key_env: ClassVar[str] = "OPENAI_API_KEY"
+    api_base_env: ClassVar[str] = "OPENAI_BASE_URL"
+
     def __init__(
         self,
         model: str = "gpt-5-nano",
@@ -118,103 +106,52 @@ class OpenAIChat(ChatLLM):
         api_base: str | None = None,
         context_window: int | None = None,
     ) -> None:
-        self.model: str = model
+        super().__init__(
+            model, api_key=api_key, api_base=api_base, context_window=context_window
+        )
         self.provider: str | None = "openai"
-        self.context_window: int | None = context_window
-        self.api_key: str | None = (
-            api_key if api_key is not None else os.getenv("OPENAI_API_KEY")
-        )
-        self.api_base: str | None = (
-            api_base if api_base is not None else os.getenv("OPENAI_BASE_URL")
-        )
         self.client = OpenAI(api_key=self.api_key, base_url=self.api_base)
         self.async_client = AsyncOpenAI(api_key=self.api_key, base_url=self.api_base)
 
-    @staticmethod
-    def _to_openai_messages(
-        messages: list[BaseMessage], tools: list | None = None
-    ) -> list[ChatCompletionMessageParam]:
-        """Converts the internal Message objects into the shape expected by the OpenAI Python SDK. Casting just to make hinters happy."""
-        return cast(
-            list[ChatCompletionMessageParam],
-            [m.to_provider_dict() for m in messages],
-        )
-
-    @contextmanager
-    def _request(
+    def _request_kwargs(
         self,
         messages: list[BaseMessage],
         tools: list | None,
         response_format: dict | type[BaseModel] | None,
-    ) -> Generator[dict[str, Any]]:
-        """Yield the `create()` kwargs, translating errors raised while they are used."""
-        kwargs: dict[str, Any] = {
+        *,
+        stream: bool,
+    ) -> dict[str, Any]:
+        stream_kwargs: dict[str, Any] = (
+            {"stream": True, "stream_options": {"include_usage": True}}
+            if stream
+            else {}
+        )
+        return {
             "model": self.model,
-            "messages": self._to_openai_messages(messages),
+            "messages": cast(
+                list[ChatCompletionMessageParam],
+                [m.to_provider_dict() for m in messages],
+            ),
+            **stream_kwargs,
             **_drop_none(
                 tools=tools, response_format=_to_response_format(response_format)
             ),
         }
-        with _translate_errors(self.model):
-            yield kwargs
 
-    def invoke(
-        self,
-        messages: list[BaseMessage],
-        *,
-        ctx: InvocationContext | None = None,
-        tools: list | None = None,
-        response_format: dict | type[BaseModel] | None = None,
-    ) -> ChatLLMResponse:
-        with self._request(messages, tools, response_format) as kwargs:
-            return _to_chatllm_response(self.client.chat.completions.create(**kwargs))
+    def _send(self, kwargs: dict[str, Any]) -> ChatCompletion:
+        return self.client.chat.completions.create(**kwargs)
 
-    async def ainvoke(
-        self,
-        messages: list[BaseMessage],
-        *,
-        ctx: InvocationContext | None = None,
-        tools: list | None = None,
-        response_format: dict | type[BaseModel] | None = None,
-    ) -> ChatLLMResponse:
-        with self._request(messages, tools, response_format) as kwargs:
-            return _to_chatllm_response(
-                await self.async_client.chat.completions.create(**kwargs)
-            )
+    async def _asend(self, kwargs: dict[str, Any]) -> Any:
+        return await self.async_client.chat.completions.create(**kwargs)
 
-    def stream(
-        self,
-        messages: list[BaseMessage],
-        *,
-        ctx: InvocationContext | None = None,
-        tools: list | None = None,
-        response_format: dict | type[BaseModel] | None = None,
-    ) -> AsyncIterator[ChatLLMStreamChunk]:
-        openai_messages = self._to_openai_messages(messages)
+    def _to_response(self, reply: ChatCompletion) -> ChatLLMResponse:
+        return _to_chatllm_response(reply)
 
-        async def gen() -> AsyncIterator[ChatLLMStreamChunk]:
-            with _translate_errors(self.model):
-                stream = await self.async_client.chat.completions.create(
-                    model=self.model,
-                    messages=openai_messages,
-                    stream=True,
-                    stream_options={"include_usage": True},
-                    **_drop_none(
-                        tools=tools,
-                        response_format=_to_response_format(response_format),
-                    ),
-                )
+    def _delta_chunks(self, delta: Any) -> Iterator[ChatLLMStreamChunk]:
+        return _delta_chunks(delta)
 
-                usage = None
-                async for chunk in stream:
-                    if chunk.choices:
-                        for item in _delta_chunks(chunk.choices[0].delta):
-                            yield item
-                    usage = token_usage(chunk.usage) or usage
-                if usage is not None:
-                    yield ChatLLMStreamChunk(
-                        delta=MessageChunk(role="assistant", delta=""),
-                        usage=usage,
-                    )
-
-        return gen()
+    def _is_context_overflow(self, exc: Exception) -> bool:
+        return (
+            isinstance(exc, openai.BadRequestError)
+            and exc.code == "context_length_exceeded"
+        )

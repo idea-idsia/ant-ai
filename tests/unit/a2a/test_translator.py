@@ -15,13 +15,13 @@ from a2a.types import (
     TaskStatusUpdateEvent,
 )
 
+from ant_ai.a2a.decoding import A2AToEvent
 from ant_ai.a2a.protocol import (
     CHECKPOINT_KEY,
     EVENT_KEY,
     EXTENSION_URI,
     LEGACY_CHECKPOINT_KEY,
     LEGACY_EVENT_KEY,
-    A2AToEvent,
 )
 from ant_ai.a2a.server.app import _strip_agent_only_keys
 from ant_ai.a2a.server.compression import (

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 
 from pydantic import BaseModel, Field
 
@@ -8,7 +8,7 @@ from ant_ai.core.types import InvocationContext
 from ant_ai.tools.tool import Tool, ToolError, tool
 
 if TYPE_CHECKING:
-    from ant_ai.agent.base import BaseAgent
+    from ant_ai.tools.owner import ToolOwner
 
 _DEFAULT_PROMPT = (
     "You are a subagent: another agent gave you one task. Do it with the tools "
@@ -52,6 +52,8 @@ class SubagentTool(Tool):
                      tools=[FilesystemTool(), ShellTool(), SubagentTool()])
     """
 
+    delegable: ClassVar[bool] = False
+
     name: str | None = "subagent"
     description: str | None = _DEFAULT_DESCRIPTION
     system_prompt: str = Field(
@@ -59,8 +61,8 @@ class SubagentTool(Tool):
     )
     max_steps: int = Field(default=10, ge=1, description="Step budget of each run.")
 
-    def _bind(self, parent: BaseAgent) -> Tool:
-        """Return the tool the model calls, creating subagents of `parent`."""
+    def bind_to(self, owner: ToolOwner) -> Tool:
+        """Return the tool the model calls, creating subagents of `owner`."""
 
         async def run(
             name: str,
@@ -70,7 +72,7 @@ class SubagentTool(Tool):
         ) -> str:
             from ant_ai.agent.agent import Agent
 
-            own: dict[str, Tool] = parent._delegable_tools()
+            own: dict[str, Tool] = owner.delegable_tools()
             for tool_name in tools:
                 if tool_name not in own:
                     choices: str = ", ".join(own) or "no tool"
@@ -79,9 +81,9 @@ class SubagentTool(Tool):
                     )
             subagent = Agent(
                 name=name,
-                description=f"Subagent of {parent.name}.",
+                description=f"Subagent of {owner.name}.",
                 system_prompt=self.system_prompt,
-                llm=parent.llm,
+                llm=owner.llm,
                 tools=[own[tool_name] for tool_name in dict.fromkeys(tools)],
             )
             return await subagent.as_tool(

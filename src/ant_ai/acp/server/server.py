@@ -13,14 +13,14 @@ from starlette.websockets import WebSocket
 
 from ant_ai.acp.server.adapter import ACPAdapter
 from ant_ai.acp.server.commands import ACPCommand
-from ant_ai.agent.agent import Agent
+from ant_ai.agent.base import BaseAgent
 from ant_ai.core.serving import run_uvicorn
 from ant_ai.core.types import InvocationContext
 from ant_ai.workflow.workflow import Workflow
 
 
 def build_acp_ws_route(
-    agent: Agent,
+    agent: BaseAgent,
     workflow: Workflow,
     *,
     commands: list[ACPCommand] | None = None,
@@ -117,7 +117,7 @@ class ACPServer(BaseModel):
     ```
     """
 
-    agent: Annotated[Agent, SkipValidation]
+    agent: Annotated[BaseAgent, SkipValidation]
     workflow: Annotated[Workflow, SkipValidation]
     host: str = Field(default="127.0.0.1")
     port: int = Field(default=9001)

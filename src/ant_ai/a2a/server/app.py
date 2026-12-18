@@ -29,7 +29,7 @@ from ant_ai.a2a.protocol import AGENT_ONLY_KEYS, with_extension
 from ant_ai.a2a.server.auth import auth_middleware
 from ant_ai.a2a.server.context_builder import HistoryRequestContextBuilder
 from ant_ai.a2a.server.executor import A2AExecutor
-from ant_ai.agent.agent import Agent
+from ant_ai.agent.base import BaseAgent
 from ant_ai.core.serving import run_uvicorn
 from ant_ai.core.types import InvocationContext
 from ant_ai.workflow.workflow import Workflow
@@ -38,7 +38,7 @@ from ant_ai.workflow.workflow import Workflow
 class A2AServer(BaseModel):
     """Class to instantiate a fully usable A2A server via uvicorn, either as a FastAPI or Starlete app."""
 
-    agent: Agent
+    agent: BaseAgent
     workflow: Workflow
     host: str = Field(default="127.0.0.1")
     port: int = Field(default=9000)

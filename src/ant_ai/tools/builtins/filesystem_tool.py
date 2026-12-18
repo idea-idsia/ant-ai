@@ -7,12 +7,15 @@ from collections.abc import Generator, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from re import Pattern
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pathspec
 from pydantic import Field, PrivateAttr
 
 from ant_ai.tools.tool import Tool, ToolError, truncate
+
+if TYPE_CHECKING:
+    from ant_ai.tools.owner import ToolOwner
 
 # The tool calls of one step run in parallel: edits and writes take turns, so an
 # edit never writes back a file that another call changed after it was read.
@@ -97,6 +100,13 @@ class FilesystemTool(Tool):
         super().__init__(**data)
         self.workspace_root = Path(workspace_root).resolve()
         self._ignore_spec = self._load_ignore_spec()
+
+    def bind_to(self, owner: ToolOwner) -> Tool:
+        """Let this tool also read the directories `owner` may read, such as its skills'."""
+        self.read_only_dirs = list(
+            dict.fromkeys([*self.read_only_dirs, *owner.readable_dirs])
+        )
+        return self
 
     def _load_ignore_spec(self) -> pathspec.PathSpec | None:
         gitignore: Path = self.workspace_root / ".gitignore"
