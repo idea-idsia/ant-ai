@@ -31,7 +31,7 @@ class ShellTool(Tool):
         from ant_ai.tools.builtins.shell_tool import ShellTool
 
         shell = ShellTool(
-            cwd="/workspace",
+            cwd="/path/to/project",
             timeout=30,
             blocked_commands=["rm\\s+-rf\\b", "shutdown", "reboot"],
         )
@@ -57,7 +57,9 @@ class ShellTool(Tool):
         what it started; a timeout returns the output so far with `timed_out`.
     """
 
-    cwd: str = Field(default="/workspace", description="Directory the commands run in.")
+    cwd: str = Field(
+        default=".", description="Directory the commands run in; the current one."
+    )
     timeout: int = Field(default=60, description="Seconds a command may run.")
     max_output: int = Field(
         default=10_000,

@@ -320,3 +320,11 @@ def test_long_results_are_cut_with_a_note(workspace: Path) -> None:
         "big.txt",
         "[… 8 more entries: pass a smaller `depth` or a subdirectory …]",
     ]
+
+
+def test_the_workspace_is_the_current_directory_by_default(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(workspace)
+    (workspace / "here.txt").write_text("here", encoding="utf-8")
+    assert FilesystemTool().read_file("here.txt") == "here"

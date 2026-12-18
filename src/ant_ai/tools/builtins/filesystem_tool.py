@@ -58,7 +58,7 @@ class FilesystemTool(Tool):
         from ant_ai.agent import Agent
         from ant_ai.tools.builtins.filesystem_tool import FilesystemTool
 
-        fs = FilesystemTool(workspace_root="/workspace")
+        fs = FilesystemTool(workspace_root="/path/to/project")
         agent = Agent(tools=[fs], ...)
         ```
 
@@ -72,8 +72,8 @@ class FilesystemTool(Tool):
             - FilesystemTool_search(pattern="TODO", path="src/")
 
     Notes:
-        All paths are resolved relative to `workspace_root` and kept within it;
-        `read_file` may also read `read_only_dirs`.
+        All paths are resolved relative to `workspace_root` (the current directory
+        by default) and kept within it; `read_file` may also read `read_only_dirs`.
         Failures -- a missing file, an invalid regex, an attempt to escape the
         workspace (e.g. "../etc/passwd", "/absolute/path") -- raise `ToolError`,
         which `ToolStep` turns into a recoverable `ERROR: ...` message for the
@@ -93,7 +93,7 @@ class FilesystemTool(Tool):
     )
     _ignore_spec: pathspec.PathSpec | None = PrivateAttr(default=None)
 
-    def __init__(self, workspace_root: str | Path = "/workspace", **data):
+    def __init__(self, workspace_root: str | Path = ".", **data):
         super().__init__(**data)
         self.workspace_root = Path(workspace_root).resolve()
         self._ignore_spec = self._load_ignore_spec()
