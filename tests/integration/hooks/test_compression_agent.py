@@ -29,10 +29,11 @@ async def _via_workflow(agent: Agent, state: State) -> None:
 async def test_long_conversations_are_compressed_across_turns(run):
     counter = itertools.count(1)
     summariser = ScriptedLLM(respond=lambda _: "SUMMARY")
+    llm = ScriptedLLM(respond=lambda _: f"Reply {next(counter)}.")
     agent = Agent(
         name="test-agent",
         system_prompt="sys",
-        llm=ScriptedLLM(respond=lambda _: f"Reply {next(counter)}."),
+        llm=llm,
         hooks=[HistoryCompressionHook(llm=summariser, max_messages=5, keep_last=2)],
     )
     state = State()
@@ -47,4 +48,11 @@ async def test_long_conversations_are_compressed_across_turns(run):
         "Reply 2.",
         "Turn three.",
         "Reply 3.",
+    ]
+    # Chat templates such as Qwen3.5's accept a system message only at the start.
+    assert [m.role for m in llm.seen[-1]] == [
+        "system",
+        "user",
+        "assistant",
+        "user",
     ]
