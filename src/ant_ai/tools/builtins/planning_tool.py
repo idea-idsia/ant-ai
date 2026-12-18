@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import re
 from pathlib import Path
-from typing import Literal
+from typing import ClassVar, Literal
 
 from pydantic import BaseModel, Field
 
@@ -74,6 +74,8 @@ class PlanningTool(Tool):
 
         - PlanningTool_write_todos(todos=[{"content": "fix the bug", "status": "in_progress"}])
     """
+
+    delegable: ClassVar[bool] = False
 
     agent: str = Field(description="Name of the agent; each agent has its own plans.")
     store: PlanStore = Field(

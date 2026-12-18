@@ -17,11 +17,8 @@ from pydantic import (
 from ant_ai.agent.agent_tool import agent_as_tool
 from ant_ai.agent.extensions import AgentExtensions
 from ant_ai.agent.skill_support import AgentSkills
-from ant_ai.agent.subagent import SubagentTool
 from ant_ai.agent.turn import final_answer, stream_turn
 from ant_ai.llm.protocol import ChatLLM
-from ant_ai.tools.builtins.filesystem_tool import FilesystemTool
-from ant_ai.tools.builtins.planning_tool import PlanningTool
 from ant_ai.tools.registry import ToolRegistry
 from ant_ai.tools.tool import Tool
 
@@ -93,21 +90,20 @@ class BaseAgent(AgentSkills, AgentExtensions):
             *cast("list[Tool]", self.tools),
             *self._build_extensions(self.name),
         ]
+        self._load_skills()
         self._registry = ToolRegistry()
         self._private_tools = {}
         for t in tools:
             self._register_tool(t)
-        self._load_skills()
-        self._let_read([skill.skill_dir for skill in self._skills])
         self._loop: BaseAgentLoop = self._make_loop()
         self._built = True
         return self
 
     def _register_tool(self, tool: Tool) -> None:
-        """Register `tool`, keeping subagent and planning tools from subagents."""
-        if isinstance(tool, SubagentTool):
-            tool = tool._bind(self)
-        elif not isinstance(tool, PlanningTool):
+        """Register `tool` as bound to this agent, keeping it from subagents unless delegable."""
+        delegable: bool = tool.delegable
+        tool = tool.bind_to(self)
+        if delegable:
             self._registry.register(tool)
             return
         before: set[int] = {id(t) for t in self._registry.tools}
@@ -116,15 +112,12 @@ class BaseAgent(AgentSkills, AgentExtensions):
             if id(t) not in before:
                 self._private_tools[id(t)] = t
 
-    def _let_read(self, directories: list[Path]) -> None:
-        """Let the file tools of this agent read `directories`, such as its skills'."""
-        for tool in self.tools:
-            if isinstance(tool, FilesystemTool):
-                tool.read_only_dirs = list(
-                    dict.fromkeys([*tool.read_only_dirs, *directories])
-                )
+    @property
+    def readable_dirs(self) -> list[Path]:
+        """Directories outside the workspace this agent's tools may read: its skills'."""
+        return [skill.skill_dir for skill in self._skills]
 
-    def _delegable_tools(self) -> dict[str, Tool]:
+    def delegable_tools(self) -> dict[str, Tool]:
         """The tools a `SubagentTool` can give to a subagent, by name."""
         return {
             t.name: t

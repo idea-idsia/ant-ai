@@ -8,7 +8,7 @@ from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from contextvars import ContextVar
 from functools import partial
-from typing import Any, Literal, cast, overload
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast, overload
 
 import mcp
 from loguru import logger
@@ -28,6 +28,9 @@ from pydantic import (
 )
 
 from ant_ai.core.message import ToolCall
+
+if TYPE_CHECKING:
+    from ant_ai.tools.owner import ToolOwner
 
 current_tool_call: ContextVar[ToolCall | None] = ContextVar(
     "current_tool_call", default=None
@@ -256,6 +259,9 @@ class Tool(BaseModel):
         "`process_output`). None for no limit.",
     )
 
+    delegable: ClassVar[bool] = True
+    """Whether the owning agent may hand this tool to a subagent."""
+
     _func: Callable[..., Any] | None = PrivateAttr(default=None)
     __namespace_methods__: list[str] = []
     _func_signature: inspect.Signature | None = PrivateAttr(default=None)
@@ -306,6 +312,14 @@ class Tool(BaseModel):
         cls.__namespace_methods__: list[str] = list(
             dict.fromkeys(own_methods + inherited_namespace_methods)
         )
+
+    def bind_to(self, owner: ToolOwner) -> Tool:
+        """Return the tool to register with the agent `owner`: by default this one.
+
+        Override it for a tool that depends on its agent, such as one that reads
+        the agent's skills or creates subagents of it.
+        """
+        return self
 
     def _call_func(self, *args: Any, **kwargs: Any) -> Any:
         """
