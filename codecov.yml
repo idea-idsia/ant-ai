@@ -1,8 +1,9 @@
 coverage:
-  patch:
-    default:
-      target: 80%
-      threshold: 5%
+  status:
+    patch:
+      default:
+        target: 80%
+        threshold: 5%
 
 ignore:
   - "tests/**"
