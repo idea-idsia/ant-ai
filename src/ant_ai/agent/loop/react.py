@@ -23,7 +23,6 @@ if TYPE_CHECKING:
 
     from ant_ai.core.events import BaseEvent
     from ant_ai.core.types import InvocationContext, State
-    from ant_ai.hooks import WrapCall
     from ant_ai.tools.registry import ToolRegistry
 
 
@@ -161,7 +160,7 @@ class ReActLoop(BaseAgentLoop):
         *,
         allow_streaming: bool,
     ) -> AsyncIterator[BaseEvent]:
-        async for item in self._run_model_with_hooks(
+        async for item in self.runner.run_model(
             step, state, ctx, allow_streaming=allow_streaming
         ):
             if isinstance(item, StepResult):
@@ -187,9 +186,8 @@ class ReActLoop(BaseAgentLoop):
                 "LLM requested tool calls but no tools are configured on this agent."
             )
         record_tool_calls(state, output)
-        wrapped_tools: WrapCall = self.hooks.wrap_tool_call(self.act_step.run)
         act_result: StepResult | None = None
-        async for item in self._observe_step(self.act_step, wrapped_tools(state, ctx)):
+        async for item in self.runner.run_tools(self.act_step, state, ctx):
             if isinstance(item, StepResult):
                 act_result = item
             else:
@@ -262,7 +260,7 @@ class ReActLoop(BaseAgentLoop):
         structuring_step, structuring_state = structuring_request(
             self.reason_step.llm, text, schema
         )
-        _, result = await self._consume_wrapped(
+        _, result = await self.runner.consume(
             structuring_step,
             structuring_step.run,
             structuring_state,
