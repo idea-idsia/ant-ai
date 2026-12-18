@@ -1376,6 +1376,42 @@ for method in ("initialize", "session/new"):
 
 
 @pytest.mark.unit
+async def test_the_note_of_an_agent_that_exits_shows_its_last_words(
+    tmp_path, monkeypatch
+):
+    from ant_ai.cli.acp_client import RemoteSession
+
+    drain = RemoteSession._drain
+
+    async def late_drain(self, process):
+        await asyncio.sleep(0.2)
+        await drain(self, process)
+
+    monkeypatch.setattr(RemoteSession, "_drain", late_drain)
+    peer = """
+import json
+import sys
+
+for method in ("initialize", "session/new"):
+    request = json.loads(sys.stdin.readline())
+    result = (
+        {"protocolVersion": request["params"]["protocolVersion"]}
+        if method == "initialize" else {"sessionId": "test-session"}
+    )
+    print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
+sys.stderr.write("Traceback\\nlast words")
+sys.exit(1)
+"""
+    app = AntApp([sys.executable, "-c", peer], tmp_path, label="scripted")
+    async with app.run_test() as pilot:
+        await _wait_for(lambda: app._stopped, pilot, tries=40)
+        await pilot.pause()
+        assert [str(note.render()) for note in app.query(".note")] == [
+            "the agent stopped: process exited with code 1\nTraceback\nlast words"
+        ]
+
+
+@pytest.mark.unit
 async def test_agent_stop_state_survives_turn_cleanup(tmp_path):
     app = AntApp(["sleep", "60"], tmp_path, label="scripted")
     async with app.run_test(size=(140, 30)):

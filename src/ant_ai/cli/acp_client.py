@@ -372,6 +372,7 @@ class RemoteSession:
         self.agent_name = ""
         self._conn: Any = None
         self._process: asyncio.subprocess.Process | None = None
+        self._drain_task: asyncio.Future[None] | None = None
         self.stderr: deque[str] = deque(maxlen=20)
 
     @contextlib.asynccontextmanager
@@ -390,7 +391,7 @@ class RemoteSession:
         self._process = process
         assert process.stdin is not None and process.stdout is not None
         conn = connect_to_agent(self.client, process.stdin, process.stdout)
-        drain = asyncio.ensure_future(self._drain(process))
+        drain = self._drain_task = asyncio.ensure_future(self._drain(process))
         try:
             try:
                 async with asyncio.timeout(HANDSHAKE_TIMEOUT):
@@ -419,13 +420,17 @@ class RemoteSession:
                 except TimeoutError:
                     process.kill()
                     await process.wait()
+                await asyncio.wait({drain}, timeout=1)
                 drain.cancel()
                 self._process = None
+                self._drain_task = None
 
     async def wait_for_exit(self) -> int:
         """Wait for the agent process to exit while the session is open."""
-        assert self._process is not None
-        return await self._process.wait()
+        assert self._process is not None and self._drain_task is not None
+        code = await self._process.wait()
+        await asyncio.wait({self._drain_task}, timeout=1)
+        return code
 
     async def _drain(self, process: asyncio.subprocess.Process) -> None:
         # The agent logs to stderr; a full pipe would block it. The last lines

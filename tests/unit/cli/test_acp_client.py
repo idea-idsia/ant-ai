@@ -492,6 +492,31 @@ async def test_a_huge_log_line_does_not_stop_reading_the_agents_stderr(tmp_path)
 
 
 @pytest.mark.unit
+async def test_an_agent_that_dies_in_the_handshake_leaves_its_last_words(
+    tmp_path, monkeypatch
+):
+    drain = RemoteSession._drain
+
+    async def late_drain(self, process):
+        await asyncio.sleep(0.2)
+        await drain(self, process)
+
+    monkeypatch.setattr(RemoteSession, "_drain", late_drain)
+    script = "import sys; sys.stderr.write('boom\\n' * 5 + 'last words'); sys.exit(1)"
+    session = RemoteSession(
+        [sys.executable, "-c", script],
+        tmp_path,
+        label="t",
+        renderer=Renderer(Console(record=True, force_terminal=False)),
+        read_answer=lambda _: asyncio.sleep(0, ""),
+    )
+    with pytest.raises(ConnectionError):
+        async with session.connect():
+            pass
+    assert session.stderr[-1] == "last words"
+
+
+@pytest.mark.unit
 async def test_the_reported_usage_comes_after_the_step_it_counts():
     from acp.schema import UsageUpdate
 
