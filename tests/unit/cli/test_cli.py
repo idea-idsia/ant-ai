@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 
@@ -171,6 +172,54 @@ async def test_tools_stay_inside_the_workspace(tmp_path):
     tools = {t.name: t for t in coding_tools(tmp_path, confirm=allow)}
     with pytest.raises(ToolError):
         await tools["read_file"].ainvoke(path="../outside.txt")
+
+
+async def _gone(pid: int) -> bool:
+    for _ in range(100):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        await asyncio.sleep(0.02)
+    return False
+
+
+async def _started(pid_file) -> int:
+    while not pid_file.exists() or not pid_file.read_text().strip():
+        await asyncio.sleep(0.02)
+    return int(pid_file.read_text())
+
+
+@pytest.mark.unit
+async def test_stopping_a_turn_kills_its_command(tmp_path):
+    async def allow(_: str) -> bool:
+        return True
+
+    tools = {t.name: t for t in coding_tools(tmp_path, confirm=allow)}
+    running = asyncio.create_task(
+        tools["run_command"].ainvoke(command="sleep 30 & echo $! > pid; wait")
+    )
+    child = await asyncio.wait_for(_started(tmp_path / "pid"), 5)
+
+    running.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(running, 2)
+    assert await _gone(child)
+
+
+@pytest.mark.unit
+async def test_a_command_past_its_timeout_is_killed(tmp_path):
+    async def allow(_: str) -> bool:
+        return True
+
+    tools = {t.name: t for t in coding_tools(tmp_path, confirm=allow, timeout=1)}
+    result = await asyncio.wait_for(
+        tools["run_command"].ainvoke(command="sleep 30 & echo $! > pid; wait"), 5
+    )
+
+    assert result["returncode"] == -1
+    assert "timed out after 1 seconds" in result["stderr"]
+    assert await _gone(int((tmp_path / "pid").read_text()))
 
 
 @pytest.mark.unit

@@ -1,12 +1,16 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import signal
+import sys
+from asyncio.subprocess import PIPE, Process
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from pathlib import Path
-from typing import TypedDict, cast
+from typing import TypedDict
 
 from ant_ai.tools.builtins.filesystem_tool import FilesystemTool
-from ant_ai.tools.builtins.shell_tool import ShellTool
 from ant_ai.tools.tool import Tool, ToolError, tool
 
 type Confirm = Callable[[str], Awaitable[bool]]
@@ -42,7 +46,6 @@ def coding_tools(
         `read_file`, `list_dir`, `search`, `edit_file`, `write_file`, `run_command`.
     """
     fs = FilesystemTool(workspace_root=str(workspace))
-    shell = ShellTool(cwd=str(workspace), timeout=timeout)
     # One question at a time: tool calls of a step run concurrently.
     asking = asyncio.Lock()
 
@@ -84,6 +87,45 @@ def coding_tools(
     async def run_command(command: str) -> CommandResult:
         """Run a shell command in the workspace and return stdout, stderr and returncode."""
         await ask(f"run `{command}`")
-        return cast(CommandResult, await asyncio.to_thread(shell.run, command))
+        return await _run(command, workspace, timeout)
 
     return [read_file, list_dir, search, edit_file, write_file, run_command]
+
+
+async def _run(command: str, cwd: Path, timeout: int) -> CommandResult:
+    """Run `command` in `cwd`, killing it with its children if it times out or the turn stops."""
+    try:
+        process = await asyncio.create_subprocess_shell(
+            command, cwd=cwd, stdout=PIPE, stderr=PIPE, start_new_session=True
+        )
+    except FileNotFoundError:
+        return _failure(f"Working directory not found: {cwd}")
+    except OSError as e:
+        return _failure(str(e))
+    try:
+        async with asyncio.timeout(timeout):
+            stdout, stderr = await process.communicate()
+    except TimeoutError:
+        await _kill(process)
+        return _failure(f"Command timed out after {timeout} seconds")
+    except asyncio.CancelledError:
+        await _kill(process)
+        raise
+    return {
+        "stdout": stdout.decode(errors="replace"),
+        "stderr": stderr.decode(errors="replace"),
+        "returncode": process.returncode or 0,
+    }
+
+
+async def _kill(process: Process) -> None:
+    with suppress(ProcessLookupError):
+        if sys.platform == "win32":
+            process.kill()
+        else:
+            os.killpg(process.pid, signal.SIGKILL)
+    await process.wait()
+
+
+def _failure(stderr: str) -> CommandResult:
+    return {"stdout": "", "stderr": stderr, "returncode": -1}

@@ -97,6 +97,5 @@ The view only speaks ACP, so it also works with an agent written by someone else
 ## Limits of the prototype
 
 - `/resume` and `-c` are not available in the full-screen view yet.
-- A command stopped with `Esc` may keep running in the background.
 - Tool results are not limited in size yet ([#198](https://github.com/idea-idsia/ant-ai/issues/198)): reading a very long file, listing a large folder or a command with a long output sends all of it to the model, which can fill its context or make a turn expensive. Run `ant` in a project folder, not in your home.
 - The ant in the status line is drawn with Unicode 16 block characters; an older terminal or font may show empty boxes instead.
