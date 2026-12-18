@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import pytest
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from ant_ai.agent.agent import Agent
 from ant_ai.core.events import (
@@ -192,3 +192,14 @@ def test_the_memory_field_rejects_a_tool_that_is_not_a_memory():
 
     with pytest.raises(ValidationError):
         agent(memory=Notes())
+
+
+def test_a_model_holding_the_agent_keeps_the_tools_added_to_it():
+    lead, _ = agent()
+    lead.add_tool(lookup)
+
+    class Holder(BaseModel):
+        agent: Agent
+
+    held = Holder(agent=lead).agent
+    assert [t.name for t in held.registry.tools] == ["lookup"]

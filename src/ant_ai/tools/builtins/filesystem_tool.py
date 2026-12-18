@@ -9,7 +9,7 @@ from pathlib import Path
 from re import Pattern
 
 import pathspec
-from pydantic import PrivateAttr
+from pydantic import Field, PrivateAttr
 
 from ant_ai.tools.tool import Tool, ToolError
 
@@ -58,7 +58,7 @@ class FilesystemTool(Tool):
         from ant_ai.agent import Agent
         from ant_ai.tools.builtins.filesystem_tool import FilesystemTool
 
-        fs = FilesystemTool(workspace_root="/workspace")
+        fs = FilesystemTool(workspace_root="/path/to/project")
         agent = Agent(tools=[fs], ...)
         ```
 
@@ -72,7 +72,8 @@ class FilesystemTool(Tool):
             - FilesystemTool_search(pattern="TODO", path="src/")
 
     Notes:
-        All paths are resolved relative to `workspace_root` and sandboxed within it.
+        All paths are resolved relative to `workspace_root` (the current directory
+        by default) and kept within it; `read_file` may also read `read_only_dirs`.
         Failures -- a missing file, an invalid regex, an attempt to escape the
         workspace (e.g. "../etc/passwd", "/absolute/path") -- raise `ToolError`,
         which `ToolStep` turns into a recoverable `ERROR: ...` message for the
@@ -80,9 +81,19 @@ class FilesystemTool(Tool):
     """
 
     workspace_root: Path = Path()
+    read_only_dirs: list[Path] = Field(
+        default_factory=list,
+        description="Directories outside the workspace that `read_file` may read "
+        "too, such as the folders of skills.",
+    )
+    max_output: int = Field(
+        default=50_000,
+        description="The most characters `read_file`, `list_dir` and `search` "
+        "return; the rest is left out with a note saying so.",
+    )
     _ignore_spec: pathspec.PathSpec | None = PrivateAttr(default=None)
 
-    def __init__(self, workspace_root: str = "/workspace", **data):
+    def __init__(self, workspace_root: str | Path = ".", **data):
         super().__init__(**data)
         self.workspace_root = Path(workspace_root).resolve()
         self._ignore_spec = self._load_ignore_spec()
@@ -101,14 +112,14 @@ class FilesystemTool(Tool):
         return self._ignore_spec.match_file(f"{rel}/" if is_dir else rel)
 
     def read_file(self, path: str, offset: int = 1, limit: int | None = None) -> str:
-        """Read a file. Path is relative to /workspace. Without `offset` and `limit` the whole file is returned; for a long file, pass `offset` (first line, counting from 1 as `search` does) and `limit` (number of lines) to read only that part."""
+        """Read a file. Path is relative to the workspace root. Without `offset` and `limit` the whole file is returned; for a long file, pass `offset` (first line, counting from 1 as `search` does) and `limit` (number of lines) to read only that part."""
         if offset < 1:
             raise ToolError("offset must be 1 or more")
         if limit is not None and limit < 1:
             raise ToolError("limit must be 1 or more")
-        text: str = self._read(path)
+        text: str = self._read(path, readable=True)
         if offset == 1 and limit is None:
-            return text
+            return self._cap(text, "pass `offset` and `limit` to read the rest")
         lines: list[str] = text.splitlines(keepends=True)
         if offset > max(len(lines), 1):
             raise ToolError(
@@ -116,19 +127,20 @@ class FilesystemTool(Tool):
             )
         start: int = offset - 1
         end: int | None = None if limit is None else start + limit
-        return "".join(lines[start:end])
+        return self._cap("".join(lines[start:end]), "pass a smaller `limit`")
 
     def edit_file(
         self, path: str, old_string: str, new_string: str, replace_all: bool = False
     ) -> str:
-        """Replace `old_string` with `new_string` in a file, leaving the rest unchanged. Path is relative to /workspace. `old_string` must appear exactly once, so include enough surrounding text to make it unique; set `replace_all` to replace every occurrence."""
+        """Replace `old_string` with `new_string` in a file, leaving the rest unchanged. Path is relative to the workspace root. `old_string` must appear exactly once, so include enough surrounding text to make it unique; set `replace_all` to replace every occurrence."""
         if not old_string:
             raise ToolError("old_string is empty")
         if old_string == new_string:
             raise ToolError("old_string and new_string are the same")
         with _WRITE_LOCK:
-            # newline="": keep the file's own line endings on the way in and out.
-            text: str = self._read(path, newline="")
+            # newline="": keep the file's own line endings on the way in and out;
+            # surrogateescape: keep bytes that are not UTF-8 as they are.
+            text: str = self._read(path, newline="", errors="surrogateescape")
             # The model writes "\n" even for a file with "\r\n": match either.
             file_eol: str = "\r\n" if "\r\n" in text else "\n"
             pattern: Pattern[str] = _edit_pattern(old_string)
@@ -147,13 +159,14 @@ class FilesystemTool(Tool):
                 self._resolve(path).write_text(
                     pattern.sub(replace, text, count=0 if replace_all else 1),
                     encoding="utf-8",
+                    errors="surrogateescape",
                     newline="",
                 )
         replaced: int = count if replace_all else 1
         return f"Replaced {replaced} occurrence{'' if replaced == 1 else 's'} in {path}"
 
     def write_file(self, path: str, content: str) -> str:
-        """Write content to a file, overwriting if it exists. Creates parent directories as needed. Path is relative to /workspace."""
+        """Write content to a file, overwriting if it exists. Creates parent directories as needed. Path is relative to the workspace root."""
         with _tool_errors(path):
             target: Path = self._resolve(path)
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -162,12 +175,12 @@ class FilesystemTool(Tool):
         return f"Written {len(content.encode('utf-8'))} bytes to {path}"
 
     def list_dir(self, path: str = ".", depth: int = 4) -> list[str]:
-        """List files and directories recursively at the given path, up to `depth` levels deep. Path is relative to /workspace. Defaults to workspace root."""
+        """List files and directories recursively at the given path, up to `depth` levels deep. Path is relative to the workspace root. Defaults to workspace root."""
         results: list[str] = []
         with _tool_errors(path, missing="directory"):
             target: Path = self._resolve(path)
             self._walk(target, target, depth, results)
-        return sorted(results)
+        return self._cap_list(sorted(results))
 
     def _walk(self, base: Path, current: Path, depth: int, results: list[str]) -> None:
         """Collect paths (relative to `base`) of entries under `current`, recursing up to `depth` levels."""
@@ -183,14 +196,16 @@ class FilesystemTool(Tool):
                 self._walk(base, entry, depth - 1, results)
 
     def search(self, pattern: str, path: str = ".", depth: int = 4) -> str:
-        """Search for a regex pattern recursively within path, up to `depth` levels deep. Path is relative to /workspace. Returns matching lines in the format 'file:lineno: content'."""
+        """Search for a regex pattern recursively within path, up to `depth` levels deep. Path is relative to the workspace root. Returns matching lines in the format 'file:lineno: content'."""
         try:
             root: Path = self._resolve(path)
             regex: Pattern[str] = re.compile(pattern)
             results: list[str] = []
             for file in self._searchable_files(root, depth):
                 self._search_file(file, regex, results)
-            return "\n".join(results) if results else "No matches found"
+            if not results:
+                return "No matches found"
+            return self._cap("\n".join(results), "narrow the `path` or the pattern")
         except ValueError as e:
             raise ToolError(str(e)) from e
         except re.error as e:
@@ -227,10 +242,28 @@ class FilesystemTool(Tool):
         except Exception:
             return
 
-    def _read(self, path: str, newline: str | None = None) -> str:
-        """Read a workspace file as text, turning failures into `ToolError`."""
+    def _read(
+        self,
+        path: str,
+        newline: str | None = None,
+        errors: str = "replace",
+        readable: bool = False,
+    ) -> str:
+        """Read a workspace file as text, turning failures into `ToolError`.
+
+        With `readable`, also a file of `read_only_dirs`.
+        """
         with _tool_errors(path, missing="file"):
-            return self._resolve(path).read_text(encoding="utf-8", newline=newline)
+            target: Path | None = self._readable(path) if readable else None
+            return (target or self._resolve(path)).read_text(
+                encoding="utf-8", errors=errors, newline=newline
+            )
+
+    def _readable(self, path: str) -> Path | None:
+        """`path`, resolved, if it is in one of `read_only_dirs`."""
+        target: Path = (self.workspace_root / path).resolve()
+        dirs = (directory.resolve() for directory in self.read_only_dirs)
+        return target if any(map(target.is_relative_to, dirs)) else None
 
     def _resolve(self, path: str) -> Path:
         """Resolve path relative to base, ensuring it stays within base."""
@@ -242,3 +275,23 @@ class FilesystemTool(Tool):
     def _is_inside(self, entry: Path) -> bool:
         """Whether `entry`, with symlinks followed, stays within the workspace."""
         return entry.resolve().is_relative_to(self.workspace_root)
+
+    def _cap(self, text: str, hint: str) -> str:
+        if len(text) <= self.max_output:
+            return text
+        left: int = len(text) - self.max_output
+        return f"{text[: self.max_output]}\n[… {left:,} more characters: {hint} …]"
+
+    def _cap_list(self, entries: list[str]) -> list[str]:
+        kept: list[str] = []
+        size: int = 0
+        for entry in entries:
+            size += len(entry) + 1
+            if size > self.max_output:
+                left: int = len(entries) - len(kept)
+                kept.append(
+                    f"[… {left:,} more entries: pass a smaller `depth` or a subdirectory …]"
+                )
+                break
+            kept.append(entry)
+        return kept

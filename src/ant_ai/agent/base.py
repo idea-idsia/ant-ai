@@ -20,12 +20,14 @@ from ant_ai.agent.skill_support import AgentSkills
 from ant_ai.agent.subagent import SubagentTool
 from ant_ai.agent.turn import final_answer, stream_turn
 from ant_ai.llm.protocol import ChatLLM
+from ant_ai.tools.builtins.filesystem_tool import FilesystemTool
 from ant_ai.tools.builtins.planning_tool import PlanningTool
 from ant_ai.tools.registry import ToolRegistry
 from ant_ai.tools.tool import Tool
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
+    from pathlib import Path
 
     from pydantic import BaseModel
 
@@ -68,6 +70,9 @@ class BaseAgent(AgentSkills, AgentExtensions):
     _registry: ToolRegistry = PrivateAttr()
     _loop: BaseAgentLoop = PrivateAttr()
     _private_tools: dict[int, Tool] = PrivateAttr(default_factory=dict)
+    # Pydantic validates an agent again when it becomes a field of a model:
+    # building it again would drop the tools added since.
+    _built: bool = PrivateAttr(default=False)
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
@@ -80,6 +85,8 @@ class BaseAgent(AgentSkills, AgentExtensions):
 
     @model_validator(mode="after")
     def _build(self) -> BaseAgent:
+        if self._built:
+            return self
         # Copies, so the agent's own fields are not changed and a rebuild adds nothing twice.
         # After `_agents_as_tools` the list holds only tools.
         tools: list[Tool] = [
@@ -91,7 +98,9 @@ class BaseAgent(AgentSkills, AgentExtensions):
         for t in tools:
             self._register_tool(t)
         self._load_skills()
+        self._let_read([skill.skill_dir for skill in self._skills])
         self._loop: BaseAgentLoop = self._make_loop()
+        self._built = True
         return self
 
     def _register_tool(self, tool: Tool) -> None:
@@ -106,6 +115,14 @@ class BaseAgent(AgentSkills, AgentExtensions):
         for t in self._registry.tools:
             if id(t) not in before:
                 self._private_tools[id(t)] = t
+
+    def _let_read(self, directories: list[Path]) -> None:
+        """Let the file tools of this agent read `directories`, such as its skills'."""
+        for tool in self.tools:
+            if isinstance(tool, FilesystemTool):
+                tool.read_only_dirs = list(
+                    dict.fromkeys([*tool.read_only_dirs, *directories])
+                )
 
     def _delegable_tools(self) -> dict[str, Tool]:
         """The tools a `SubagentTool` can give to a subagent, by name."""

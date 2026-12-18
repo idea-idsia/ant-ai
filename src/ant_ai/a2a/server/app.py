@@ -22,7 +22,8 @@ from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from starlette.applications import Starlette
 from starlette.authentication import AuthenticationBackend
-from starlette.routing import BaseRoute
+from starlette.routing import BaseRoute, Match, Mount
+from starlette.types import Scope
 
 from ant_ai.a2a.protocol import AGENT_ONLY_KEYS, with_extension
 from ant_ai.a2a.server.auth import auth_middleware
@@ -99,7 +100,7 @@ class A2AServer(BaseModel):
         return [
             *create_agent_card_routes(self.agent_card),
             *create_jsonrpc_routes(self._request_handler, rpc_url="/"),
-            *create_rest_routes(self._request_handler),
+            *map(_http_only, create_rest_routes(self._request_handler)),
         ]
 
     def starlette_app(self) -> Starlette:
@@ -131,6 +132,21 @@ class A2AServer(BaseModel):
         app: Starlette = self.fastapi_app() if use_fastapi else self.starlette_app()
         logger.info(f"Using {'FastAPI' if use_fastapi else 'Starlette'} application")
         run_uvicorn(app, self.host, self.port)
+
+
+class _HttpMount(Mount):
+    """A mount that leaves WebSocket paths, such as ACP's, to the routes after it."""
+
+    def matches(self, scope: Scope) -> tuple[Match, Scope]:
+        if scope["type"] != "http":
+            return Match.NONE, {}
+        return super().matches(scope)
+
+
+def _http_only(route: BaseRoute) -> BaseRoute:
+    if isinstance(route, Mount):
+        return _HttpMount(route.path, routes=route.routes)
+    return route
 
 
 class _RequestHandler(DefaultRequestHandler):
