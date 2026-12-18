@@ -90,12 +90,12 @@ async def test_compression_trigger(messages, options, compresses):
     assert (labels(state.messages)[0] == "SUMMARY") is compresses
 
 
-async def test_older_messages_become_one_system_summary_before_the_kept_tail():
+async def test_older_messages_become_one_summary_before_the_kept_tail():
     state, llm = await compress(
         [u("m1"), u("m2"), u("m3"), u("m4"), u("m5")], max_messages=5, keep_last=2
     )
 
-    assert state.messages[0] == Message(role="system", content=f"{_SUMMARY_PREFIX}S")
+    assert state.messages[0] == Message(role="user", content=f"{_SUMMARY_PREFIX}S")
     assert labels(state.messages) == ["SUMMARY", "m4", "m5"]
     assert llm.requests[0].contents[0].endswith("\n\nuser: m1\nuser: m2\nuser: m3")
 

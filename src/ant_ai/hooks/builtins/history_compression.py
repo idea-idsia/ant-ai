@@ -42,8 +42,10 @@ def _message_text(m: BaseMessage) -> str:
 class HistoryCompressionHook(AgentHook, BaseModel):
     """Monitors conversation history in ``State`` and compresses older messages via LLM summarisation when a configurable threshold is exceeded.
 
-    The compressed summary replaces the older messages as a single ``system``
-    message, keeping the context window manageable for long-running agents.
+    The compressed summary replaces the older messages as a single ``user``
+    message, keeping the context window manageable for long-running agents. It is
+    not a ``system`` message: the agent's system prompt is sent first, and many chat
+    templates (Qwen3.5's, for one) reject a system message anywhere else.
     Triggers in ``before_model`` (once per outer loop step, never on retries);
     preserves the most recent ``keep_last`` messages verbatim. The internal
     summarisation LLM call does not go through hooks to avoid infinite recursion.
@@ -169,7 +171,7 @@ class HistoryCompressionHook(AgentHook, BaseModel):
         summary = response.message.content or ""
 
         state.messages = [
-            Message(role="system", content=f"{_SUMMARY_PREFIX}{summary}"),
+            Message(role="user", content=f"{_SUMMARY_PREFIX}{summary}"),
             *keep,
         ]
         # Record the compressed baseline (everything before the current trigger message)
