@@ -28,6 +28,7 @@ from ant_ai.agent.agent import Agent
 from ant_ai.core.events import (
     ClarificationNeededEvent,
     FinalAnswerEvent,
+    MaxStepsReachedEvent,
     StartEvent,
     ToolCallingEvent,
     ToolResultEvent,
@@ -245,6 +246,19 @@ async def test_prompt_streams_the_answer_and_ends_the_turn(adapter, workflow, cl
     assert result.usage is None
     assert [s for s, _ in client.updates] == [sid]
     assert client.messages == ["Hello!"]
+
+
+async def test_prompt_reports_the_step_limit(adapter, workflow):
+    workflow.turns.append(
+        [ToolCallingEvent(tool_calls=(_ask_call(),)), MaxStepsReachedEvent()]
+    )
+    sid = await new_session(adapter)
+
+    result = await prompt(adapter, sid, "Keep going")
+    following = await prompt(adapter, sid, "Thanks")
+
+    assert result.stop_reason == "max_turn_requests"
+    assert following.stop_reason == "end_turn"
 
 
 async def test_prompt_sums_usage_once_per_model_call(adapter, workflow):

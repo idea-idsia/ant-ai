@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 from acp.schema import (
     EmbeddedResourceContentBlock,
     PromptResponse,
+    StopReason,
     TextContentBlock,
     TextResourceContents,
     Usage,
@@ -23,6 +24,7 @@ from ant_ai.acp.tools import (
 )
 from ant_ai.core.events import (
     FinalAnswerEvent,
+    MaxStepsReachedEvent,
     ToolCallingEvent,
     event_to_message,
 )
@@ -112,7 +114,10 @@ class ACPTurnRunner:
 
         async def run() -> PromptResponse:
             nonlocal used
+            stop_reason: StopReason = "end_turn"
             async for event in self._workflow.stream(agent=agent, ctx=ctx, state=state):
+                if isinstance(event, MaxStepsReachedEvent):
+                    stop_reason = "max_turn_requests"
                 if (
                     isinstance(event, (ToolCallingEvent, FinalAnswerEvent))
                     and event.usage is not None
@@ -125,7 +130,7 @@ class ACPTurnRunner:
             if session_id in sessions.histories:
                 sessions.histories[session_id].extend(turn)
                 sessions.touch(session_id)
-            return PromptResponse(stop_reason="end_turn")
+            return PromptResponse(stop_reason=stop_reason)
 
         response = await self.cancellable(session_id, run())
         if used is not None:
