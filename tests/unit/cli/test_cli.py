@@ -300,6 +300,56 @@ async def test_clear_starts_a_new_file_and_resume_without_history_is_false(tmp_p
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize(
+    "saved", ['[{"role": "user", "cont', '[{"kind": "old-message", "text": "hi"}]']
+)
+def test_continue_with_an_unreadable_conversation_starts_a_new_one(
+    tmp_path, monkeypatch, capsys, saved
+):
+    from ant_ai.llm import integrations
+
+    old = history.new_file(tmp_path)
+    old.parent.mkdir(parents=True)
+    old.write_text(saved)
+    llm = ScriptedLLM(answer("all done"))
+    monkeypatch.setattr(integrations, "LiteLLMChat", lambda **kw: llm)
+
+    assert main(["-m", "openai/x", "-C", str(tmp_path), "-c", "say", "hi"]) == 0
+
+    out = capsys.readouterr().out
+    assert f"could not load {old.name}" in out
+    assert "all done" in out
+    assert [m.content for m in llm.seen[0][1:]] == ["say hi"]
+
+
+@pytest.mark.unit
+async def test_resume_of_an_unreadable_conversation_keeps_the_loop_going(
+    tmp_path, monkeypatch
+):
+    from ant_ai.cli import prompt
+    from ant_ai.cli.app import _repl
+
+    lines = iter(["hello", "/resume", "again", "/exit"])
+
+    async def typed(hint):
+        return next(lines)
+
+    monkeypatch.setattr(prompt, "read_message", typed)
+    llm = ScriptedLLM(answer("one"), answer("two"))
+    session = recording_session(llm, tmp_path)
+    broken = history.new_file(tmp_path)
+    broken.parent.mkdir(parents=True, exist_ok=True)
+    broken.write_text("not json")
+
+    await _repl(session, "hint", session.renderer)
+
+    out = session.renderer.console.export_text()
+    assert f"could not load {broken.name}" in out
+    assert "two" in out
+    assert [m.content for m in llm.seen[1][1:]] == ["hello", "one", "again"]
+
+
+@pytest.mark.unit
 async def test_the_plan_is_saved_with_the_conversation_not_in_the_workspace(
     tmp_path, monkeypatch
 ):

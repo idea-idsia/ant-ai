@@ -171,12 +171,19 @@ class Session:
         """Continue the latest conversation saved for this workspace.
 
         Returns:
-            False if there is none, and the current conversation goes on.
+            False if there is none or it cannot be read: a note says which, and
+            the current conversation goes on.
         """
         last = history.latest(self.workspace, self._history_dir)
         if last is None:
+            self.renderer.note("no saved conversation in this folder")
             return False
-        self.state = State(messages=history.load(last))
+        try:
+            messages = history.load(last)
+        except (OSError, ValueError) as e:
+            self.renderer.note(f"could not load {last.name}: {e}")
+            return False
+        self.state = State(messages=messages)
         if last != self.file:
             self._always.clear()
         self.file = last
@@ -211,8 +218,6 @@ async def _repl(session: Session, hint: str, renderer: Renderer) -> None:
         if text == "/resume":
             if session.resume():
                 renderer.note(f"resumed: {len(session.state.messages)} messages")
-            else:
-                renderer.note("no saved conversation in this folder")
             renderer.console.print()
             continue
         if text == "/details":
@@ -390,8 +395,8 @@ def main(argv: list[str] | None = None) -> int:
         auto_approve=args.yes,
         max_steps=args.max_steps,
     )
-    if args.resume and not session.resume():
-        console.print(Text("ant: no saved conversation in this folder", style="dim"))
+    if args.resume:
+        session.resume()
     try:
         if args.prompt:
             asyncio.run(session.ask(" ".join(args.prompt)))
