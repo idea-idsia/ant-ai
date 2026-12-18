@@ -1,15 +1,24 @@
 from __future__ import annotations
 
+import asyncio
+import os
 import re
-import subprocess
+import signal
+import sys
+from asyncio.subprocess import DEVNULL, PIPE, Process
+from contextlib import suppress
 from re import Pattern
-from subprocess import CompletedProcess
 
-from ant_ai.tools.tool import Tool
+from pydantic import Field
+
+from ant_ai.tools.tool import Tool, ToolError
 
 # `;`, `&&`, `||`, `|`, `|&`, newline and `&`, but not the `&` of redirections like `2>&1`.
 _COMMAND_SEPARATOR: Pattern[str] = re.compile(r"&&|\|\||\|&?|;|\n|(?<![<>])&(?!>)")
 _COMMAND_SUBSTITUTION: Pattern[str] = re.compile(r"\$\(|`|<\(|>\(")
+# Output that programs left in the background still write, once the command has
+# exited, is read for this long.
+_DRAIN_SECONDS = 0.2
 
 
 class ShellTool(Tool):
@@ -42,29 +51,75 @@ class ShellTool(Tool):
         substitution (`$(...)`, backticks) is refused. Each command must match a
         pattern from its start (`re.match`): end the pattern with `\\b` (e.g.
         `ls\\b`) so that it does not also allow longer names (`lsof`).
-        Policy violations, timeouts, and runtime errors are returned as a dict
-        with a non-zero `returncode` and the reason in `stderr`, so the agent
-        receives a recoverable error rather than an exception.
+        A refused command raises `ToolError`, which the agent sees as an error.
+        `run` returns when the command's shell exits: programs it starts with
+        `&` keep running. A timeout, or a cancelled call, kills the command and
+        what it started; a timeout returns the output so far with `timed_out`.
     """
 
-    cwd: str = "/workspace"
-    timeout: int = 60
+    cwd: str = Field(default="/workspace", description="Directory the commands run in.")
+    timeout: int = Field(default=60, description="Seconds a command may run.")
+    max_output: int = Field(
+        default=10_000,
+        description="The most bytes of each output returned to the model, half from "
+        "its start and half from its end.",
+    )
     allowed_commands: list[str] | None = None
     blocked_commands: list[str] | None = None
 
-    def run(self, command: str) -> dict:
-        """Execute a shell command in the workspace. Prefer running scripts by filename (e.g. `python3 hello.py`) over passing file contents inline.
+    async def run(self, command: str) -> dict:
+        """Execute a shell command in the workspace. Prefer running scripts by filename (e.g. `python3 hello.py`) over passing file contents inline. Long output keeps its start and end.
 
         Args:
             command: The shell command to execute.
 
         Returns:
-            A dict with keys: stdout, stderr, returncode.
+            A dict with keys: stdout, stderr, returncode (null if it timed out), timed_out, omitted (bytes left out of the middle of the output).
         """
         violation: str | None = self._policy_violation(command)
         if violation is not None:
-            return _failure(violation)
-        return self._execute(command)
+            raise ToolError(violation)
+        try:
+            process: Process = await asyncio.create_subprocess_shell(
+                command,
+                cwd=self.cwd,
+                stdin=DEVNULL,
+                stdout=PIPE,
+                stderr=PIPE,
+                # A group of its own, to kill what it starts.
+                process_group=0 if sys.platform != "win32" else None,
+            )
+        except FileNotFoundError as exc:
+            raise ToolError(f"Working directory not found: {self.cwd}") from exc
+        out, err = _Capture(self.max_output), _Capture(self.max_output)
+        reading = asyncio.gather(
+            _collect(process.stdout, out), _collect(process.stderr, err)
+        )
+        timed_out = False
+        try:
+            try:
+                async with asyncio.timeout(self.timeout):
+                    await _exited(process)
+            except TimeoutError:
+                timed_out = True
+                _kill(process)
+                await _exited(process)
+            # What it left in the background may keep the pipes open.
+            await asyncio.wait({reading}, timeout=_DRAIN_SECONDS)
+        except BaseException:
+            _kill(process)
+            raise
+        finally:
+            reading.cancel()
+            with suppress(asyncio.CancelledError):
+                await reading
+        return {
+            "stdout": out.text(),
+            "stderr": err.text(),
+            "returncode": None if timed_out else process.returncode,
+            "timed_out": timed_out,
+            "omitted": out.omitted + err.omitted,
+        }
 
     def _policy_violation(self, command: str) -> str | None:
         """Return why `command` is refused by the allow/block lists, or None if it may run."""
@@ -76,28 +131,64 @@ class ShellTool(Tool):
             return "Command is blocked by policy"
         return None
 
-    def _execute(self, command: str) -> dict:
-        """Run `command` in `cwd`, turning failures into a non-zero result."""
-        try:
-            result: CompletedProcess[str] = subprocess.run(
-                command,
-                cwd=self.cwd,
-                capture_output=True,
-                text=True,
-                timeout=self.timeout,
-                shell=True,
-            )
-        except subprocess.TimeoutExpired:
-            return _failure(f"Command timed out after {self.timeout} seconds")
-        except FileNotFoundError:
-            return _failure(f"Working directory not found: {self.cwd}")
-        except Exception as e:
-            return _failure(str(e))
-        return {
-            "stdout": result.stdout,
-            "stderr": result.stderr,
-            "returncode": result.returncode,
-        }
+
+class _Capture:
+    """Keeps the first and last `limit // 2` bytes added, and counts the rest."""
+
+    def __init__(self, limit: int) -> None:
+        self._head_limit: int = limit // 2
+        self._tail_limit: int = limit - self._head_limit
+        self._head = bytearray()
+        self._tail = bytearray()
+        self._total: int = 0
+
+    def add(self, chunk: bytes) -> None:
+        self._total += len(chunk)
+        room: int = self._head_limit - len(self._head)
+        if room > 0:
+            self._head += chunk[:room]
+            chunk = chunk[room:]
+        if chunk and self._tail_limit:
+            self._tail += chunk
+            if len(self._tail) > self._tail_limit:
+                del self._tail[: len(self._tail) - self._tail_limit]
+
+    @property
+    def omitted(self) -> int:
+        return self._total - len(self._head) - len(self._tail)
+
+    def text(self) -> str:
+        """The output kept, with a line where bytes were left out."""
+        head: str = self._head.decode(errors="replace")
+        tail: str = self._tail.decode(errors="replace")
+        if not self.omitted:
+            return head + tail
+        return f"{head}\n[… {self.omitted:,} bytes left out …]\n{tail}"
+
+
+async def _collect(stream: asyncio.StreamReader | None, capture: _Capture) -> None:
+    """Read `stream` to its end into `capture`."""
+    if stream is None:
+        return
+    while chunk := await stream.read(1 << 16):
+        capture.add(chunk)
+
+
+def _kill(process: Process) -> None:
+    """Kill every process of a command, not only its shell."""
+    with suppress(ProcessLookupError, PermissionError):
+        if sys.platform == "win32":
+            process.kill()
+        else:
+            os.killpg(process.pid, signal.SIGKILL)
+
+
+async def _exited(process: Process) -> None:
+    """Wait for `process` to end; `wait()` also waits for its pipes to close."""
+    delay: float = 0.001
+    while process.returncode is None:
+        await asyncio.sleep(delay)
+        delay = min(delay * 2, 0.05)
 
 
 def _any_pattern(patterns: list[str]) -> Pattern[str]:
@@ -115,7 +206,3 @@ def _is_allowed(command: str, patterns: list[str]) -> bool:
         and bool(parts)
         and all(allowed.match(part) for part in parts)
     )
-
-
-def _failure(stderr: str) -> dict:
-    return {"stdout": "", "stderr": stderr, "returncode": -1}

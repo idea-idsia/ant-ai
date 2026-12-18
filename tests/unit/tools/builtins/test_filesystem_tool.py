@@ -283,8 +283,8 @@ async def test_edits_of_one_step_to_the_same_file_are_all_kept(
     # Slow each edit between reading and writing, so both read before either writes.
     read = FilesystemTool._read
 
-    def slow_read(self, path, newline=None):
-        text = read(self, path, newline)
+    def slow_read(self, path, **kwargs):
+        text = read(self, path, **kwargs)
         time.sleep(0.05)
         return text
 
@@ -295,3 +295,28 @@ async def test_edits_of_one_step_to_the_same_file_are_all_kept(
         asyncio.to_thread(fs_tool.edit_file, "config.txt", "b=1", "b=2"),
     )
     assert (workspace / "config.txt").read_text(encoding="utf-8") == "a=2\nb=2\n"
+
+
+def test_edit_file_keeps_bytes_that_are_not_utf8(
+    workspace: Path, fs_tool: FilesystemTool
+) -> None:
+    (workspace / "latin.txt").write_bytes(b"caf\xe9 x=1")
+    assert fs_tool.read_file("latin.txt") == "caf\ufffd x=1"
+    fs_tool.edit_file("latin.txt", "x=1", "x=2")
+    assert (workspace / "latin.txt").read_bytes() == b"caf\xe9 x=2"
+
+
+def test_long_results_are_cut_with_a_note(workspace: Path) -> None:
+    (workspace / "big.txt").write_text("HIT\n" * 100, encoding="utf-8")
+    for name in "abcdefghij":
+        (workspace / f"{name}.txt").touch()
+    fs = FilesystemTool(workspace_root=str(workspace), max_output=20)
+
+    assert fs.read_file("big.txt").startswith("HIT\n" * 5 + "\n[… 380 more characters")
+    assert "more characters: narrow the `path`" in fs.search("HIT")
+    assert fs.list_dir() == [
+        "a.txt",
+        "b.txt",
+        "big.txt",
+        "[… 8 more entries: pass a smaller `depth` or a subdirectory …]",
+    ]
