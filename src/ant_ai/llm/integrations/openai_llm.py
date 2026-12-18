@@ -12,21 +12,12 @@ from ant_ai.core.message import BaseMessage, Message, MessageChunk, ToolFunction
 from ant_ai.core.response import (
     ChatLLMResponse,
     ChatLLMStreamChunk,
-    TokenUsage,
     ToolCall,
 )
 from ant_ai.core.types import InvocationContext
 from ant_ai.llm.exceptions import ContextWindowExceededError
+from ant_ai.llm.integrations._usage import token_usage
 from ant_ai.llm.protocol import ChatLLM
-
-
-def _token_usage(usage: Any) -> TokenUsage | None:
-    """The usage of an OpenAI-shaped response, in the library's own type."""
-    if usage is None or usage.prompt_tokens is None or usage.completion_tokens is None:
-        return None
-    return TokenUsage(
-        input_tokens=usage.prompt_tokens, output_tokens=usage.completion_tokens
-    )
 
 
 def _drop_none(**kwargs) -> dict[str, Any]:
@@ -69,7 +60,7 @@ def _to_chatllm_response(response: ChatCompletion) -> ChatLLMResponse:
     return ChatLLMResponse(
         message=Message(role="assistant", content=message.content or ""),
         tool_calls=tool_calls,
-        usage=_token_usage(response.usage),
+        usage=token_usage(response.usage),
         reasoning=getattr(message, "reasoning_content", None) or None,
     )
 
@@ -128,6 +119,7 @@ class OpenAIChat(ChatLLM):
         context_window: int | None = None,
     ) -> None:
         self.model: str = model
+        self.provider: str | None = "openai"
         self.context_window: int | None = context_window
         self.api_key: str | None = (
             api_key if api_key is not None else os.getenv("OPENAI_API_KEY")
@@ -218,7 +210,7 @@ class OpenAIChat(ChatLLM):
                     if chunk.choices:
                         for item in _delta_chunks(chunk.choices[0].delta):
                             yield item
-                    usage = _token_usage(chunk.usage) or usage
+                    usage = token_usage(chunk.usage) or usage
                 if usage is not None:
                     yield ChatLLMStreamChunk(
                         delta=MessageChunk(role="assistant", delta=""),

@@ -18,6 +18,7 @@ from ant_ai.core.events import (
 from ant_ai.core.message import BaseMessage, Message
 from ant_ai.core.types import InvocationContext, State
 from ant_ai.observer import obs
+from ant_ai.steps.tracing import workflow_span
 
 START = "START"
 END = "END"
@@ -311,60 +312,64 @@ class Workflow[StateT: State = State](BaseModel):
             agent_name=agent.name,
             user_input=run.state.last_message if run.state.messages else None,
         ):
-            await obs.event(
-                "workflow.start",
-                **trace,
-                agent_name=agent.name,
-                input=[
-                    {"role": m.role, "content": m.content} for m in run.state.messages
-                ],
-                start_at=start_at,
-                max_steps=self.max_steps,
-            )
+            async with workflow_span(agent.name):
+                await obs.event(
+                    "workflow.start",
+                    **trace,
+                    agent_name=agent.name,
+                    input=[
+                        {"role": m.role, "content": m.content}
+                        for m in run.state.messages
+                    ],
+                    start_at=start_at,
+                    max_steps=self.max_steps,
+                )
 
-            yield StartEvent(
-                origin=EventOrigin(layer="workflow", node=current, run_step=run.step),
-                content="Workflow started",
-                session_id=session_id,
-            )
+                yield StartEvent(
+                    origin=EventOrigin(
+                        layer="workflow", node=current, run_step=run.step
+                    ),
+                    content="Workflow started",
+                    session_id=session_id,
+                )
 
-            while True:
-                if current == END:
-                    final_content = _final_content(run.state)
-                    await obs.event(
-                        "workflow.end",
-                        steps=run.step,
-                        finish_reason="completed",
-                        output=final_content,
-                    )
-                    yield CompletedEvent(
-                        origin=EventOrigin(
-                            layer="workflow", node=current, run_step=run.step
-                        ),
-                        content=final_content or "Workflow completed",
-                        answer=_final_answer(run.state),
-                        session_id=session_id,
-                    )
-                    return
+                while True:
+                    if current == END:
+                        final_content = _final_content(run.state)
+                        await obs.event(
+                            "workflow.end",
+                            steps=run.step,
+                            finish_reason="completed",
+                            output=final_content,
+                        )
+                        yield CompletedEvent(
+                            origin=EventOrigin(
+                                layer="workflow", node=current, run_step=run.step
+                            ),
+                            content=final_content or "Workflow completed",
+                            answer=_final_answer(run.state),
+                            session_id=session_id,
+                        )
+                        return
 
-                if run.step >= self.max_steps:
-                    await obs.event(
-                        "workflow.max_steps",
-                        steps=run.step,
-                        max_steps=self.max_steps,
-                        finish_reason="max_steps",
-                        output=_final_content(run.state),
-                    )
-                    raise RuntimeError("Max steps exceeded.")
+                    if run.step >= self.max_steps:
+                        await obs.event(
+                            "workflow.max_steps",
+                            steps=run.step,
+                            max_steps=self.max_steps,
+                            finish_reason="max_steps",
+                            output=_final_content(run.state),
+                        )
+                        raise RuntimeError("Max steps exceeded.")
 
-                if current != START:
-                    run.step += 1
-                    async for ev in self._run_node(agent, run, ctx, current):
-                        if ev.session_id is None:
-                            ev.session_id = session_id
-                        yield ev
+                    if current != START:
+                        run.step += 1
+                        async for ev in self._run_node(agent, run, ctx, current):
+                            if ev.session_id is None:
+                                ev.session_id = session_id
+                            yield ev
 
-                current = await self._next(agent, run.state, ctx, current, run.step)
+                    current = await self._next(agent, run.state, ctx, current, run.step)
 
     async def ainvoke(
         self,

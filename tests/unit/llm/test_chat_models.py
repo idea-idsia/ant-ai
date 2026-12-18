@@ -59,6 +59,23 @@ async def test_tool_calls_and_reasoning(backend: Backend, mode: str):
 
 
 @pytest.mark.parametrize("mode", MODES)
+async def test_usage_tells_cached_and_reasoning_tokens(backend: Backend, mode: str):
+    usage = {
+        "prompt_tokens": 50,
+        "completion_tokens": 9,
+        "total_tokens": 59,
+        "prompt_tokens_details": {"cached_tokens": 40},
+        "completion_tokens_details": {"reasoning_tokens": 3},
+    }
+    backend.reply = {**completion("Hi"), "usage": usage}
+
+    result = await respond(backend.llm, mode)
+    assert result.usage == TokenUsage(
+        input_tokens=50, output_tokens=9, cache_read_tokens=40, reasoning_tokens=3
+    )
+
+
+@pytest.mark.parametrize("mode", MODES)
 async def test_no_usage_when_the_server_reports_none(backend: Backend, mode: str):
     backend.reply = {**completion("Hi"), "usage": None}
     result = await respond(backend.llm, mode)

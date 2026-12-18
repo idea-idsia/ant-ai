@@ -33,6 +33,7 @@ class ChatLLM(Protocol):
     api_key: str | None
     api_base: str | None
     context_window: int | None = None
+    provider: str | None = None
 
     def invoke(
         self,
