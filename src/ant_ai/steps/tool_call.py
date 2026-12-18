@@ -3,34 +3,16 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Any
 
-from pydantic import BaseModel
-
 from ant_ai.core.message import ToolCallResultMessage
 from ant_ai.core.result import ClarificationNeededOutput
 from ant_ai.steps.tracing import tool_span
-from ant_ai.tools.tool import current_tool_call
+from ant_ai.tools.tool import current_tool_call, serialize_result
 
 if TYPE_CHECKING:
     from ant_ai.core.message import ToolCall
     from ant_ai.core.types import InvocationContext
     from ant_ai.tools.registry import ToolRegistry
     from ant_ai.tools.tool import Tool
-
-
-def serialize_result(res: Any) -> str:
-    """Serialize a tool result to a JSON string or plain string.
-
-    Args:
-        res: The raw value returned by a tool.
-
-    Returns:
-        A JSON string for Pydantic models, dicts, and lists; `str(res)` otherwise.
-    """
-    if isinstance(res, BaseModel):
-        return res.model_dump_json()
-    if isinstance(res, (dict, list)):
-        return json.dumps(res)
-    return str(res)
 
 
 def parse_args(args_str: str, tool_name: str) -> dict[str, Any]:
@@ -113,8 +95,8 @@ async def run_tool_call(
                     tool_call_id=tool_call_id,
                     tool_name=tool_name,
                 )
-            serialized = serialize_result(res)
-            span.update(output=serialized)
+            span.update(output=serialize_result(res))
+            serialized: str = tool._output_for_model(res, parsed_args)
         return ToolCallResultMessage(
             name=tool_name,
             tool_call_id=tool_call_id,

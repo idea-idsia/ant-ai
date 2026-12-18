@@ -80,7 +80,6 @@ async def test_shell_tool_run(builtins: dict[str, Tool]) -> None:
         "stderr": "",
         "returncode": 0,
         "timed_out": False,
-        "omitted": 0,
     }
 
 

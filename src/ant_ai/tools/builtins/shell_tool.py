@@ -8,10 +8,11 @@ import sys
 from asyncio.subprocess import DEVNULL, PIPE, Process
 from contextlib import suppress
 from re import Pattern
+from typing import Any
 
 from pydantic import Field
 
-from ant_ai.tools.tool import Tool, ToolError
+from ant_ai.tools.tool import Tool, ToolError, truncate
 
 # `;`, `&&`, `||`, `|`, `|&`, newline and `&`, but not the `&` of redirections like `2>&1`.
 _COMMAND_SEPARATOR: Pattern[str] = re.compile(r"&&|\|\||\|&?|;|\n|(?<![<>])&(?!>)")
@@ -19,6 +20,8 @@ _COMMAND_SUBSTITUTION: Pattern[str] = re.compile(r"\$\(|`|<\(|>\(")
 # Output that programs left in the background still write, once the command has
 # exited, is read for this long.
 _DRAIN_SECONDS = 0.2
+# Of an output, only this many bytes from its start and its end are kept in memory.
+_CAPTURE_BYTES = 1 << 20
 
 
 class ShellTool(Tool):
@@ -61,10 +64,11 @@ class ShellTool(Tool):
         default=".", description="Directory the commands run in; the current one."
     )
     timeout: int = Field(default=60, description="Seconds a command may run.")
-    max_output: int = Field(
+    max_output_chars: int | None = Field(
         default=10_000,
-        description="The most bytes of each output returned to the model, half from "
-        "its start and half from its end.",
+        ge=1,
+        description="The most characters of each of stdout and stderr that reach "
+        "the model, half from the start and half from the end. None for no limit.",
     )
     allowed_commands: list[str] | None = None
     blocked_commands: list[str] | None = None
@@ -76,7 +80,7 @@ class ShellTool(Tool):
             command: The shell command to execute.
 
         Returns:
-            A dict with keys: stdout, stderr, returncode (null if it timed out), timed_out, omitted (bytes left out of the middle of the output).
+            A dict with keys: stdout, stderr, returncode (null if it timed out), timed_out.
         """
         violation: str | None = self._policy_violation(command)
         if violation is not None:
@@ -93,7 +97,7 @@ class ShellTool(Tool):
             )
         except FileNotFoundError as exc:
             raise ToolError(f"Working directory not found: {self.cwd}") from exc
-        out, err = _Capture(self.max_output), _Capture(self.max_output)
+        out, err = _Capture(_CAPTURE_BYTES), _Capture(_CAPTURE_BYTES)
         reading = asyncio.gather(
             _collect(process.stdout, out), _collect(process.stderr, err)
         )
@@ -120,7 +124,17 @@ class ShellTool(Tool):
             "stderr": err.text(),
             "returncode": None if timed_out else process.returncode,
             "timed_out": timed_out,
-            "omitted": out.omitted + err.omitted,
+        }
+
+    def process_output(self, output: Any, name: str, args: dict[str, Any]) -> Any:
+        """Keep the start and the end of a long stdout and stderr, where a failing command says why."""
+        if self.max_output_chars is None or not isinstance(output, dict):
+            return super().process_output(output, name, args)
+        hint = "filter the output, e.g. with `grep`, `head` or `tail`"
+        return output | {
+            stream: truncate(output[stream], self.max_output_chars, hint=hint)
+            for stream in ("stdout", "stderr")
+            if isinstance(output.get(stream), str)
         }
 
     def _policy_violation(self, command: str) -> str | None:

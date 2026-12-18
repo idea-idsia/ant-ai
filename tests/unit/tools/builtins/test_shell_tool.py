@@ -20,7 +20,6 @@ def result(stdout: str = "", stderr: str = "", returncode: int | None = 0) -> di
         "stderr": stderr,
         "returncode": returncode,
         "timed_out": False,
-        "omitted": 0,
     }
 
 
@@ -57,12 +56,30 @@ async def test_background_programs_do_not_hold_the_call(tmp_path: Path) -> None:
     assert (tmp_path / "later").exists()
 
 
-async def test_long_output_keeps_its_start_and_end(tmp_path: Path) -> None:
-    shell = ShellTool(cwd=str(tmp_path), max_output=10)
+async def test_the_model_gets_the_start_and_end_of_a_long_output(
+    tmp_path: Path,
+) -> None:
+    shell = ShellTool(cwd=str(tmp_path), max_output_chars=10)
+    got = await shell.run("printf 'abcde%.0s' $(seq 100); printf END; echo oops >&2")
+    assert len(got["stdout"]) == 503
+
+    shown = shell.process_output(got, "run", {"command": "..."})
+
+    assert shown["stdout"] == (
+        "abcde\n[… 493 characters left out: filter the output, e.g. with `grep`, "
+        "`head` or `tail` …]\ndeEND"
+    )
+    assert shown["stderr"] == "oops\n"
+    assert shown["returncode"] == 0
+
+
+async def test_an_output_past_the_memory_guard_keeps_its_start_and_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("ant_ai.tools.builtins.shell_tool._CAPTURE_BYTES", 10)
+    shell = ShellTool(cwd=str(tmp_path), max_output_chars=None)
     got = await shell.run("printf 'abcde%.0s' $(seq 100); printf END")
-    assert got["omitted"] == 503 - 10
-    assert got["stdout"].startswith("abcde\n[… 493 bytes left out …]\n")
-    assert got["stdout"].endswith("deEND")
+    assert got["stdout"] == "abcde\n[… 493 bytes left out …]\ndeEND"
 
 
 async def test_cancelling_the_call_stops_the_command(tmp_path: Path) -> None:

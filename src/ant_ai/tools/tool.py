@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import json
 import typing
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
@@ -32,6 +33,57 @@ current_tool_call: ContextVar[ToolCall | None] = ContextVar(
     "current_tool_call", default=None
 )
 """The tool call being executed, set by `ToolStep` while its tool runs."""
+
+_CUT_HINT: str = "call the tool again with narrower arguments to get less"
+
+
+def serialize_result(res: Any) -> str:
+    """Serialize a tool result to a JSON string or plain string.
+
+    Args:
+        res: The raw value returned by a tool.
+
+    Returns:
+        A JSON string for Pydantic models, dicts, and lists; `str(res)` otherwise.
+    """
+    if isinstance(res, BaseModel):
+        return res.model_dump_json()
+    if isinstance(res, (dict, list)):
+        return json.dumps(res)
+    return str(res)
+
+
+def truncate(
+    text: str,
+    max_chars: int,
+    *,
+    keep: Literal["start", "end", "both"] = "both",
+    hint: str | None = None,
+) -> str:
+    """Cut `text` to `max_chars` characters, with a note of how many were left out.
+
+    A helper for `Tool.process_output`. The note, and `hint` if given, tell the
+    model that the result was cut and how to get the rest.
+
+    Args:
+        text: The text to cut.
+        max_chars: The most characters of `text` to keep; the note comes on top.
+        keep: Which part to keep: the start, the end, or half of each.
+        hint: How the model can get the part left out.
+
+    Returns:
+        `text` itself when it fits, otherwise the part kept and the note.
+    """
+    left_out: int = len(text) - max_chars
+    if left_out <= 0:
+        return text
+    note: str = f"[… {left_out:,} characters left out{f': {hint}' if hint else ''} …]"
+    if keep == "start":
+        return f"{text[:max_chars]}\n{note}"
+    if keep == "end":
+        return f"{note}\n{text[left_out:]}"
+    head: int = max_chars // 2
+    return f"{text[:head]}\n{note}\n{text[len(text) - (max_chars - head) :]}"
 
 
 def _is_public_callable(name: str, value: Any) -> bool:
@@ -197,11 +249,19 @@ class Tool(BaseModel):
         default=None,
         description="The parameters needed by the tool. This is a self-constructed field.",
     )
+    max_output_chars: int | None = Field(
+        default=50_000,
+        ge=1,
+        description="The most characters of a result that reach the model (see "
+        "`process_output`). None for no limit.",
+    )
 
     _func: Callable[..., Any] | None = PrivateAttr(default=None)
     __namespace_methods__: list[str] = []
     _func_signature: inspect.Signature | None = PrivateAttr(default=None)
     _wants_ctx: bool = PrivateAttr(default=False)
+    # The class-based tool a method tool belongs to, and the method's name.
+    _method_of: tuple[Tool, str] | None = PrivateAttr(default=None)
 
     @model_validator(mode="after")
     def _set_defaults(self) -> Tool:
@@ -261,6 +321,35 @@ class Tool(BaseModel):
 
         bound = self._func_signature.bind_partial(*args, **kwargs)
         return self._func(*bound.args, **bound.kwargs)
+
+    def process_output(self, output: Any, name: str, args: dict[str, Any]) -> Any:
+        """What of one result of this tool reaches the model.
+
+        Called with every result before it goes into the conversation; the
+        trace keeps the result as the tool returned it. By default a result
+        longer than `max_output_chars`, once serialized, keeps its start and its
+        end, with a note of how much was left out. Override it to cut a result
+        in another way (see `truncate`), or to change it in any other way.
+
+        Args:
+            output: The result, as the tool returned it.
+            name: The tool's name; for a class-based tool, the method's name.
+            args: The arguments of the call.
+
+        Returns:
+            What the model gets, serialized as a result is.
+        """
+        if self.max_output_chars is None:
+            return output
+        text: str = serialize_result(output)
+        if len(text) <= self.max_output_chars:
+            return output
+        return truncate(text, self.max_output_chars, hint=_CUT_HINT)
+
+    def _output_for_model(self, output: Any, args: dict[str, Any]) -> str:
+        """Serialize what `process_output` keeps of `output`; a method tool uses its class's."""
+        owner, name = self._method_of or (self, self.name or "")
+        return serialize_result(owner.process_output(output, name, args))
 
     @property
     def is_namespace(self) -> bool:
@@ -373,6 +462,7 @@ class Tool(BaseModel):
                 name=f"{ns}_{method_name}",
                 description=doc.strip() or f"Method {method_name} on {ns}",
             )
+            method_tool._method_of = (self, method_name)
             tools.append(method_tool)
 
         return tools
@@ -435,6 +525,7 @@ def tool(
     name: str | None = None,
     description: str | None = None,
     args_model: type[BaseModel] | None = None,
+    max_output_chars: int | None = 50_000,
 ) -> Callable[[Callable[..., Any]], Tool]: ...
 
 
@@ -444,6 +535,7 @@ def tool(
     name: str | None = None,
     description: str | None = None,
     args_model: type[BaseModel] | None = None,
+    max_output_chars: int | None = 50_000,
 ) -> Callable[[Callable[..., Any]], Tool] | Tool:
     """
     Decorator for *functions* that turns them into Tool instances.
@@ -452,15 +544,20 @@ def tool(
 
         @tool
         def ping(host: str) -> str: ...
+
+        @tool(max_output_chars=5_000)
+        def fetch(url: str) -> str: ...
     """
 
     def decorator(func: Callable[..., Any]) -> Tool:
-        return Tool._from_function(
+        inst: Tool = Tool._from_function(
             func,
             name=name,
             description=description,
             args_model=args_model,
         )
+        inst.max_output_chars = max_output_chars
+        return inst
 
     if _func is not None:
         return decorator(_func)

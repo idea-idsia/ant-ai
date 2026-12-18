@@ -310,11 +310,22 @@ def test_long_results_are_cut_with_a_note(workspace: Path) -> None:
     (workspace / "big.txt").write_text("HIT\n" * 100, encoding="utf-8")
     for name in "abcdefghij":
         (workspace / f"{name}.txt").touch()
-    fs = FilesystemTool(workspace_root=str(workspace), max_output=20)
+    fs = FilesystemTool(workspace_root=str(workspace), max_output_chars=20)
 
-    assert fs.read_file("big.txt").startswith("HIT\n" * 5 + "\n[… 380 more characters")
-    assert "more characters: narrow the `path`" in fs.search("HIT")
-    assert fs.list_dir() == [
+    def shown(name: str, args: dict, output: object) -> object:
+        return fs.process_output(output, name, args)
+
+    whole = shown("read_file", {"path": "big.txt"}, fs.read_file("big.txt"))
+    assert whole == (
+        "HIT\n" * 5
+        + "\n[… 380 characters left out: pass `offset` and `limit` to read the rest …]"
+    )
+    part = shown("read_file", {"limit": 50}, fs.read_file("big.txt", limit=50))
+    assert part.endswith(": pass a smaller `limit` …]")
+    assert shown("search", {}, fs.search("HIT")).endswith(
+        ": narrow the `path` or the pattern …]"
+    )
+    assert shown("list_dir", {}, fs.list_dir()) == [
         "a.txt",
         "b.txt",
         "big.txt",
