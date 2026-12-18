@@ -102,6 +102,8 @@ class BaseAgent(AgentSkills, AgentExtensions):
     def _register_tool(self, tool: Tool) -> None:
         """Register `tool` as bound to this agent, keeping it from subagents unless delegable."""
         delegable: bool = tool.delegable
+        # Binding may grant the tool access, as to the skills: not for a tool refused.
+        self._registry.check(tool)
         tool = tool.bind_to(self)
         if delegable:
             self._registry.register(tool)
