@@ -52,6 +52,12 @@ TERMINAL_TOOL_STATUSES = ("completed", "failed")
 
 # What the user answers to `allow ...? y/n/a`, as the kind of ACP option it picks.
 ANSWERS = {"y": "allow_once", "yes": "allow_once", "a": "allow_always"}
+SAME_POLARITY = {
+    "allow_once": "allow_always",
+    "allow_always": "allow_once",
+    "reject_once": "reject_always",
+    "reject_always": "reject_once",
+}
 
 
 class HandshakeTimeout(TimeoutError):
@@ -275,7 +281,8 @@ class _Client(Client):
                 held, self._held = self._held, None
                 self._show(held)
         wanted = ANSWERS.get(answer.strip().lower(), "reject_once")
-        chosen = next((o for o in options if o.kind == wanted), None)
+        by_kind = {o.kind: o for o in reversed(options)}
+        chosen = by_kind.get(wanted) or by_kind.get(SAME_POLARITY[wanted])
         if chosen is None:
             return RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
         return RequestPermissionResponse(

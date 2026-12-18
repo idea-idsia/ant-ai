@@ -445,6 +445,35 @@ async def test_two_questions_at_once_each_get_their_own_answer():
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize(
+    ("answer", "offered", "expected"),
+    [
+        ("a", ["allow_once", "reject_once"], "allow_once"),
+        ("y", ["allow_always", "reject_always"], "allow_always"),
+        ("n", ["allow_always", "reject_always"], "reject_always"),
+    ],
+)
+async def test_an_answer_falls_back_to_the_offered_option_of_its_kind(
+    answer, offered, expected
+):
+    async def read_answer(question: str) -> str:
+        return answer
+
+    client = _Client(
+        Renderer(Console(record=True, width=100, force_terminal=False)), read_answer
+    )
+    response = await client.request_permission(
+        session_id="s",
+        tool_call=ToolCallUpdate(tool_call_id="p1", title="write a.txt"),
+        options=[
+            PermissionOption(option_id=kind, name=kind, kind=kind) for kind in offered
+        ],
+    )
+
+    assert response.outcome.option_id == expected
+
+
+@pytest.mark.unit
 async def test_a_huge_log_line_does_not_stop_reading_the_agents_stderr(tmp_path):
     script = "import sys; sys.stderr.write('x' * 200_000 + '\\nlast line\\n')"
     session = RemoteSession(
