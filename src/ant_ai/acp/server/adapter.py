@@ -29,7 +29,7 @@ if TYPE_CHECKING:
     )
 
     from ant_ai.acp.server.commands import ACPCommand
-    from ant_ai.agent.agent import Agent
+    from ant_ai.agent.base import BaseAgent
     from ant_ai.core.types import State
     from ant_ai.workflow.workflow import Workflow
 
@@ -50,13 +50,13 @@ class ACPAdapter(ACPAgentDefaults):
 
     def __init__(
         self,
-        agent: Agent,
+        agent: BaseAgent,
         workflow: Workflow,
         *,
         commands: list[ACPCommand] | None = None,
         context_class: type[InvocationContext] = InvocationContext,
     ) -> None:
-        self._agent: Agent = agent
+        self._agent: BaseAgent = agent
         self._workflow: Workflow[State] = workflow
         self._client: Client | None = None
         self._client_capabilities: ClientCapabilities | None = None

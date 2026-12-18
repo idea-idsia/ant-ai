@@ -5,7 +5,7 @@ from collections.abc import AsyncGenerator
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from ant_ai.agent.agent import Agent
+    from ant_ai.agent.base import BaseAgent
     from ant_ai.core.events import AgentEvent
     from ant_ai.core.types import InvocationContext, State
     from ant_ai.workflow.workflow import NodeYield
@@ -13,13 +13,13 @@ if TYPE_CHECKING:
 
 class BaseAction:
     async def __call__(
-        self, agent: Agent, state: State, ctx: InvocationContext
+        self, agent: BaseAgent, state: State, ctx: InvocationContext
     ) -> State | AsyncGenerator[NodeYield]:
         return await self.ainvoke(agent, state, ctx)
 
     @abstractmethod
     async def ainvoke(
-        self, agent: Agent, state: State, ctx: InvocationContext
+        self, agent: BaseAgent, state: State, ctx: InvocationContext
     ) -> State | AsyncGenerator[NodeYield]:
         raise NotImplementedError()
 

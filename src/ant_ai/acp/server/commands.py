@@ -16,7 +16,7 @@ from acp.schema import (
 from ant_ai.core.message import BaseMessage
 
 if TYPE_CHECKING:
-    from ant_ai.agent.agent import Agent
+    from ant_ai.agent.base import BaseAgent
 
 
 @dataclass
@@ -38,8 +38,8 @@ class ACPCommandContext:
     capabilities: ClientCapabilities | None
     cwd: str | None
     history: list[BaseMessage]
-    agent: Agent
-    replace_agent: Callable[[Agent], None]
+    agent: BaseAgent
+    replace_agent: Callable[[BaseAgent], None]
 
 
 # Return a string to have the adapter send it to the client as one agent message,

@@ -23,7 +23,7 @@ from loguru import logger
 from ant_ai.tools.tool import MCPStdioServer, mcp_tools_from_url
 
 if TYPE_CHECKING:
-    from ant_ai.agent.agent import Agent
+    from ant_ai.agent.base import BaseAgent
     from ant_ai.core.message import BaseMessage
     from ant_ai.tools.tool import Tool
 
@@ -95,13 +95,13 @@ async def load_mcp_tools(
     return tools, started
 
 
-def with_tools(agent: Agent, tools: list[Tool]) -> Agent:
+def with_tools(agent: BaseAgent, tools: list[Tool]) -> BaseAgent:
     """Return `agent` extended with `tools`."""
     if not tools:
         return agent
     # Not model_copy: it skips validators, so the copy would keep
     # the base agent's registry and loop.
-    extended: Agent = agent.model_validate(
+    extended: BaseAgent = agent.model_validate(
         {**dict(agent), "tools": [*agent.tools, *tools]}
     )
     # Tools added to the base agent with `add_tool` (e.g. by a
@@ -116,13 +116,13 @@ def with_tools(agent: Agent, tools: list[Tool]) -> Agent:
 class ACPSessions:
     """The in-memory sessions of an ACP adapter: history, agent, cwd, permissions."""
 
-    def __init__(self, agent: Agent) -> None:
-        self.base_agent: Agent = agent
+    def __init__(self, agent: BaseAgent) -> None:
+        self.base_agent: BaseAgent = agent
         self.histories: dict[str, list[BaseMessage]] = {}
         # The agent a session runs: its own agent extended with its MCP tools.
-        self.agents: dict[str, Agent] = {}
+        self.agents: dict[str, BaseAgent] = {}
         # Agents a session was given with `set_agent`, without MCP tools.
-        self.own_agents: dict[str, Agent] = {}
+        self.own_agents: dict[str, BaseAgent] = {}
         self.mcp_tools: dict[str, list[Tool]] = {}
         # A fork without MCP servers of its own shares its parent's processes.
         self.stdio: dict[str, list[MCPStdioServer]] = {}
@@ -130,15 +130,15 @@ class ACPSessions:
         self.updated: dict[str, str] = {}
         self.permissions: dict[str, dict[str, PermissionOptionKind]] = {}
 
-    def agent(self, session_id: str) -> Agent:
+    def agent(self, session_id: str) -> BaseAgent:
         return self.agents.get(session_id, self.base_agent)
 
-    def set_agent(self, session_id: str, agent: Agent) -> None:
+    def set_agent(self, session_id: str, agent: BaseAgent) -> None:
         self.own_agents[session_id] = agent
         self._build_agent(session_id)
 
     def _build_agent(self, session_id: str) -> None:
-        own: Agent = self.own_agents.get(session_id, self.base_agent)
+        own: BaseAgent = self.own_agents.get(session_id, self.base_agent)
         self.agents[session_id] = with_tools(own, self.mcp_tools.get(session_id, []))
 
     def require(self, session_id: str) -> list[BaseMessage]:
@@ -156,7 +156,7 @@ class ACPSessions:
         history: list[BaseMessage],
         tools: list[Tool],
         stdio: list[MCPStdioServer],
-        own_agent: Agent | None = None,
+        own_agent: BaseAgent | None = None,
     ) -> str:
         session_id = str(uuid.uuid4())
         if own_agent is not None:
