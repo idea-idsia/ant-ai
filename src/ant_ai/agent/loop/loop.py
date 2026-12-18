@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from contextlib import aclosing
 from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -23,7 +24,8 @@ class BaseAgentLoop(ABC, BaseModel):
     Base class for all agent loop implementations.
 
     Subclasses implement `stream()` to define their reasoning strategy, and
-    run its steps through `runner`, which applies the hooks.
+    run its steps through `runner`, which applies the hooks. Before each model
+    step, but not its retries, call `hooks.run_before_model()`.
     """
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
@@ -51,7 +53,7 @@ class BaseAgentLoop(ABC, BaseModel):
         """Update internal steps to reflect a newly registered tool in registry."""
         ...
 
-    def _run_model_with_hooks(
+    async def _run_model_with_hooks(
         self,
         step: Step,
         state: State,
@@ -60,4 +62,8 @@ class BaseAgentLoop(ABC, BaseModel):
         allow_streaming: bool = True,
     ) -> AsyncIterator[BaseEvent | StepResult]:
         """Run a model step under the hooks; see `StepRunner.run_model`."""
-        return self.runner.run_model(step, state, ctx, allow_streaming=allow_streaming)
+        async with aclosing(
+            self.runner.run_model(step, state, ctx, allow_streaming=allow_streaming)
+        ) as items:
+            async for item in items:
+                yield item

@@ -15,7 +15,7 @@ from ant_ai.hooks import (
 from ant_ai.observer import obs
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncGenerator, AsyncIterator
 
     from ant_ai.core.events import BaseEvent
     from ant_ai.core.types import InvocationContext, State
@@ -60,7 +60,7 @@ class StepRunner:
         ctx: InvocationContext | None,
         *,
         allow_streaming: bool = True,
-    ) -> AsyncIterator[BaseEvent | StepResult]:
+    ) -> AsyncGenerator[BaseEvent | StepResult]:
         """Yields buffered events then StepResult, always going through the hook path.
 
         When streaming is active and allowed for this call, invokes the

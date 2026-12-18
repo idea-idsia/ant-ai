@@ -160,7 +160,7 @@ class ReActLoop(BaseAgentLoop):
         *,
         allow_streaming: bool,
     ) -> AsyncIterator[BaseEvent]:
-        async for item in self.runner.run_model(
+        async for item in self._run_model_with_hooks(
             step, state, ctx, allow_streaming=allow_streaming
         ):
             if isinstance(item, StepResult):
