@@ -7,15 +7,20 @@ from collections.abc import Generator, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from re import Pattern
+from typing import Any
 
 import pathspec
 from pydantic import Field, PrivateAttr
 
-from ant_ai.tools.tool import Tool, ToolError
+from ant_ai.tools.tool import Tool, ToolError, truncate
 
 # The tool calls of one step run in parallel: edits and writes take turns, so an
 # edit never writes back a file that another call changed after it was read.
 _WRITE_LOCK: threading.Lock = threading.Lock()
+_HINTS: dict[str, str] = {
+    "read_file": "pass `offset` and `limit` to read the rest",
+    "search": "narrow the `path` or the pattern",
+}
 
 
 @contextmanager
@@ -86,11 +91,6 @@ class FilesystemTool(Tool):
         description="Directories outside the workspace that `read_file` may read "
         "too, such as the folders of skills.",
     )
-    max_output: int = Field(
-        default=50_000,
-        description="The most characters `read_file`, `list_dir` and `search` "
-        "return; the rest is left out with a note saying so.",
-    )
     _ignore_spec: pathspec.PathSpec | None = PrivateAttr(default=None)
 
     def __init__(self, workspace_root: str | Path = ".", **data):
@@ -119,7 +119,7 @@ class FilesystemTool(Tool):
             raise ToolError("limit must be 1 or more")
         text: str = self._read(path, readable=True)
         if offset == 1 and limit is None:
-            return self._cap(text, "pass `offset` and `limit` to read the rest")
+            return text
         lines: list[str] = text.splitlines(keepends=True)
         if offset > max(len(lines), 1):
             raise ToolError(
@@ -127,7 +127,7 @@ class FilesystemTool(Tool):
             )
         start: int = offset - 1
         end: int | None = None if limit is None else start + limit
-        return self._cap("".join(lines[start:end]), "pass a smaller `limit`")
+        return "".join(lines[start:end])
 
     def edit_file(
         self, path: str, old_string: str, new_string: str, replace_all: bool = False
@@ -180,7 +180,7 @@ class FilesystemTool(Tool):
         with _tool_errors(path, missing="directory"):
             target: Path = self._resolve(path)
             self._walk(target, target, depth, results)
-        return self._cap_list(sorted(results))
+        return sorted(results)
 
     def _walk(self, base: Path, current: Path, depth: int, results: list[str]) -> None:
         """Collect paths (relative to `base`) of entries under `current`, recursing up to `depth` levels."""
@@ -205,7 +205,7 @@ class FilesystemTool(Tool):
                 self._search_file(file, regex, results)
             if not results:
                 return "No matches found"
-            return self._cap("\n".join(results), "narrow the `path` or the pattern")
+            return "\n".join(results)
         except ValueError as e:
             raise ToolError(str(e)) from e
         except re.error as e:
@@ -276,18 +276,26 @@ class FilesystemTool(Tool):
         """Whether `entry`, with symlinks followed, stays within the workspace."""
         return entry.resolve().is_relative_to(self.workspace_root)
 
-    def _cap(self, text: str, hint: str) -> str:
-        if len(text) <= self.max_output:
-            return text
-        left: int = len(text) - self.max_output
-        return f"{text[: self.max_output]}\n[… {left:,} more characters: {hint} …]"
+    def process_output(self, output: Any, name: str, args: dict[str, Any]) -> Any:
+        """Keep the start of a long file, listing or search, with how to get the rest."""
+        if self.max_output_chars is None:
+            return output
+        if isinstance(output, list):
+            return self._cap_list(output, self.max_output_chars)
+        if not isinstance(output, str):
+            return super().process_output(output, name, args)
+        hint: str = _HINTS.get(name, "")
+        if name == "read_file" and "limit" in args:
+            hint = "pass a smaller `limit`"
+        return truncate(output, self.max_output_chars, keep="start", hint=hint or None)
 
-    def _cap_list(self, entries: list[str]) -> list[str]:
+    @staticmethod
+    def _cap_list(entries: list[str], max_chars: int) -> list[str]:
         kept: list[str] = []
         size: int = 0
         for entry in entries:
             size += len(entry) + 1
-            if size > self.max_output:
+            if size > max_chars:
                 left: int = len(entries) - len(kept)
                 kept.append(
                     f"[… {left:,} more entries: pass a smaller `depth` or a subdirectory …]"

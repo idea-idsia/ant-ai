@@ -315,3 +315,35 @@ async def test_the_step_needs_a_tool_call_message_last():
 
     with pytest.raises(TypeError, match="expects last message to be ToolCallMessage"):
         [i async for i in step.run(state, None)]
+
+
+async def test_the_model_gets_the_processed_result_and_the_trace_the_full_one():
+    outputs: list[Any] = []
+
+    class Sink:
+        async def event(self, name, **fields): ...
+
+        async def exception(self, name, error, **fields): ...
+
+        @asynccontextmanager
+        async def span(self, name: str, **attrs: Any):
+            class Span:
+                def update(self, **fields):
+                    outputs.append(fields["output"])
+
+            yield Span()
+
+    @tool(max_output_chars=10)
+    def big() -> str:
+        return "a" * 50 + "z" * 50
+
+    obs.configure(Sink())
+    try:
+        _, result = await run([big], ("big", "{}", "c1"))
+    finally:
+        obs.configure(None)
+
+    assert outputs == ["a" * 50 + "z" * 50]
+    [answer] = result.output.results
+    assert answer["content"].startswith("aaaaa\n[… 90 characters left out")
+    assert answer["content"].endswith("\nzzzzz")

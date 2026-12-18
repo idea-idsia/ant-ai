@@ -11,7 +11,7 @@ from pydantic import BaseModel
 
 from ant_ai.core.message import ToolCall, ToolFunction
 from ant_ai.tools.registry import ToolRegistry
-from ant_ai.tools.tool import Tool, current_tool_call, tool
+from ant_ai.tools.tool import Tool, current_tool_call, tool, truncate
 
 
 class Color(StrEnum):
@@ -190,3 +190,60 @@ def test_namespace_methods_inherited_from_intermediate_tool_subclass():
 def test_namespace_tool_cannot_be_invoked_directly(call):
     with pytest.raises(RuntimeError, match="namespace Tool directly"):
         call(Math())
+
+
+@pytest.mark.parametrize(
+    ("keep", "hint", "expected"),
+    [
+        ("both", None, "abc\n[… 4 characters left out …]\nhij"),
+        ("start", None, "abcdef\n[… 4 characters left out …]"),
+        ("end", "ask for less", "[… 4 characters left out: ask for less …]\nefghij"),
+    ],
+)
+def test_truncate_keeps_the_part_asked_with_a_note(keep, hint, expected) -> None:
+    assert truncate("abcdefghij", 6, keep=keep, hint=hint) == expected
+
+
+def test_truncate_leaves_a_text_that_fits() -> None:
+    assert truncate("abcdef", 6) == "abcdef"
+
+
+def test_a_long_result_keeps_its_start_and_end_by_default() -> None:
+    @tool(max_output_chars=10)
+    def big() -> dict:
+        return {"data": "x" * 100}
+
+    shown = big.process_output(big.invoke(), "big", {})
+
+    assert shown.startswith('{"dat')
+    assert shown.endswith('x"}')
+    assert "[… 102 characters left out: call the tool again with narrower" in shown
+
+
+def test_a_result_that_fits_or_has_no_limit_is_kept_as_it_is() -> None:
+    @tool(max_output_chars=None)
+    def unlimited() -> dict:
+        return {"data": "x" * 100_000}
+
+    assert unlimited.process_output({"a": 1}, "unlimited", {}) == {"a": 1}
+    assert unlimited.process_output(unlimited.invoke(), "unlimited", {}) == {
+        "data": "x" * 100_000
+    }
+
+
+def test_the_class_of_a_method_tool_processes_its_output() -> None:
+    seen: list[tuple[str, dict]] = []
+
+    class Notes(Tool):
+        def read(self, title: str) -> str:
+            """Read a note."""
+            return "body of " + title
+
+        def process_output(self, output, name, args):
+            seen.append((name, args))
+            return output.upper()
+
+    [read] = Notes()._expand_namespace()
+
+    assert read._output_for_model(read.invoke(title="a"), {"title": "a"}) == "BODY OF A"
+    assert seen == [("read", {"title": "a"})]

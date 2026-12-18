@@ -125,6 +125,45 @@ class FilesystemTools(Tool):
 agent = Agent(..., tools=[FilesystemTools()])
 ```
 
+### Limiting results
+
+A result goes into the conversation and is sent to the model again at every later step, so one long result, such as a large file or a command with a long log, can fill the model's context. Each tool has `max_output_chars` (50,000 by default, `None` for no limit): a longer result keeps its start and its end, with a note of how much was left out and that a call with narrower arguments gets less. The trace keeps the full result.
+
+```python
+@tool(max_output_chars=5_000)
+def fetch(url: str) -> str:
+    """Fetch a web page."""
+    ...
+
+
+tools = await mcp_tools_from_url("http://localhost:8000/mcp")
+for t in tools:
+    t.max_output_chars = 20_000
+```
+
+To decide what of a result reaches the model, override [`process_output`][ant_ai.tools.tool.Tool.process_output]. It gets the result, the name of the tool (of the method, for a class-based tool) and the arguments of the call; [`truncate`][ant_ai.tools.tool.truncate] cuts a text and adds the note:
+
+```python
+from ant_ai.tools import Tool, truncate
+
+
+class Logs(Tool):
+    def tail(self, service: str) -> str:
+        """The log of a service."""
+        ...
+
+    def process_output(self, output, name, args):
+        # The end of a log is where the error is.
+        return truncate(
+            output,
+            self.max_output_chars,
+            keep="end",
+            hint=f"filter the log of {args['service']} by a time or a word",
+        )
+```
+
+The built-in tools do the same: `ShellTool` keeps the start and the end of `stdout` and `stderr`, `FilesystemTool` the start of a file, a listing or a search, with how to read the rest.
+
 ### MCP tools
 
 Connect to any [Model Context Protocol](https://modelcontextprotocol.io/) server and import its tools directly:
