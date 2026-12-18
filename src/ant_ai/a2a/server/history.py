@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from a2a.types import Message as A2AMessage, Task
 
-from ant_ai.a2a.protocol import A2AToEvent, task_messages
+from ant_ai.a2a.decoding import A2AToEvent, task_messages
 from ant_ai.a2a.server.compression import (
     find_compression_checkpoint,
     is_checkpoint_message,

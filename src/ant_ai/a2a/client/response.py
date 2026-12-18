@@ -10,7 +10,7 @@ from a2a.types.a2a_pb2 import (
 )
 
 from ant_ai.a2a.client.connection import AgentTaskFailedError
-from ant_ai.a2a.protocol import A2AToEvent, carries_event
+from ant_ai.a2a.decoding import A2AToEvent, carries_event
 from ant_ai.core.events import BaseEvent, ClarificationNeededEvent, FinalAnswerEvent
 
 type _Update = Message | TaskStatusUpdateEvent | TaskArtifactUpdateEvent

@@ -11,7 +11,7 @@ from ant_ai.a2a.server.history import HistoryBuilder, without_message
 from ant_ai.a2a.server.observability import observe_cancel, observe_execution
 from ant_ai.a2a.server.runner import forward_events
 from ant_ai.a2a.server.translator import EventToA2A
-from ant_ai.agent.agent import Agent
+from ant_ai.agent.base import BaseAgent
 from ant_ai.core.events import BaseEvent
 from ant_ai.core.message import BaseMessage
 from ant_ai.core.types import InvocationContext, State
@@ -27,7 +27,7 @@ class A2AExecutor(AgentExecutor):
 
     def __init__(
         self,
-        agent: Agent,
+        agent: BaseAgent,
         workflow: Workflow,
         *,
         stream_artifacts: bool = True,
@@ -45,7 +45,7 @@ class A2AExecutor(AgentExecutor):
                 request from the message metadata via `from_metadata`.
         """
         self.workflow: Workflow = workflow
-        self.agent: Agent = agent
+        self.agent: BaseAgent = agent
         self.context_class: type[InvocationContext] = context_class
         self._translator: EventToA2A = EventToA2A(stream_artifacts=stream_artifacts)
         self._history: HistoryBuilder = HistoryBuilder()
