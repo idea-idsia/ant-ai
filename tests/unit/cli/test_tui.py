@@ -1446,7 +1446,7 @@ async def test_header_shortens_the_start_of_a_wide_character_path(tmp_path):
         assert "…/AntAI/ant-ai-tui · ACP" in narrow
         assert cell_len(narrow) <= header.region.width
 
-        await pilot.resize_terminal(220, 30)
+        await pilot.resize_terminal(cell_len(str(workspace)) + 60, 30)
         await pilot.pause()
         assert str(workspace) in str(header.render())
 
