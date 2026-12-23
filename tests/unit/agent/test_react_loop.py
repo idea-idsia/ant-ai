@@ -13,7 +13,7 @@ from ant_ai.core.events import (
 )
 from ant_ai.core.exceptions import HookBlockedError, HookMaxRetriesError
 from ant_ai.core.message import Message
-from ant_ai.core.response import TokenUsage
+from ant_ai.core.response import ChatLLMResponse, TokenUsage
 from ant_ai.core.result import (
     ClarificationNeededOutput,
     LLMOutput,
@@ -30,7 +30,7 @@ from ant_ai.hooks import (
     PostModelRetry,
 )
 from ant_ai.tools.tool import tool
-from tests.fakes import ScriptedLLM, answer, call
+from tests.fakes import ScriptedLLM, answer, call, tool_call
 
 
 @tool
@@ -285,3 +285,18 @@ async def test_a_fallback_replaces_the_answer_without_another_model_call():
 
     assert await lead.ainvoke(go()) == "I cannot help with that."
     assert len(llm.requests) == 1
+
+
+@pytest.mark.parametrize("hooks", [[], [Critic()]], ids=["streaming", "buffered"])
+@pytest.mark.parametrize(
+    ("text", "kept"), [("Let me spin.", "Let me spin."), ("", None)]
+)
+async def test_text_written_with_a_tool_call_stays_in_the_history(hooks, text, kept):
+    reply = ChatLLMResponse(
+        message=Message(role="assistant", content=text), tool_calls=[tool_call("spin")]
+    )
+    lead, llm = agent(reply, "done", tools=[spin], hooks=hooks)
+
+    await run(lead)
+
+    assert llm.requests[1].contents == ["sys", "go", kept, "again"]

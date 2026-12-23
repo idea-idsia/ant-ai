@@ -11,8 +11,10 @@ if TYPE_CHECKING:
 
 
 def record_tool_calls(state: State, output: LLMOutput) -> None:
-    """Add the tool calls the model requested to the conversation."""
-    state.add_message(ToolCallMessage(tool_calls=list(output.tool_calls)))
+    """Add the tool calls the model requested, and any text with them, to the conversation."""
+    state.add_message(
+        ToolCallMessage(content=output.raw or None, tool_calls=list(output.tool_calls))
+    )
 
 
 def record_tool_results(state: State, output: ToolOutput) -> None:
