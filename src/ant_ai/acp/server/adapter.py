@@ -179,6 +179,7 @@ class ACPAdapter(ACPAgentDefaults):
     async def delete_session(
         self, session_id: str, **kwargs: Any
     ) -> DeleteSessionResponse:
+        self._turns.cancel(session_id)
         self._commands.sent.discard(session_id)
         return await self._sessions.delete(session_id)
 
