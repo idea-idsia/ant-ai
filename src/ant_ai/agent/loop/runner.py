@@ -212,7 +212,11 @@ class StepRunner:
                 f"Expected LLMOutput for retry, got {type(previous_result.output).__name__}"
             )
         retry_state.add_message(
-            Message(role="assistant", content=previous_result.output.raw)
+            Message(
+                role="assistant",
+                content=previous_result.output.raw,
+                reasoning=previous_result.output.reasoning,
+            )
         )
         retry_state.add_message(
             Message(role="user", content=f"[Validation feedback]\n{critique}")

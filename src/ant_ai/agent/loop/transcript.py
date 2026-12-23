@@ -13,7 +13,11 @@ if TYPE_CHECKING:
 def record_tool_calls(state: State, output: LLMOutput) -> None:
     """Add the tool calls the model requested, and any text with them, to the conversation."""
     state.add_message(
-        ToolCallMessage(content=output.raw or None, tool_calls=list(output.tool_calls))
+        ToolCallMessage(
+            content=output.raw or None,
+            tool_calls=list(output.tool_calls),
+            reasoning=output.reasoning,
+        )
     )
 
 
@@ -30,9 +34,9 @@ def record_tool_results(state: State, output: ToolOutput) -> None:
         )
 
 
-def record_answer(state: State, content: str) -> None:
-    """Add the final answer to the conversation."""
-    state.add_message(Message(role="assistant", content=content))
+def record_answer(state: State, content: str, reasoning: str | None = None) -> None:
+    """Add the final answer, and the reasoning that led to it, to the conversation."""
+    state.add_message(Message(role="assistant", content=content, reasoning=reasoning))
 
 
 def final_answer_event(

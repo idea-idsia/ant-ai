@@ -147,7 +147,7 @@ class ReActLoop(BaseAgentLoop):
                     ctx,
                     turn.answer,
                 )
-                record_answer(state, final_event.content)
+                record_answer(state, final_event.content, output.reasoning)
                 turn.done = True
                 yield final_event
 

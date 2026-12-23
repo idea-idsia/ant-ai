@@ -45,6 +45,45 @@ LITELLM_API_KEY=dev-local-key        # fallback when api_key is not given
 LITELLM_API_BASE=http://localhost:8000/v1
 ```
 
+### Sending the model's reasoning back
+
+The reasoning of each reply is kept on its message in the history, in `reasoning`, and is not sent back to the model by default.
+Some models expect it between tool calls: without it, the chat templates of Qwen3.5 and later, GLM-4.6 and Kimi-K2-Thinking show the model empty thinking for its earlier steps. Set `send_reasoning` for these, and for Qwen3, GLM-4.7, MiniMax-M2 and Gemma 4, which also use it:
+
+```python
+llm = LiteLLMChat("hosted_vllm/Qwen/Qwen3.6-27B", send_reasoning=True)
+```
+
+`LiteLLMChat` and `OpenAIChat` then send the reasoning of every assistant message as `reasoning_content`, and the model's chat template drops what the model should not see: most keep it only since the last user message, Qwen3.8 keeps all of it.
+
+Ollama's OpenAI-compatible `/v1` endpoint ignores `reasoning_content` without an error. Give the name it reads instead, or use LiteLLM's `ollama_chat/` models with `send_reasoning=True`:
+
+```python
+llm = OpenAIChat(
+    "qwen3:4b", api_base="http://localhost:11434/v1", send_reasoning="reasoning"
+)
+```
+
+LiteLLM leaves the reasoning out for Groq and Anthropic models, so the option has no effect there. Other endpoints may reject the extra field.
+
+Some chat templates have options for thinking. With `LiteLLMChat`, pass them through `default_params`:
+
+```python
+llm = LiteLLMChat("hosted_vllm/google/gemma-4-26B-A4B-it", send_reasoning=True)
+llm.default_params = {
+    "extra_body": {
+        "chat_template_kwargs": {"enable_thinking": True, "preserve_thinking": True}
+    }
+}
+```
+
+- `enable_thinking` turns thinking on. Gemma 4 needs it: its template turns thinking off by default.
+- `preserve_thinking` keeps the reasoning from before the last user message: all of it in Qwen3.6, only that of messages with tool calls in Gemma 4.
+
+When a hook asks for a retry, its critique is sent as a user message, so a template that keeps reasoning only since the last user message drops that of the rejected reply and of the steps before it. Set `preserve_thinking` to keep it, where the template has it.
+
+With [`HistoryCompressionHook`][ant_ai.hooks.builtins.history_compression.HistoryCompressionHook] and `max_token_ratio`, set `count_reasoning=True` too, so the reasoning counts towards the threshold.
+
 ## Defining tools
 
 ### Function decorator

@@ -13,7 +13,7 @@ from ant_ai.core.response import (
     ToolCall,
 )
 from ant_ai.llm._usage import token_usage
-from ant_ai.llm.base import BaseChatLLM
+from ant_ai.llm.base import BaseChatLLM, ReasoningField
 
 
 def _drop_none(**kwargs) -> dict[str, Any]:
@@ -108,6 +108,10 @@ class OpenAIChat(BaseChatLLM):
             default of `https://api.openai.com/v1`.
         context_window: Maximum input tokens of the model, when known. Left
             unknown by default: the SDK has no registry of model sizes.
+        send_reasoning: Send the reasoning of past assistant messages back to the
+            model, as `reasoning_content`, or under the field name given, such as
+            `"reasoning"` for Ollama's `/v1` endpoint. For models that expect it,
+            such as Qwen3.5 and later; off by default.
     """
 
     api_key_env: ClassVar[str] = "OPENAI_API_KEY"
@@ -120,9 +124,14 @@ class OpenAIChat(BaseChatLLM):
         api_key: str | None = None,
         api_base: str | None = None,
         context_window: int | None = None,
+        send_reasoning: bool | ReasoningField = False,
     ) -> None:
         super().__init__(
-            model, api_key=api_key, api_base=api_base, context_window=context_window
+            model,
+            api_key=api_key,
+            api_base=api_base,
+            context_window=context_window,
+            send_reasoning=send_reasoning,
         )
         self.provider: str | None = "openai"
         self.client = OpenAI(api_key=self.api_key, base_url=self.api_base)
@@ -145,7 +154,7 @@ class OpenAIChat(BaseChatLLM):
             "model": self.model,
             "messages": cast(
                 list[ChatCompletionMessageParam],
-                [m.to_provider_dict() for m in messages],
+                [self._provider_message(m) for m in messages],
             ),
             **stream_kwargs,
             **_drop_none(

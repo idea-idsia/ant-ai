@@ -7,9 +7,11 @@ import litellm
 import openai
 import pytest
 
-from ant_ai.core.message import Message
+from ant_ai.core.message import Message, ToolCallMessage, ToolCallResultMessage
 from ant_ai.core.response import TokenUsage
 from ant_ai.llm import ContextWindowExceededError
+from ant_ai.llm.integrations import LiteLLMChat, OpenAIChat
+from tests.fakes import tool_call
 from tests.unit.llm.support import (
     MESSAGES,
     Backend,
@@ -148,6 +150,60 @@ async def test_dict_response_format_is_passed_through(backend: Backend, mode: st
     else:
         await respond(backend.llm, mode, response_format=response_format)
     assert backend.sent[0]["response_format"] == response_format
+
+
+THOUGHTFUL = [
+    Message(role="user", content="q"),
+    ToolCallMessage(tool_calls=[tool_call("t", None, "c1")], reasoning="first"),
+    ToolCallResultMessage(tool_call_id="c1", name="t", content="r"),
+    ToolCallMessage(tool_calls=[tool_call("t", None, "c2")], reasoning="second"),
+    ToolCallResultMessage(tool_call_id="c2", name="t", content="r"),
+    Message(role="assistant", content="a", reasoning="third"),
+    Message(role="assistant", content="b"),
+]
+
+
+@pytest.mark.parametrize("send_reasoning", [False, True])
+@pytest.mark.parametrize("mode", ["ainvoke", "stream"])
+async def test_reasoning_is_sent_back_only_when_asked(
+    backend: Backend, mode: str, send_reasoning: bool
+):
+    backend.llm.send_reasoning = send_reasoning
+    if mode == "stream":
+        [_ async for _ in backend.llm.stream(THOUGHTFUL)]
+    else:
+        await backend.llm.ainvoke(THOUGHTFUL)
+
+    sent = backend.sent[0]["messages"]
+    plain = [m.to_provider_dict() for m in THOUGHTFUL]
+    assert [
+        {k: v for k, v in m.items() if k != "reasoning_content"} for m in sent
+    ] == plain
+    assert [m.get("reasoning_content") for m in sent] == (
+        [None, "first", None, "second", None, "third", None]
+        if send_reasoning
+        else [None] * 7
+    )
+    assert all("reasoning_content" not in sent[i] for i in (0, 2, 4, 6))
+
+
+async def test_reasoning_is_sent_under_the_field_name_given(backend: Backend):
+    backend.llm.send_reasoning = "reasoning"
+    await backend.llm.ainvoke(THOUGHTFUL)
+
+    sent = backend.sent[0]["messages"]
+    assert [m.get("reasoning") for m in sent] == [
+        *(None, "first", None, "second", None, "third", None)
+    ]
+    assert all("reasoning_content" not in m for m in sent)
+
+
+@pytest.mark.parametrize("chat", [LiteLLMChat, OpenAIChat])
+def test_send_reasoning_is_off_unless_given(chat: type[LiteLLMChat | OpenAIChat]):
+    assert chat("m", api_key="k").send_reasoning is False
+    assert chat("m", api_key="k", send_reasoning=True).send_reasoning is True
+    named = chat("m", api_key="k", send_reasoning="reasoning")
+    assert named.send_reasoning == "reasoning"
 
 
 def _overflow(backend: Backend) -> Exception:
