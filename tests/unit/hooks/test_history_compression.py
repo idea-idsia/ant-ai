@@ -39,7 +39,7 @@ def labels(messages: list[BaseMessage] | None) -> list[str | None] | None:
         if isinstance(m, ToolCallResultMessage)
         else "SUMMARY"
         if m.content == f"{_SUMMARY_PREFIX}S"
-        else m.content
+        else (m.content or "").replace(f"\n\n{_SUMMARY_PREFIX}S", "+SUMMARY")
         for m in messages
     ]
 
@@ -281,7 +281,7 @@ async def test_keep_first_keeps_the_task_out_of_the_summary():
         keep_first=1,
     )
 
-    assert labels(state.messages) == ["task", "SUMMARY", "m4", "m5"]
+    assert labels(state.messages) == ["task+SUMMARY", "m4", "m5"]
     assert llm.requests[0].contents[0].endswith("\n\nuser: m2\nuser: m3")
 
 
@@ -311,7 +311,7 @@ async def test_keep_first_keeps_the_task_out_of_the_summary():
         (
             [u("task"), u("u2"), u("u3")],
             {"max_messages": 3, "keep_last": 0, "keep_first": 1},
-            ["task", "SUMMARY"],
+            ["task+SUMMARY"],
         ),
     ],
     ids=[
@@ -326,7 +326,7 @@ async def test_the_kept_head_never_splits_a_group(messages, options, expected):
     state, llm = await compress(messages, **options)
 
     assert labels(state.messages) == expected
-    assert bool(llm.requests) is ("SUMMARY" in expected)
+    assert bool(llm.requests) is any("SUMMARY" in label for label in expected)
 
 
 def test_keep_first_cannot_be_negative():
@@ -334,21 +334,66 @@ def test_keep_first_cannot_be_negative():
         HistoryCompressionHook(llm=ScriptedLLM(), max_messages=5, keep_first=-1)
 
 
-@pytest.mark.parametrize("keep_last", [1, 2, 3, 4])
+@pytest.mark.parametrize(
+    ("keep_first", "keep_last"),
+    [(f, k) for f in range(4) for k in range(1, 5) if f + k <= 5],
+)
 async def test_an_alternating_conversation_still_alternates_after_compression(
-    keep_last,
+    keep_first, keep_last
 ):
     reply = Message(role="assistant", content="a")
     state, llm = await compress(
         [u("u1"), reply, u("u2"), reply, u("u3"), reply, u("u4")],
         max_messages=7,
         keep_last=keep_last,
+        keep_first=keep_first,
     )
 
     assert llm.requests
     roles = [m.role for m in state.messages]
-    assert roles == ["user", "assistant", "user", "assistant", "user"][: len(roles)]
+    assert roles == (["user", "assistant"] * 4)[: len(roles)]
     assert len(roles) > keep_last
+
+
+async def test_the_task_of_a_tool_loop_is_not_followed_by_a_user_message():
+    state, _ = await compress(
+        [u("task"), call("c1"), res("c1"), call("c2"), res("c2")],
+        max_messages=5,
+        keep_last=2,
+        keep_first=1,
+    )
+
+    assert labels(state.messages) == ["task+SUMMARY", "call", "result"]
+
+
+async def test_a_lone_reply_between_the_task_and_a_user_message_is_kept():
+    reply = Message(role="assistant", content="a")
+    state, llm = await compress(
+        [u("task"), reply, u("u2")], max_messages=3, keep_last=1, keep_first=1
+    )
+
+    assert not llm.requests
+    assert labels(state.messages) == ["task", "a", "u2"]
+
+
+async def test_the_summary_in_the_task_is_replaced_by_the_next_one():
+    task = u(f"task\n\n{_SUMMARY_PREFIX}old")
+    state, llm = await compress(
+        [task, call("c1"), res("c1"), call("c2"), res("c2")],
+        max_messages=5,
+        keep_last=2,
+        keep_first=1,
+    )
+
+    assert labels(state.messages) == ["task+SUMMARY", "call", "result"]
+    assert (
+        llm.requests[0]
+        .contents[0]
+        .endswith(
+            f"\n\nuser: {_SUMMARY_PREFIX}old\nassistant: [tool calls]: t({{}})\ntool [t]: r"
+        )
+    )
+    assert task.content == f"task\n\n{_SUMMARY_PREFIX}old"
 
 
 async def test_a_system_summary_of_an_old_checkpoint_becomes_a_user_message():

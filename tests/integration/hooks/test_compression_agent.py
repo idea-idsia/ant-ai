@@ -85,8 +85,7 @@ async def test_an_agent_keeps_its_task_through_compression():
 
     assert [m.content for m in llm.seen[-1]] == [
         "sys",
-        "The task.",
-        f"{_SUMMARY_PREFIX}SUMMARY",
+        f"The task.\n\n{_SUMMARY_PREFIX}SUMMARY",
         "Done.",
         "Turn three.",
     ]
