@@ -21,7 +21,7 @@ from ant_ai.core.response import (
     ToolCall,
 )
 from ant_ai.llm._usage import token_usage
-from ant_ai.llm.base import BaseChatLLM
+from ant_ai.llm.base import BaseChatLLM, ReasoningField
 
 
 def _provider(model: str) -> str | None:
@@ -123,6 +123,10 @@ class LiteLLMChat(BaseChatLLM):
         context_window: Maximum input tokens of the model. Falls back to
             LiteLLM's model registry, which does not know every model (a local
             vLLM name, for example).
+        send_reasoning: Send the reasoning of past assistant messages back to the
+            model, as `reasoning_content`, or under the field name given, such as
+            `"reasoning"` for Ollama's `/v1` endpoint. For models that expect it,
+            such as Qwen3.5 and later; off by default.
     """
 
     api_key_env: ClassVar[str] = "LITELLM_API_KEY"
@@ -135,6 +139,7 @@ class LiteLLMChat(BaseChatLLM):
         api_key: str | None = None,
         api_base: str | None = None,
         context_window: int | None = None,
+        send_reasoning: bool | ReasoningField = False,
     ) -> None:
         super().__init__(
             model,
@@ -143,6 +148,7 @@ class LiteLLMChat(BaseChatLLM):
             context_window=context_window
             if context_window is not None
             else _registry_context_window(model),
+            send_reasoning=send_reasoning,
         )
         self.provider: str | None = _provider(model)
         self.default_params: dict = {}
@@ -157,7 +163,7 @@ class LiteLLMChat(BaseChatLLM):
     ) -> dict[str, Any]:
         kwargs: dict[str, Any] = {
             "model": self.model,
-            "messages": [m.to_provider_dict() for m in messages],
+            "messages": [self._provider_message(m) for m in messages],
             "api_base": self.api_base,
             "api_key": self.api_key,
             **self.default_params,

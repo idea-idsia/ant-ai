@@ -50,6 +50,10 @@ class LLMOutput(BaseModel):
         default=(),
         description="Tool calls requested by the model. Empty when the model produced a final text answer.",
     )
+    reasoning: str | None = Field(
+        default=None,
+        description="Reasoning the model produced before its reply, if it exposes it.",
+    )
 
     @property
     def has_tool_calls(self) -> bool:

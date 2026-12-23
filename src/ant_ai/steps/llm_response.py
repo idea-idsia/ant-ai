@@ -177,6 +177,8 @@ def response_items(
     )
     yield event
     yield StepResult(
-        output=LLMOutput(raw=raw, tool_calls=tuple(tool_calls)),
+        output=LLMOutput(
+            raw=raw, tool_calls=tuple(tool_calls), reasoning=reasoning or None
+        ),
         transition=transition,
     )

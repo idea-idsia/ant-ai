@@ -90,6 +90,14 @@ class HistoryCompressionHook(AgentHook, BaseModel):
         default=4,
         description="Number of most-recent messages always preserved verbatim.",
     )
+    count_reasoning: bool = Field(
+        default=False,
+        description=(
+            "Count the reasoning of assistant messages towards ``max_token_ratio``. "
+            "Set it when the agent's LLM has ``send_reasoning``. "
+            "Reasoning is never part of the summary."
+        ),
+    )
 
     @model_validator(mode="after")
     def _validate_thresholds(self) -> Self:
@@ -103,7 +111,10 @@ class HistoryCompressionHook(AgentHook, BaseModel):
 
     def _estimate_tokens(self, messages: list[BaseMessage]) -> int:
         """Rough estimate: 1 token ≈ 4 characters."""
-        return sum(len(_message_text(m)) for m in messages) // 4
+        chars = sum(len(_message_text(m)) for m in messages)
+        if self.count_reasoning:
+            chars += sum(len(getattr(m, "reasoning", None) or "") for m in messages)
+        return chars // 4
 
     def _should_compress(self, messages: list[BaseMessage]) -> bool:
         if self.max_messages is not None and len(messages) >= self.max_messages:

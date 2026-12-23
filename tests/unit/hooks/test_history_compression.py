@@ -254,3 +254,20 @@ async def test_tool_call_groups_are_never_split(messages, options, expected):
 async def test_checkpoint_baseline_for_a2a_persistence(messages, options, baseline):
     state, _ = await compress(messages, **options)
     assert labels(state.compression_context) == baseline
+
+
+@pytest.mark.parametrize("count_reasoning", [False, True])
+async def test_reasoning_counts_towards_the_ratio_only_when_asked(count_reasoning):
+    thoughtful = Message(role="assistant", content="a", reasoning="r" * 4_000)
+    state, llm = await compress(
+        [thoughtful, u("m2"), thoughtful],
+        max_token_ratio=0.5,
+        context_window=1_000,
+        keep_last=1,
+        count_reasoning=count_reasoning,
+    )
+
+    assert bool(llm.requests) is count_reasoning
+    assert state.messages[-1] is thoughtful
+    if count_reasoning:
+        assert llm.requests[0].contents[0].endswith("\n\nassistant: a\nuser: m2")

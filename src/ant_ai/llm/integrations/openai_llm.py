@@ -13,7 +13,7 @@ from ant_ai.core.response import (
     ToolCall,
 )
 from ant_ai.llm._usage import token_usage
-from ant_ai.llm.base import BaseChatLLM
+from ant_ai.llm.base import BaseChatLLM, ReasoningField
 
 
 def _drop_none(**kwargs) -> dict[str, Any]:
@@ -41,6 +41,18 @@ def _to_response_format(
     return response_format
 
 
+def _reasoning(message: Any) -> str | None:
+    """The reasoning of a message or delta, under the name the server gives it.
+
+    vLLM calls it `reasoning`; older versions and other servers, `reasoning_content`.
+    """
+    return (
+        getattr(message, "reasoning", None)
+        or getattr(message, "reasoning_content", None)
+        or None
+    )
+
+
 def _to_chatllm_response(response: ChatCompletion) -> ChatLLMResponse:
     message = response.choices[0].message
     tool_calls: list[ToolCall] = [
@@ -57,15 +69,18 @@ def _to_chatllm_response(response: ChatCompletion) -> ChatLLMResponse:
         message=Message(role="assistant", content=message.content or ""),
         tool_calls=tool_calls,
         usage=token_usage(response.usage),
-        reasoning=getattr(message, "reasoning_content", None) or None,
+        reasoning=_reasoning(message),
     )
 
 
 def _delta_chunks(choice_delta: Any) -> Iterator[ChatLLMStreamChunk]:
-    """The text and tool-call fragments of one streamed delta."""
-    if choice_delta.content:
+    """The text, reasoning and tool-call fragments of one streamed delta."""
+    delta = choice_delta.content or ""
+    reasoning_delta = _reasoning(choice_delta)
+    if delta or reasoning_delta:
         yield ChatLLMStreamChunk(
-            delta=MessageChunk(role="assistant", delta=choice_delta.content)
+            delta=MessageChunk(role="assistant", delta=delta),
+            reasoning_delta=reasoning_delta,
         )
 
     for tc in getattr(choice_delta, "tool_calls", None) or []:
@@ -93,6 +108,10 @@ class OpenAIChat(BaseChatLLM):
             default of `https://api.openai.com/v1`.
         context_window: Maximum input tokens of the model, when known. Left
             unknown by default: the SDK has no registry of model sizes.
+        send_reasoning: Send the reasoning of past assistant messages back to the
+            model, as `reasoning_content`, or under the field name given, such as
+            `"reasoning"` for Ollama's `/v1` endpoint. For models that expect it,
+            such as Qwen3.5 and later; off by default.
     """
 
     api_key_env: ClassVar[str] = "OPENAI_API_KEY"
@@ -105,9 +124,14 @@ class OpenAIChat(BaseChatLLM):
         api_key: str | None = None,
         api_base: str | None = None,
         context_window: int | None = None,
+        send_reasoning: bool | ReasoningField = False,
     ) -> None:
         super().__init__(
-            model, api_key=api_key, api_base=api_base, context_window=context_window
+            model,
+            api_key=api_key,
+            api_base=api_base,
+            context_window=context_window,
+            send_reasoning=send_reasoning,
         )
         self.provider: str | None = "openai"
         self.client = OpenAI(api_key=self.api_key, base_url=self.api_base)
@@ -130,7 +154,7 @@ class OpenAIChat(BaseChatLLM):
             "model": self.model,
             "messages": cast(
                 list[ChatCompletionMessageParam],
-                [m.to_provider_dict() for m in messages],
+                [self._provider_message(m) for m in messages],
             ),
             **stream_kwargs,
             **_drop_none(

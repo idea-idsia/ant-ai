@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 from abc import abstractmethod
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from ant_ai.core.message import MessageChunk
 from ant_ai.core.response import ChatLLMStreamChunk
@@ -19,6 +19,9 @@ if TYPE_CHECKING:
     from ant_ai.core.message import BaseMessage
     from ant_ai.core.response import ChatLLMResponse
     from ant_ai.core.types import InvocationContext
+
+type ReasoningField = Literal["reasoning_content", "reasoning"]
+"""The request field a server reads an assistant message's reasoning from."""
 
 
 class BaseChatLLM(ChatLLM):
@@ -43,8 +46,10 @@ class BaseChatLLM(ChatLLM):
         api_key: str | None = None,
         api_base: str | None = None,
         context_window: int | None = None,
+        send_reasoning: bool | ReasoningField = False,
     ) -> None:
         self.model: str = model
+        self.send_reasoning: bool | ReasoningField = send_reasoning
         self.context_window: int | None = context_window
         self.api_key: str | None = (
             api_key if api_key is not None else os.getenv(self.api_key_env)
@@ -83,6 +88,23 @@ class BaseChatLLM(ChatLLM):
     @abstractmethod
     def _is_context_overflow(self, exc: Exception) -> bool:
         """Whether the SDK raised `exc` because the prompt does not fit."""
+
+    def _provider_message(self, message: BaseMessage) -> dict[str, Any]:
+        """`message` as the request carries it, with its reasoning if that is sent.
+
+        The reasoning of every assistant message is sent, not only the latest: which
+        turns keep it differs by model, and the model's chat template decides.
+        """
+        data = message.to_provider_dict()
+        reasoning = getattr(message, "reasoning", None)
+        if self.send_reasoning and message.role == "assistant" and reasoning:
+            field = (
+                "reasoning_content"
+                if self.send_reasoning is True
+                else self.send_reasoning
+            )
+            data[field] = reasoning
+        return data
 
     @contextmanager
     def _translated_errors(self) -> Generator[None]:

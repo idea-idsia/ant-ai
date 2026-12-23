@@ -4,7 +4,9 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field
 
-_PROVIDER_EXCLUDED_FIELDS: frozenset[str] = frozenset({"kind", "is_error", "metadata"})
+_PROVIDER_EXCLUDED_FIELDS: frozenset[str] = frozenset(
+    {"kind", "is_error", "metadata", "reasoning"}
+)
 
 
 class BaseMessage(BaseModel):
@@ -25,9 +27,9 @@ class BaseMessage(BaseModel):
     def to_provider_dict(self) -> dict[str, Any]:
         """The message in the shape chat-completion APIs expect.
 
-        Internal fields (`kind`, `metadata`, and `is_error` on tool results) are
-        left out of the OpenAI-style dict; a provider adapter that has a native
-        equivalent (Anthropic's `tool_result.is_error`) can map them explicitly.
+        Internal fields (`kind`, `metadata`, `reasoning`, and `is_error` on tool
+        results) are left out of the OpenAI-style dict; a provider adapter that has a
+        native equivalent (Anthropic's `tool_result.is_error`) can map them explicitly.
         """
         return self.model_dump(exclude=set(_PROVIDER_EXCLUDED_FIELDS))
 
@@ -37,6 +39,9 @@ class Message(BaseMessage):
 
     kind: Literal["message"] = Field(default="message")
     """Type of the message. Used to reconstruct, not passed to the LLM"""
+    reasoning: str | None = Field(default=None)
+    """Reasoning the model wrote before this message, if it exposes it. Sent back only
+    by an LLM with `send_reasoning`."""
 
 
 class MessageChunk(BaseModel):
@@ -78,6 +83,9 @@ class ToolCallMessage(BaseMessage):
     kind: Literal["tool_call"] = Field(default="tool_call")
     role: str = "assistant"
     tool_calls: list[ToolCall]
+    reasoning: str | None = Field(default=None)
+    """Reasoning the model wrote before this message, if it exposes it. Sent back only
+    by an LLM with `send_reasoning`."""
 
 
 class ToolCallResultMessage(BaseMessage):

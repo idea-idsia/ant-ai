@@ -13,7 +13,7 @@ from ant_ai.core.events import (
 )
 from ant_ai.core.exceptions import HookBlockedError, HookMaxRetriesError
 from ant_ai.core.message import Message
-from ant_ai.core.response import TokenUsage
+from ant_ai.core.response import ChatLLMResponse, TokenUsage
 from ant_ai.core.result import (
     ClarificationNeededOutput,
     LLMOutput,
@@ -30,7 +30,7 @@ from ant_ai.hooks import (
     PostModelRetry,
 )
 from ant_ai.tools.tool import tool
-from tests.fakes import ScriptedLLM, answer, call
+from tests.fakes import ScriptedLLM, answer, call, tool_call
 
 
 @tool
@@ -285,3 +285,59 @@ async def test_a_fallback_replaces_the_answer_without_another_model_call():
 
     assert await lead.ainvoke(go()) == "I cannot help with that."
     assert len(llm.requests) == 1
+
+
+@pytest.mark.parametrize("hooks", [[], [Critic()]], ids=["streaming", "buffered"])
+@pytest.mark.parametrize(
+    ("text", "kept"), [("Let me spin.", "Let me spin."), ("", None)]
+)
+async def test_text_written_with_a_tool_call_stays_in_the_history(hooks, text, kept):
+    reply = ChatLLMResponse(
+        message=Message(role="assistant", content=text), tool_calls=[tool_call("spin")]
+    )
+    lead, llm = agent(reply, "done", tools=[spin], hooks=hooks)
+
+    await run(lead)
+
+    assert llm.requests[1].contents == ["sys", "go", kept, "again"]
+
+
+@pytest.mark.parametrize("hooks", [[], [Critic()]], ids=["streaming", "buffered"])
+async def test_each_reply_keeps_its_reasoning_in_the_history(hooks):
+    steps = [
+        call("spin", call_id=f"c{i}").model_copy(update={"reasoning": f"step {i}"})
+        for i in range(2)
+    ]
+    lead, _ = agent(
+        *steps, answer("done", reasoning="enough"), tools=[spin], hooks=hooks
+    )
+    state = go()
+
+    await run(lead, state)
+
+    assert [getattr(m, "reasoning", None) for m in state.messages] == [
+        None,
+        "step 0",
+        None,
+        "step 1",
+        None,
+        "enough",
+    ]
+
+
+async def test_a_retry_sees_the_reasoning_of_the_rejected_answer():
+    lead, llm = agent(
+        answer("bad", reasoning="hasty"),
+        answer("good", reasoning="careful"),
+        hooks=[Critic()],
+    )
+    state = go()
+
+    await run(lead, state)
+
+    rejected = llm.requests[1].messages[-2]
+    assert (rejected.content, rejected.reasoning) == ("bad", "hasty")
+    assert (state.messages[-1].content, state.messages[-1].reasoning) == (
+        "good",
+        "careful",
+    )
