@@ -271,3 +271,35 @@ async def test_reasoning_counts_towards_the_ratio_only_when_asked(count_reasonin
     assert state.messages[-1] is thoughtful
     if count_reasoning:
         assert llm.requests[0].contents[0].endswith("\n\nassistant: a\nuser: m2")
+
+
+@pytest.mark.parametrize("keep_last", [1, 2, 3, 4])
+async def test_an_alternating_conversation_still_alternates_after_compression(
+    keep_last,
+):
+    reply = Message(role="assistant", content="a")
+    state, llm = await compress(
+        [u("u1"), reply, u("u2"), reply, u("u3"), reply, u("u4")],
+        max_messages=7,
+        keep_last=keep_last,
+    )
+
+    assert llm.requests
+    roles = [m.role for m in state.messages]
+    assert roles == ["user", "assistant", "user", "assistant", "user"][: len(roles)]
+    assert len(roles) > keep_last
+
+
+async def test_a_system_summary_of_an_old_checkpoint_becomes_a_user_message():
+    old = Message(role="system", content=f"{_SUMMARY_PREFIX}S")
+    state, llm = await compress([old, u("m1")], max_messages=10)
+
+    assert not llm.requests
+    assert state.messages == [u(f"{_SUMMARY_PREFIX}S"), u("m1")]
+
+
+async def test_other_system_messages_keep_their_role():
+    prior = Message(role="system", content="prior")
+    state, _ = await compress([prior, u("m1")], max_messages=10)
+
+    assert state.messages == [prior, u("m1")]
