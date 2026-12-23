@@ -3,6 +3,9 @@ from __future__ import annotations
 from unittest.mock import AsyncMock
 
 import pytest
+from a2a.server.context import ServerCallContext
+from a2a.server.events import EventQueueLegacy
+from a2a.server.tasks import InMemoryTaskStore, TaskManager, TaskUpdater
 from a2a.types import (
     Artifact,
     Message,
@@ -195,73 +198,102 @@ def _artifacts(updater) -> list[tuple]:
     ]
 
 
-@pytest.mark.parametrize(
-    ("events", "artifacts"),
-    [
-        (
-            [
-                ContentDeltaEvent(delta="Hel", stream_id="s1", is_first=True),
-                ContentDeltaEvent(delta="lo", stream_id="s1"),
-            ],
-            [("s1:content", False, None), ("s1:content", True, None)],
-        ),
-        (
-            [
-                ContentDeltaEvent(
-                    target_kind="tool_calling",
-                    delta="{}",
-                    stream_id="s1",
-                    is_first=True,
-                    tool_call_index=0,
-                )
-            ],
-            [("s1:tool:0", False, None)],
-        ),
-        (
-            [
-                ContentDeltaEvent(
-                    target_kind="reasoning", delta="hm", stream_id="s1", is_first=True
-                )
-            ],
-            [("s1:reasoning", False, None)],
-        ),
-    ],
-    ids=["content", "tool-call", "reasoning"],
-)
-async def test_deltas_stream_into_one_artifact_per_target(events, artifacts):
+async def test_content_deltas_stream_into_one_artifact():
     updater = _mock_updater()
     translator = EventToA2A(stream_artifacts=True)
 
-    for event in events:
+    for event in (
+        ContentDeltaEvent(delta="Hel", stream_id="s1", is_first=True),
+        ContentDeltaEvent(delta="lo", stream_id="s1"),
+    ):
         await translator.apply(event, updater)
 
-    assert _artifacts(updater) == artifacts
+    assert _artifacts(updater) == [
+        ("s1:content", False, None),
+        ("s1:content", True, None),
+    ]
 
 
-async def test_deltas_are_dropped_when_artifact_streaming_is_off():
-    updater = _mock_updater()
+_REASONING_DELTA = ContentDeltaEvent(
+    target_kind="reasoning", delta="THINKING ", stream_id="s1", is_first=True
+)
+_TOOL_DELTA = ContentDeltaEvent(
+    target_kind="tool_calling",
+    delta="{}",
+    stream_id="s1",
+    is_first=True,
+    tool_call_index=0,
+)
 
-    await EventToA2A(stream_artifacts=False).apply(
-        ContentDeltaEvent(delta="tok", stream_id="s1", is_first=True), updater
+
+@pytest.mark.parametrize(
+    "event", [_REASONING_DELTA, _TOOL_DELTA], ids=["reasoning", "tool-call"]
+)
+async def test_other_deltas_are_status_updates_the_client_reads_back(event):
+    raw = await _applied(event)
+
+    assert raw.status.state == TaskState.TASK_STATE_WORKING
+    assert not raw.status.HasField("message")
+    assert A2AToEvent().translate(raw) == event.model_copy(
+        update={"task_id": "task-1", "session_id": "ctx-1"}
     )
 
+
+async def test_the_artifacts_of_a_task_hold_only_the_text_of_the_reply():
+    queue = EventQueueLegacy()
+    updater = TaskUpdater(queue, "task-1", "ctx-1")
+    tasks = TaskManager(
+        InMemoryTaskStore(), ServerCallContext(), "task-1", "ctx-1", None
+    )
+    for event in (
+        _REASONING_DELTA,
+        ReasoningEvent(content="THINKING ", stream_id="s1"),
+        ContentDeltaEvent(delta="The ", stream_id="s1", is_first=True),
+        ContentDeltaEvent(delta="answer.", stream_id="s1"),
+        _TOOL_DELTA,
+        FinalAnswerEvent(content="The answer.", stream_id="s1"),
+    ):
+        await EventToA2A().apply(event, updater)
+    while not queue.queue.empty():
+        await tasks.save_task_event(await queue.dequeue_event())
+
+    task = await tasks.get_task()
+    assert [a.artifact_id for a in task.artifacts] == ["s1:content"]
+    assert A2AToEvent.task_text(task) == "The answer."
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        ContentDeltaEvent(delta="tok", stream_id="s1", is_first=True),
+        _REASONING_DELTA,
+        _TOOL_DELTA,
+    ],
+    ids=["content", "reasoning", "tool-call"],
+)
+async def test_deltas_are_dropped_when_artifact_streaming_is_off(event):
+    updater = _mock_updater()
+
+    await EventToA2A(stream_artifacts=False).apply(event, updater)
+
     updater.add_artifact.assert_not_called()
+    updater.update_status.assert_not_called()
 
 
 @pytest.mark.parametrize(
     ("event", "closed"),
     [
         (FinalAnswerEvent(content="done", stream_id="s1"), ["s1:content"]),
-        (ReasoningEvent(content="hm", stream_id="s1"), ["s1:reasoning"]),
+        (ReasoningEvent(content="hm", stream_id="s1"), []),
         (
             ToolCallingEvent(
                 content="Let me check.", stream_id="s1", tool_calls=_tool_calls(2)
             ),
-            ["s1:content", "s1:tool:0", "s1:tool:1"],
+            ["s1:content"],
         ),
         (
             ToolCallingEvent(content="", stream_id="s1", tool_calls=_tool_calls(1)),
-            ["s1:tool:0"],
+            [],
         ),
         (FinalAnswerEvent(content="done"), []),
     ],
@@ -273,7 +305,7 @@ async def test_deltas_are_dropped_when_artifact_streaming_is_off():
         "not-streamed",
     ],
 )
-async def test_a_whole_message_closes_the_artifacts_its_deltas_opened(event, closed):
+async def test_a_whole_message_closes_the_artifact_its_deltas_opened(event, closed):
     updater = _mock_updater()
 
     await EventToA2A(stream_artifacts=True).apply(event, updater)
@@ -286,10 +318,6 @@ async def test_clarification_survives_a2a_round_trip():
     """A ClarificationNeededEvent goes out as an input-required status update
     carrying the event in its metadata, and translates back on the far side
     with its text intact."""
-    from a2a.server.events import EventQueueLegacy
-    from a2a.server.tasks import TaskUpdater
-    from a2a.types import TaskState, TaskStatusUpdateEvent
-
     from ant_ai.core.events import ClarificationNeededEvent
 
     queue = EventQueueLegacy()
@@ -339,9 +367,6 @@ async def test_a_completion_without_an_answer_sends_no_message():
 
 
 async def _applied(event) -> TaskStatusUpdateEvent:
-    from a2a.server.events import EventQueueLegacy
-    from a2a.server.tasks import TaskUpdater
-
     queue = EventQueueLegacy()
     await EventToA2A().apply(event, TaskUpdater(queue, "task-1", "ctx-1"))
     raw = await queue.dequeue_event()

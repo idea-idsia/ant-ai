@@ -50,9 +50,9 @@ class A2AServer(BaseModel):
     stream_artifacts: bool = Field(
         default=True,
         description=(
-            "Translate ContentDeltaEvent into A2A TaskArtifactUpdateEvent "
-            "chunks via add_artifact, forwarding live token deltas to "
-            "whatever peer is talking to this server. The agent's own "
+            "Forward live token deltas to whatever peer is talking to this "
+            "server: the text of a reply as A2A TaskArtifactUpdateEvent chunks, "
+            "reasoning and tool-call arguments as status updates. The agent's own "
             "stream() always emits ContentDeltaEvents internally regardless "
             "of this flag -- this only decides whether they also go out "
             "over the wire."

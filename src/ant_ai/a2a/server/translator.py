@@ -38,11 +38,12 @@ class EventToA2A:
     def __init__(self, *, stream_artifacts: bool = True) -> None:
         """
         Args:
-            stream_artifacts: Whether to translate ContentDeltaEvent into A2A
-                TaskArtifactUpdateEvent chunks via `add_artifact`. When False,
-                deltas are dropped and only the terminal whole-event message
-                is sent. The terminal message is always sent either way, so
-                this is purely additive for peers that read artifacts.
+            stream_artifacts: Whether to stream ContentDeltaEvent: the text of a
+                reply as TaskArtifactUpdateEvent chunks via `add_artifact`,
+                reasoning and tool-call arguments as status updates, so that the
+                artifacts hold no other text. When False, deltas are dropped and
+                only the terminal whole-event message is sent. The terminal
+                message is always sent either way.
         """
         self._stream_artifacts = stream_artifacts
 
@@ -96,36 +97,31 @@ class EventToA2A:
         await _status_message(event, updater, TaskState.TASK_STATE_WORKING)
 
         stream_id = getattr(event, "stream_id", None)
-        if not self._stream_artifacts or not stream_id:
+        if (
+            not self._stream_artifacts
+            or not stream_id
+            or not event.content
+            or isinstance(event, ReasoningEvent)
+        ):
             return
 
-        artifact_ids: list[str] = []
-        if isinstance(event, ReasoningEvent):
-            artifact_ids.append(f"{stream_id}:reasoning")
-        else:
-            if event.content:
-                artifact_ids.append(f"{stream_id}:content")
-            tool_calls = getattr(event, "tool_calls", None) or []
-            artifact_ids += [f"{stream_id}:tool:{i}" for i in range(len(tool_calls))]
-
-        for artifact_id in artifact_ids:
-            await updater.add_artifact(
-                parts=[], artifact_id=artifact_id, append=True, last_chunk=True
-            )
+        await updater.add_artifact(
+            parts=[], artifact_id=f"{stream_id}:content", append=True, last_chunk=True
+        )
 
     async def _content_delta(
         self, event: ContentDeltaEvent, updater: TaskUpdater
     ) -> None:
         if not self._stream_artifacts:
             return
-        artifact_id = (
-            f"{event.stream_id}:tool:{event.tool_call_index}"
-            if event.tool_call_index is not None
-            else f"{event.stream_id}:{event.target_kind}"
-        )
+        if event.target_kind != "content":
+            await updater.update_status(
+                state=TaskState.TASK_STATE_WORKING, metadata=_metadata(event)
+            )
+            return
         await updater.add_artifact(
             parts=[Part(text=event.delta)],
-            artifact_id=artifact_id,
+            artifact_id=f"{event.stream_id}:content",
             append=not event.is_first,
             metadata=_metadata(event),
         )
