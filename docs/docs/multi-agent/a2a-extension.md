@@ -36,12 +36,12 @@ Messages, task status updates and artifact updates carry the ant-ai event they w
 | `final_answer` | agent message | The answer. |
 | `input_required` | agent message, task `input-required` | The agent asks the caller a question; the answer continues the same task. |
 | `max_steps_reached` | agent message | The run hit its step limit. |
-| `content_delta` | artifact update | A streamed chunk of reasoning, answer or tool-call text. |
+| `content_delta` | artifact update for the text of a reply, status update (`working`) for reasoning and tool-call arguments | A streamed chunk; `target_kind` says of what. |
 | `completed` | status update (`completed`), an agent message when it has an `answer` | The run finished; `answer` is the workflow's final assistant message, when no `final_answer` already gave it. |
 
 Every event also has `content`, `origin` (the workflow node, agent and step it came from), `metadata`, and, for streamed output, `stream_id`. The full schemas are the event classes in [`ant_ai.core.events`][ant_ai.core.events].
 
-Streamed artifacts are named `<stream_id>:content`, `<stream_id>:reasoning` or `<stream_id>:tool:<index>`, and are closed with an empty last chunk when the whole event is sent as a message.
+Streamed artifacts are named `<stream_id>:content` and hold only the text of replies. They are closed with an empty last chunk when the whole event is sent as a message.
 
 ## `…/compressionCheckpoint`
 

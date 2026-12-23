@@ -85,19 +85,19 @@ colony.agent(
     agent=agent,
     workflow=workflow,
     card=card,
-    stream_artifacts=True,  # default; set False to stop forwarding deltas as A2A artifact events
+    stream_artifacts=True,  # default; set False to stop forwarding deltas
 )
 ```
 
-### Artifact IDs
+### How deltas are sent
 
-Deltas are translated into A2A's own [`TaskArtifactUpdateEvent`](https://a2a-protocol.org/latest/sdk/python/api/a2a.html#a2a.types.TaskArtifactUpdateEvent) chunks, part of the A2A spec. Reasoning, content, and each tool call stream under their own artifact ID:
+The text of a reply is sent as A2A's own [`TaskArtifactUpdateEvent`](https://a2a-protocol.org/latest/sdk/python/api/a2a.html#a2a.types.TaskArtifactUpdateEvent) chunks, part of the A2A spec. Reasoning and tool-call arguments are sent as status updates that carry the delta in their [metadata](../multi-agent/a2a-extension.md), so a client that joins the text of a task's artifacts does not get them as part of the answer:
 
-| Delta kind                  | Artifact ID                          |
-| ---------------------------- | --------------------------------------- |
-| `target_kind="content"`      | `{stream_id}:content`                   |
-| `target_kind="reasoning"`     | `{stream_id}:reasoning`                 |
-| `target_kind="tool_calling"`  | `{stream_id}:tool:{tool_call_index}`     |
+| Delta kind                   | Sent as                                |
+| ---------------------------- | -------------------------------------- |
+| `target_kind="content"`      | artifact update, `{stream_id}:content` |
+| `target_kind="reasoning"`    | status update (`working`)              |
+| `target_kind="tool_calling"` | status update (`working`)              |
 
 The terminal whole-message status update is always sent too, so a peer that doesn't read artifacts sees no difference.
 

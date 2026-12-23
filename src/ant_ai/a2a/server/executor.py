@@ -39,8 +39,8 @@ class A2AExecutor(AgentExecutor):
         Args:
             agent: Agent that will be used to execute the workflow.
             workflow: Workflow that will be executed.
-            stream_artifacts: Whether to translate ContentDeltaEvent into A2A
-                artifact-update chunks. See `EventToA2A`.
+            stream_artifacts: Whether to forward ContentDeltaEvent. See
+                `EventToA2A`.
             context_class: The `InvocationContext` (sub)class built for each
                 request from the message metadata via `from_metadata`.
         """
