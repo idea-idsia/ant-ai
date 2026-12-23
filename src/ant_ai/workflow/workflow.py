@@ -223,7 +223,9 @@ class Workflow[StateT: State = State](BaseModel):
             nxt: str = await _maybe_await(router(agent, state, ctx))
             if not isinstance(nxt, str) or not nxt:
                 raise RuntimeError("Router must return a non-empty str.")
-            if nxt not in (START, END) and nxt not in self.nodes:
+            if nxt == START:
+                raise RuntimeError("Cannot route back to START.")
+            if nxt != END and nxt not in self.nodes:
                 raise RuntimeError(f"Unknown node '{nxt}'.")
             await obs.event("node.edge.router", src=current, dst=nxt)
             await obs.event("node.end", node=router_name, run_step=run_step, output=nxt)
