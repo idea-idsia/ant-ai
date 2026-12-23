@@ -880,19 +880,21 @@ async def test_cancel_keeps_usage_received_before_sending_the_update(
     assert result.usage == Usage(input_tokens=13, output_tokens=2, total_tokens=15)
 
 
-async def test_closing_a_session_stops_its_running_prompt(adapter, workflow):
+@pytest.mark.parametrize("end", ["close_session", "delete_session"])
+async def test_ending_a_session_stops_its_running_prompt(adapter, workflow, end):
     started = asyncio.Event()
     workflow.turns.append(_endless_turn(started))
     sid = await new_session(adapter)
 
     turn = asyncio.create_task(prompt(adapter, sid, "Hi"))
     await asyncio.wait_for(started.wait(), 1)
-    await adapter.close_session(session_id=sid)
+    await getattr(adapter, end)(session_id=sid)
 
     assert (await asyncio.wait_for(turn, 1)).stop_reason == "cancelled"
 
 
-async def test_closing_a_session_stops_its_running_code_command(make_adapter):
+@pytest.mark.parametrize("end", ["close_session", "delete_session"])
+async def test_ending_a_session_stops_its_running_code_command(make_adapter, end):
     started = asyncio.Event()
 
     async def endless(ctx: ACPCommandContext) -> str:
@@ -905,7 +907,7 @@ async def test_closing_a_session_stops_its_running_code_command(make_adapter):
 
     turn = asyncio.create_task(prompt(adapter, sid, "/wait"))
     await asyncio.wait_for(started.wait(), 1)
-    await adapter.close_session(session_id=sid)
+    await getattr(adapter, end)(session_id=sid)
 
     assert (await asyncio.wait_for(turn, 1)).stop_reason == "cancelled"
 
