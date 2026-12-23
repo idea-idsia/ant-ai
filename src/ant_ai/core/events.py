@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field
@@ -268,6 +269,8 @@ def event_to_message(event: BaseEvent) -> AnyMessage | None:
     clarification ends with the clarified call's result (its question), so the
     user's reply can follow it directly. Every other event (reasoning, deltas,
     status updates, the `ClarificationNeededEvent` itself) adds nothing.
+    A reply's reasoning is an event of its own: `events_to_messages` puts the two
+    together.
 
     Args:
         event: An event streamed from a run.
@@ -291,3 +294,47 @@ def event_to_message(event: BaseEvent) -> AnyMessage | None:
     if isinstance(event, FinalAnswerEvent):
         return Message(role="assistant", content=event.content)
     return None
+
+
+def events_to_messages(events: Iterable[BaseEvent]) -> list[AnyMessage]:
+    """The transcript messages of a run's events, each reply with its reasoning.
+
+    Args:
+        events: The events streamed from a run, in order.
+
+    Returns:
+        The message of each event that stands for one, as `event_to_message`
+        gives it, with the text of the `ReasoningEvent` that came before it.
+    """
+    return attach_reasoning((event, event_to_message(event)) for event in events)
+
+
+def attach_reasoning(
+    items: Iterable[tuple[BaseEvent | None, AnyMessage | None]],
+) -> list[AnyMessage]:
+    """The messages of `items`, each reply with the reasoning that came before it.
+
+    Args:
+        items: Events in order, each with the message it stands for. The event is
+            None for a message that came without one, and the message is None for
+            an event that stands for none.
+
+    Returns:
+        The messages, in order. Reasoning whose reply is missing is dropped.
+    """
+    messages: list[AnyMessage] = []
+    reasoning: ReasoningEvent | None = None
+    for event, message in items:
+        if isinstance(event, ReasoningEvent):
+            reasoning = event
+        if message is None:
+            continue
+        if (
+            reasoning is not None
+            and isinstance(event, (ToolCallingEvent, FinalAnswerEvent))
+            and event.stream_id == reasoning.stream_id
+        ):
+            message = message.model_copy(update={"reasoning": reasoning.content})
+        reasoning = None
+        messages.append(message)
+    return messages

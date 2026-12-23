@@ -10,8 +10,14 @@ from ant_ai.core.events import (
     Event,
     EventOrigin,
     FinalAnswerEvent,
+    ReasoningEvent,
     StartEvent,
+    ToolCallingEvent,
+    ToolResultEvent,
+    UpdateEvent,
+    events_to_messages,
 )
+from tests.fakes import tool_call
 
 _any_event_adapter: TypeAdapter[AnyEvent] = TypeAdapter(AnyEvent)
 
@@ -48,3 +54,37 @@ def test_event_from_a_peer_without_origin_agent_still_validates():
     del payload["origin"]["agent"]
     restored = _any_event_adapter.validate_python(payload)
     assert restored.origin.agent is None
+
+
+def test_each_reply_gets_the_reasoning_that_came_before_it():
+    messages = events_to_messages(
+        [
+            StartEvent(),
+            ReasoningEvent(content="look it up", stream_id="s1"),
+            UpdateEvent(content="working"),
+            ToolCallingEvent(tool_calls=(tool_call("t"),), stream_id="s1"),
+            ToolResultEvent(content="r", tool_call_id="c1", name="t"),
+            ToolCallingEvent(tool_calls=(tool_call("t", None, "c2"),), stream_id="s2"),
+            ToolResultEvent(content="r", tool_call_id="c2", name="t"),
+            ReasoningEvent(content="enough"),
+            FinalAnswerEvent(content="done"),
+        ]
+    )
+
+    assert [(m.role, getattr(m, "reasoning", None)) for m in messages] == [
+        ("assistant", "look it up"),
+        ("tool", None),
+        ("assistant", None),
+        ("tool", None),
+        ("assistant", "enough"),
+    ]
+
+
+def test_reasoning_of_another_reply_is_not_attached():
+    [message] = events_to_messages(
+        [
+            ReasoningEvent(content="lost", stream_id="s1"),
+            FinalAnswerEvent(content="done", stream_id="s2"),
+        ]
+    )
+    assert message.model_dump()["reasoning"] is None

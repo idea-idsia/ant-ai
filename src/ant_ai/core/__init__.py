@@ -17,6 +17,7 @@ from ant_ai.core.events import (
     UpdateEvent,
     WorkflowEvent,
     event_to_message,
+    events_to_messages,
 )
 from ant_ai.core.exceptions import HookBlockedError, HookMaxRetriesError
 from ant_ai.core.logging import bind_logger, configure_logging
@@ -63,6 +64,7 @@ __all__ = [
     "ContentDeltaEvent",
     "AnyEvent",
     "event_to_message",
+    "events_to_messages",
     # exceptions
     "HookBlockedError",
     "HookMaxRetriesError",

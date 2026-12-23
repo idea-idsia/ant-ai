@@ -47,7 +47,7 @@ LITELLM_API_BASE=http://localhost:8000/v1
 
 ### Sending the model's reasoning back
 
-The reasoning of each reply is kept on its message in the history, in `reasoning`, and is not sent back to the model by default.
+The reasoning of each reply is kept on its message in the history, in `reasoning`, also across the turns of an A2A or ACP conversation, and is not sent back to the model by default.
 Some models expect it between tool calls: without it, the chat templates of Qwen3.5 and later, GLM-4.6 and Kimi-K2-Thinking show the model empty thinking for its earlier steps. Set `send_reasoning` for these, and for Qwen3, GLM-4.7, MiniMax-M2 and Gemma 4, which also use it:
 
 ```python

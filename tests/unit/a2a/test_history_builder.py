@@ -157,3 +157,26 @@ async def test_a_status_message_already_in_the_history_is_kept_once():
         "It is 94 CHF.",
         "and 200?",
     ]
+
+
+def test_reasoning_is_kept_on_the_reply_it_led_to():
+    history = HistoryBuilder().convert(
+        [
+            _user("convert 100 EUR"),
+            _agent(ReasoningEvent(content="need a rate", stream_id="s1")),
+            _agent(ToolCallingEvent(tool_calls=(_call("c1", "fx"),), stream_id="s1")),
+            _agent(ToolResultEvent(content="0.94", tool_call_id="c1", name="fx")),
+            _agent(ReasoningEvent(content="cut short", stream_id="s2")),
+            _user("still there?"),
+            _agent(ReasoningEvent(content="100 * 0.94", stream_id="s3")),
+            _agent(FinalAnswerEvent(content="94 CHF", stream_id="s3")),
+        ]
+    )
+
+    assert [(m.role, getattr(m, "reasoning", None)) for m in history] == [
+        ("user", None),
+        ("assistant", "need a rate"),
+        ("tool", None),
+        ("user", None),
+        ("assistant", "100 * 0.94"),
+    ]

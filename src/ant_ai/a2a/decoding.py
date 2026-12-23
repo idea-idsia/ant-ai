@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any
 
 from a2a.helpers import get_message_text, get_text_parts
@@ -20,6 +21,7 @@ from ant_ai.core.events import (
     BaseEvent,
     CompletedEvent,
     ContentDeltaEvent,
+    attach_reasoning,
     event_to_message,
 )
 from ant_ai.core.message import AnyMessage, Message
@@ -98,15 +100,22 @@ class A2AToEvent:
         agent = [m for m in task_messages(task) if m.role == Role.ROLE_AGENT]
         return get_message_text(agent[-1]) if agent else ""
 
-    def to_history_message(self, raw: A2AMessage) -> AnyMessage | None:
-        """Convert an A2A history message to the appropriate internal message type.
+    def to_history_messages(self, raw: Iterable[A2AMessage]) -> list[AnyMessage]:
+        """Convert A2A history messages to the appropriate internal message types.
 
         Uses embedded event metadata when available to reconstruct structured
         messages (ToolCallMessage, ToolCallResultMessage). Falls back to plain
-        text when no metadata is present. Returns None for non-conversation
-        events (ReasoningEvent, UpdateEvent, etc.) that carry no LLM context.
+        text when no metadata is present. Leaves out non-conversation events
+        (UpdateEvent, etc.) that carry no LLM context; a ReasoningEvent becomes
+        the reasoning of the reply it led to.
         """
-        event = self.translate(raw)
+        events = ((msg, self.translate(msg)) for msg in raw)
+        return attach_reasoning(
+            (event, self._history_message(msg, event)) for msg, event in events
+        )
+
+    @staticmethod
+    def _history_message(raw: A2AMessage, event: BaseEvent | None) -> AnyMessage | None:
         if event is None:
             text = get_message_text(raw)
             if raw.role != Role.ROLE_AGENT:

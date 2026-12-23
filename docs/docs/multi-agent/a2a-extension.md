@@ -30,7 +30,7 @@ Messages, task status updates and artifact updates carry the ant-ai event they w
 |---|---|---|
 | `start` | status update (`working`) | The run started. |
 | `update` | status update (`working`) | A workflow node started or finished. |
-| `reasoning` | agent message | The model's reasoning, for models that expose it. |
+| `reasoning` | agent message | The model's reasoning, for models that expose it. Kept on the reply that follows it when the history is rebuilt. |
 | `tool_calling` | agent message | The model called tools; `tool_calls` lists them. |
 | `tool_result` | agent message | A tool returned. |
 | `final_answer` | agent message | The answer. |
