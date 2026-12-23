@@ -16,6 +16,8 @@ from ant_ai.hooks.protocol import AgentHook
 from ant_ai.steps.tracing import generation_span, record_response
 
 _SUMMARY_PREFIX = "[Conversation summary] "
+# Between a kept user message and the summary added to it.
+_SUMMARY_SEPARATOR = f"\n\n{_SUMMARY_PREFIX}"
 _SUMMARISE_PROMPT = (
     "Summarise the following conversation history concisely, "
     "preserving key facts, decisions, and context:\n\n"
@@ -40,6 +42,16 @@ def _message_text(m: BaseMessage) -> str:
     return f"{m.role}: {m.content or ''}"
 
 
+def _split_summary(message: BaseMessage) -> tuple[BaseMessage, list[BaseMessage]]:
+    """Take the summary an earlier compression added to `message` back out of it."""
+    content, found, summary = (message.content or "").partition(_SUMMARY_SEPARATOR)
+    if not found:
+        return message, []
+    return message.model_copy(update={"content": content}), [
+        Message(role="user", content=f"{_SUMMARY_PREFIX}{summary}")
+    ]
+
+
 class HistoryCompressionHook(AgentHook, BaseModel):
     """Monitors conversation history in ``State`` and compresses older messages via LLM summarisation when a configurable threshold is exceeded.
 
@@ -50,7 +62,8 @@ class HistoryCompressionHook(AgentHook, BaseModel):
     Triggers in ``before_model`` (once per outer loop step, never on retries);
     preserves the most recent ``keep_last`` messages verbatim, and the reply before
     them when they start with a user message, and the first ``keep_first`` ahead of
-    the summary (none by default). The internal
+    the summary (none by default). When those end with a user message, the summary is
+    added to the end of it, so that no two user messages follow each other. The internal
     summarisation LLM call does not go through hooks to avoid infinite recursion.
 
     At least one of ``max_messages`` or ``max_token_ratio`` must be provided.
@@ -178,10 +191,13 @@ class HistoryCompressionHook(AgentHook, BaseModel):
         while head_end < len(messages) and messages[head_end].role == "tool":
             head_end += 1
 
+        # The summary goes into a user message the kept head ends with.
+        merge: bool = head_end > 0 and messages[head_end - 1].role == "user"
+
         # Keep the reply before a leading user message too: some chat templates
         # reject two user messages in a row, and the summary is one.
         if (
-            head_end + 1 < keep_from < len(messages)
+            head_end + (0 if merge else 1) < keep_from < len(messages)
             and messages[keep_from].role == "user"
             and messages[keep_from - 1].role == "assistant"
         ):
@@ -196,6 +212,10 @@ class HistoryCompressionHook(AgentHook, BaseModel):
         if not to_compress:
             return
 
+        if merge:
+            head[-1], earlier = _split_summary(head[-1])
+            to_compress = earlier + to_compress
+
         history_text: str = "\n".join(_message_text(m) for m in to_compress)
         summary_request: list[BaseMessage] = [
             Message(role="user", content=f"{_SUMMARISE_PROMPT}{history_text}")
@@ -208,11 +228,12 @@ class HistoryCompressionHook(AgentHook, BaseModel):
             record_response(span, response)
         summary = response.message.content or ""
 
-        state.messages = [
-            *head,
-            Message(role="user", content=f"{_SUMMARY_PREFIX}{summary}"),
-            *keep,
-        ]
+        if merge:
+            content = f"{head[-1].content or ''}{_SUMMARY_SEPARATOR}{summary}"
+            head[-1] = head[-1].model_copy(update={"content": content})
+        else:
+            head.append(Message(role="user", content=f"{_SUMMARY_PREFIX}{summary}"))
+        state.messages = [*head, *keep]
         # Record the compressed baseline (everything before the current trigger message)
         # so transport layers can persist it for durability across turns.
         # sanitize_messages removes any tool-call group whose result is the trigger
