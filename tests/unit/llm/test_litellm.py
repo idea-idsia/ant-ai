@@ -39,18 +39,6 @@ async def test_stream_drops_custom_tool_call_fragments(litellm_backend: Backend)
     assert [c.tool_calls["id"] for c in chunks if c.tool_calls] == ["call_f"]
 
 
-async def test_stream_yields_reasoning_delta(litellm_backend: Backend):
-    litellm_backend.reply = [
-        chunk(None, reasoning_content="thinking "),
-        chunk("answer"),
-    ]
-    chunks = [c async for c in litellm_backend.llm.stream(MESSAGES)]
-    assert [(c.reasoning_delta, c.delta.delta) for c in chunks] == [
-        ("thinking ", ""),
-        (None, "answer"),
-    ]
-
-
 def test_pydantic_response_format_is_passed_to_litellm(litellm_backend: Backend):
     class Verdict(BaseModel):
         ok: bool

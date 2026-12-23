@@ -4,7 +4,7 @@ import pytest
 from pydantic import BaseModel
 
 from ant_ai.llm.integrations.openai_llm import OpenAIChat
-from tests.unit.llm.support import MESSAGES, Backend
+from tests.unit.llm.support import MESSAGES, Backend, completion
 
 
 async def test_pydantic_response_format_is_sent_as_json_schema(
@@ -23,6 +23,11 @@ async def test_pydantic_response_format_is_sent_as_json_schema(
         assert kwargs["response_format"]["type"] == "json_schema"
         assert kwargs["response_format"]["json_schema"]["name"] == "Verdict"
         assert kwargs["response_format"]["json_schema"]["strict"] is True
+
+
+def test_reasoning_is_read_under_the_name_vllm_gives_it(openai_backend: Backend):
+    openai_backend.reply = completion("4", reasoning="2+2")
+    assert openai_backend.llm.invoke(MESSAGES).reasoning == "2+2"
 
 
 @pytest.mark.parametrize(

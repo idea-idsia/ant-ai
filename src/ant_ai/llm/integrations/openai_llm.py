@@ -41,6 +41,18 @@ def _to_response_format(
     return response_format
 
 
+def _reasoning(message: Any) -> str | None:
+    """The reasoning of a message or delta, under the name the server gives it.
+
+    vLLM calls it `reasoning`; older versions and other servers, `reasoning_content`.
+    """
+    return (
+        getattr(message, "reasoning", None)
+        or getattr(message, "reasoning_content", None)
+        or None
+    )
+
+
 def _to_chatllm_response(response: ChatCompletion) -> ChatLLMResponse:
     message = response.choices[0].message
     tool_calls: list[ToolCall] = [
@@ -57,15 +69,18 @@ def _to_chatllm_response(response: ChatCompletion) -> ChatLLMResponse:
         message=Message(role="assistant", content=message.content or ""),
         tool_calls=tool_calls,
         usage=token_usage(response.usage),
-        reasoning=getattr(message, "reasoning_content", None) or None,
+        reasoning=_reasoning(message),
     )
 
 
 def _delta_chunks(choice_delta: Any) -> Iterator[ChatLLMStreamChunk]:
-    """The text and tool-call fragments of one streamed delta."""
-    if choice_delta.content:
+    """The text, reasoning and tool-call fragments of one streamed delta."""
+    delta = choice_delta.content or ""
+    reasoning_delta = _reasoning(choice_delta)
+    if delta or reasoning_delta:
         yield ChatLLMStreamChunk(
-            delta=MessageChunk(role="assistant", delta=choice_delta.content)
+            delta=MessageChunk(role="assistant", delta=delta),
+            reasoning_delta=reasoning_delta,
         )
 
     for tc in getattr(choice_delta, "tool_calls", None) or []:

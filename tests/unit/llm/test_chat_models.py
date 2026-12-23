@@ -92,6 +92,17 @@ async def test_stream_yields_text_and_skips_empty_deltas(backend: Backend):
     assert backend.sent[0]["stream"] is True
 
 
+@pytest.mark.parametrize("field", ["reasoning", "reasoning_content"])
+async def test_stream_yields_reasoning_deltas(backend: Backend, field: str):
+    backend.reply = [chunk(None, **{field: "thinking "}), chunk("answer")]
+    chunks = await _stream(backend)
+
+    assert [(c.reasoning_delta, c.delta.delta) for c in chunks] == [
+        ("thinking ", ""),
+        (None, "answer"),
+    ]
+
+
 @pytest.mark.parametrize("content", ["hi", None])
 async def test_stream_requests_and_yields_usage_once(
     backend: Backend, content: str | None
