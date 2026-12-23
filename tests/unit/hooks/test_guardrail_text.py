@@ -25,30 +25,37 @@ class _Recording(TextGuardrailHook):
         (llm_result("  \n\t ", '{"a": 1}'), ['{"a": 1}']),
         (
             llm_result("", '{"path": "a.py"}', '{"path": "b.py"}'),
-            ['{"path": "a.py"}\n{"path": "b.py"}'],
+            ['{"path": "a.py"}', '{"path": "b.py"}'],
         ),
-        (llm_result("text wins", '{"a": 1}'), ["text wins"]),
+        (llm_result("text", '{"a": 1}', '{"b": 2}'), ["text", '{"a": 1}', '{"b": 2}']),
         (llm_result(""), []),
         (llm_result("   "), []),
         (tool_result(), []),
     ],
     ids=[
         "raw-text",
-        "blank-raw-falls-back-to-tool-args",
-        "tool-args-joined",
-        "raw-preferred-over-tool-args",
+        "blank-raw-left-out",
+        "each-tool-call-alone",
+        "text-then-each-tool-call",
         "empty",
         "whitespace-only",
         "tool-step",
     ],
 )
-async def test_judges_model_text_or_tool_arguments(result, judged):
+async def test_judges_model_text_and_tool_arguments(result, judged):
     hook = _Recording()
 
     assert await hook.after_model(result, ctx=None) == PostModelPass(result=result)
     assert hook.judged == judged
 
 
-async def test_rejection_from_check_text_is_the_decision():
-    decision = await _Recording().after_model(llm_result("", '{"x": "bad"}'), ctx=None)
+@pytest.mark.parametrize("raw", ["", "Sure, saving that now."])
+async def test_rejection_from_check_text_is_the_decision(raw):
+    decision = await _Recording().after_model(llm_result(raw, '{"x": "bad"}'), ctx=None)
     assert decision == PostModelRetry(reason="bad")
+
+
+async def test_nothing_is_judged_after_a_rejection():
+    hook = _Recording()
+    await hook.after_model(llm_result("bad", '{"a": 1}'), ctx=None)
+    assert hook.judged == ["bad"]

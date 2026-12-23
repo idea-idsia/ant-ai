@@ -15,26 +15,20 @@ if TYPE_CHECKING:
     from ant_ai.core.types import InvocationContext
 
 
-def model_output_text(result: StepResult) -> str | None:
-    """Return the text a guardrail hook should inspect, or ``None`` to pass through.
+def model_output_texts(result: StepResult) -> list[str]:
+    """Return the texts a guardrail hook should inspect, each on its own.
 
-    Returns ``None`` for non-``LLMOutput`` results (e.g. ``ToolOutput`` steps)
-    so guardrail hooks only ever act on model-generated content. When the
-    model produced no text — it wrote content only via a tool call — falls
-    back to the serialized tool-call arguments so content written via tools
-    (e.g. a filesystem tool) is still checked.
+    These are the model's text and the serialized arguments of each tool call, so
+    content written via tools (e.g. a filesystem tool) is checked too. Empty for
+    non-``LLMOutput`` results (e.g. ``ToolOutput`` steps), so guardrail hooks only
+    ever act on model-generated content.
     """
     if not isinstance(result.output, LLMOutput):
-        return None
+        return []
 
     raw = result.output.raw
-    if raw and raw.strip():
-        return raw
-
-    tool_calls = result.output.tool_calls
-    if not tool_calls:
-        return None
-    return "\n".join(tc.function.arguments for tc in tool_calls)
+    texts: list[str] = [raw] if raw and raw.strip() else []
+    return texts + [tc.function.arguments for tc in result.output.tool_calls or ()]
 
 
 def reject(reason: str, block: bool = False) -> PostModelBlock | PostModelRetry:
@@ -43,10 +37,10 @@ def reject(reason: str, block: bool = False) -> PostModelBlock | PostModelRetry:
 
 
 class TextGuardrailHook(AgentHook):
-    """Guardrail hook that judges the text of each model step.
+    """Guardrail hook that judges the text and tool-call arguments of each model step.
 
-    Passes results with no text to inspect (see `model_output_text`) and
-    delegates the rest to `check_text`.
+    Calls `check_text` on each of them in turn (see `model_output_texts`) and
+    stops at the first one it rejects.
     """
 
     async def after_model(
@@ -54,11 +48,11 @@ class TextGuardrailHook(AgentHook):
         result: StepResult,
         ctx: InvocationContext | None,
     ) -> PostModelDecision:
-        text = model_output_text(result)
-        if text is None:
-            return PostModelPass(result=result)
-        failure = await self.check_text(text)
-        return PostModelPass(result=result) if failure is None else failure
+        for text in model_output_texts(result):
+            failure = await self.check_text(text)
+            if failure is not None:
+                return failure
+        return PostModelPass(result=result)
 
     async def check_text(self, text: str) -> PostModelDecision | None:
         """Judge `text`: return None to accept it, or the decision to take instead."""

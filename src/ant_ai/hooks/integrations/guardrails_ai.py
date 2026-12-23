@@ -17,7 +17,7 @@ class GuardrailsAIHook(TextGuardrailHook, BaseModel):
     Wraps a ``guardrails.Guard`` instance as an ``AgentHook``.
 
     Only overrides ``after_model`` — validates the LLM output text and
-    returns ``PostModelRetry`` if validation fails.
+    tool-call arguments, and returns ``PostModelRetry`` if validation fails.
 
     Args:
         guard: A configured ``guardrails.Guard`` instance.
