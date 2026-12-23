@@ -39,9 +39,11 @@ class LLMGuardrailHook(TextGuardrailHook, BaseModel):
     (e.g. "no medical advice", "stay on topic about product X") without
     wrapping a third-party judge framework.
 
-    Only overrides ``after_model``. The judge call is issued directly against
-    ``judge_llm`` and does not go through hooks, so it never recurses into
-    this guardrail (or any other hook) and cannot trigger its own retries.
+    Only overrides ``after_model``. The model's text and the arguments of each
+    tool call are judged separately, with one judge call each. The judge calls
+    are issued directly against ``judge_llm`` and do not go through hooks, so
+    they never recurse into this guardrail (or any other hook) and cannot
+    trigger their own retries.
 
     Args:
         judge_llm: Language model invoked as the judge.
@@ -88,9 +90,8 @@ class LLMGuardrailHook(TextGuardrailHook, BaseModel):
         """Build the messages sent to the judge LLM. Override for full prompt control.
 
         Args:
-            raw: The candidate text being judged (model output, or the
-                serialized tool-call arguments when the model produced no
-                text).
+            raw: The candidate text being judged (the model's text, or the
+                serialized arguments of one tool call).
 
         Returns:
             Messages sent to ``judge_llm`` with ``response_format=GuardrailVerdict``.

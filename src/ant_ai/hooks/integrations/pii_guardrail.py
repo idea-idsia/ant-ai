@@ -16,11 +16,9 @@ class PIIGuardrailHook(TextGuardrailHook, BaseModel):
     """
     Scans LLM output for personally identifiable information using ``datafog``.
 
-    Only overrides ``after_model`` — scans ``result.output.raw`` for PII
-    entities and returns ``PostModelRetry``/``PostModelBlock`` when any are
-    found. When the model produced no text (e.g. it wrote content only via a
-    tool call), falls back to scanning the serialized tool-call arguments so
-    content written via tools (e.g. a filesystem tool) is still checked.
+    Only overrides ``after_model`` — scans the model's text and its
+    serialized tool-call arguments for PII entities and returns
+    ``PostModelRetry``/``PostModelBlock`` when any are found.
 
     The retry/block reason names the detected entity *types* only (e.g.
     ``"PII detected: EMAIL, PHONE"``) — never the matched values — so PII
