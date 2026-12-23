@@ -47,8 +47,9 @@ class HistoryCompressionHook(AgentHook, BaseModel):
     not a ``system`` message: the agent's system prompt is sent first, and many chat
     templates (Qwen3.5's, for one) reject a system message anywhere else.
     Triggers in ``before_model`` (once per outer loop step, never on retries);
-    preserves the most recent ``keep_last`` messages verbatim, and the first
-    ``keep_first`` ahead of the summary (none by default). The internal
+    preserves the most recent ``keep_last`` messages verbatim, and the reply before
+    them when they start with a user message, and the first ``keep_first`` ahead of
+    the summary (none by default). The internal
     summarisation LLM call does not go through hooks to avoid infinite recursion.
 
     At least one of ``max_messages`` or ``max_token_ratio`` must be provided.
@@ -135,7 +136,15 @@ class HistoryCompressionHook(AgentHook, BaseModel):
         return False
 
     def _sanitize(self, messages: list[BaseMessage]) -> list[BaseMessage]:
-        return sanitize_messages(messages)
+        messages = sanitize_messages(messages)
+        # Checkpoints of 1.18 and earlier hold the summary as a system message.
+        if (
+            messages
+            and messages[0].role == "system"
+            and (messages[0].content or "").startswith(_SUMMARY_PREFIX)
+        ):
+            messages[0] = Message(role="user", content=messages[0].content)
+        return messages
 
     async def before_model(self, state: State, ctx: InvocationContext | None) -> None:
         """Sanitize history and compress when a threshold is exceeded.
@@ -167,6 +176,15 @@ class HistoryCompressionHook(AgentHook, BaseModel):
         head_end: int = min(self.keep_first, len(messages))
         while head_end < len(messages) and messages[head_end].role == "tool":
             head_end += 1
+
+        # Keep the reply before a leading user message too: some chat templates
+        # reject two user messages in a row, and the summary is one.
+        if (
+            head_end + 1 < keep_from < len(messages)
+            and messages[keep_from].role == "user"
+            and messages[keep_from - 1].role == "assistant"
+        ):
+            keep_from -= 1
 
         head: list[BaseMessage] = messages[:head_end]
         to_compress: list[BaseMessage] = messages[head_end:keep_from]
