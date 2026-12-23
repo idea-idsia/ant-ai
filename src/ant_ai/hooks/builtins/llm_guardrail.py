@@ -1,14 +1,28 @@
 from __future__ import annotations
 
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SkipValidation
 
 from ant_ai.core.message import BaseMessage, Message
 from ant_ai.hooks._guardrail_text import TextGuardrailHook, reject
+from ant_ai.steps.tracing import generation_span, record_response
 
 if TYPE_CHECKING:
-    from ant_ai.hooks.protocol import PostModelBlock, PostModelRetry
+    from ant_ai.core.result import StepResult
+    from ant_ai.core.types import InvocationContext
+    from ant_ai.hooks.protocol import (
+        PostModelBlock,
+        PostModelDecision,
+        PostModelRetry,
+    )
+
+# The context of the step being judged: `check_text`, which subclasses override,
+# does not take it.
+_judge_ctx: ContextVar[InvocationContext | None] = ContextVar(
+    "_judge_ctx", default=None
+)
 
 _DEFAULT_JUDGE_SYSTEM_PROMPT = (
     "You are a strict content guardrail. Judge whether the text below "
@@ -104,13 +118,28 @@ class LLMGuardrailHook(TextGuardrailHook, BaseModel):
             ),
         ]
 
+    async def after_model(
+        self, result: StepResult, ctx: InvocationContext | None
+    ) -> PostModelDecision:
+        token = _judge_ctx.set(ctx)
+        try:
+            return await super().after_model(result, ctx)
+        finally:
+            _judge_ctx.reset(token)
+
     async def check_text(self, text: str) -> PostModelBlock | PostModelRetry | None:
         messages = self.build_judge_messages(text)
 
         try:
-            response = await self.judge_llm.ainvoke(
-                messages, response_format=GuardrailVerdict
-            )
+            async with generation_span(
+                self.judge_llm,
+                messages,
+                metadata={"message_count": len(messages), "has_response_format": True},
+            ) as span:
+                response = await self.judge_llm.ainvoke(
+                    messages, ctx=_judge_ctx.get(), response_format=GuardrailVerdict
+                )
+                record_response(span, response)
             verdict = GuardrailVerdict.model_validate_json(
                 response.message.content or ""
             )
