@@ -29,6 +29,7 @@ from ant_ai.core.events import (
     ClarificationNeededEvent,
     FinalAnswerEvent,
     MaxStepsReachedEvent,
+    ReasoningEvent,
     StartEvent,
     ToolCallingEvent,
     ToolResultEvent,
@@ -304,6 +305,30 @@ async def test_a_turn_with_tool_calls_is_kept_for_the_next_prompt(adapter, workf
         ("ToolCallResultMessage", "42"),
         ("Message", "It is 42."),
         ("Message", "Thanks"),
+    ]
+
+
+async def test_the_reasoning_of_a_turn_is_kept_for_the_next_prompt(adapter, workflow):
+    workflow.turns.append(
+        [
+            ReasoningEvent(content="look it up"),
+            ToolCallingEvent(tool_calls=(_ask_call(),)),
+            ToolResultEvent(content="42", tool_call_id="c1", name="ask"),
+            ReasoningEvent(content="found it"),
+            FinalAnswerEvent(content="It is 42."),
+        ]
+    )
+    sid = await new_session(adapter)
+
+    await prompt(adapter, sid, "Look it up")
+    await prompt(adapter, sid, "Thanks")
+
+    assert [getattr(m, "reasoning", None) for m in workflow.seen[1]] == [
+        None,
+        "look it up",
+        None,
+        "found it",
+        None,
     ]
 
 

@@ -26,7 +26,7 @@ from ant_ai.core.events import (
     FinalAnswerEvent,
     MaxStepsReachedEvent,
     ToolCallingEvent,
-    event_to_message,
+    events_to_messages,
 )
 from ant_ai.core.message import Message
 from ant_ai.core.response import TokenUsage
@@ -36,6 +36,7 @@ if TYPE_CHECKING:
     from acp.schema import ClientCapabilities
 
     from ant_ai.acp.server.sessions import ACPSessions
+    from ant_ai.core.events import BaseEvent
     from ant_ai.core.message import BaseMessage
     from ant_ai.core.types import InvocationContext, State
     from ant_ai.workflow.workflow import Workflow
@@ -109,7 +110,7 @@ class ACPTurnRunner:
         # The turn is kept as the model saw it (tool calls and their results
         # included), so a turn that stopped on a clarification still holds the
         # question when the user's reply arrives as the next prompt.
-        turn: list[BaseMessage] = [Message(role="user", content=text)]
+        events: list[BaseEvent] = []
         used: TokenUsage | None = None
 
         async def run() -> PromptResponse:
@@ -125,10 +126,11 @@ class ACPTurnRunner:
                     used = event.usage if used is None else used + event.usage
                 if client:
                     await self._translator.apply(event, client, session_id)
-                if (message := event_to_message(event)) is not None:
-                    turn.append(message)
+                events.append(event)
             if session_id in sessions.histories:
-                sessions.histories[session_id].extend(turn)
+                sessions.histories[session_id].extend(
+                    [Message(role="user", content=text), *events_to_messages(events)]
+                )
                 sessions.touch(session_id)
             return PromptResponse(stop_reason=stop_reason)
 

@@ -52,11 +52,7 @@ class HistoryBuilder:
         """Convert A2A history messages to internal messages, dropping those
         that carry no LLM context."""
         return self.answer_dangling_tool_calls(
-            [
-                m
-                for msg in a2a_history
-                if (m := self._a2a_to_hv.to_history_message(msg)) is not None
-            ]
+            list(self._a2a_to_hv.to_history_messages(a2a_history))
         )
 
     @staticmethod
