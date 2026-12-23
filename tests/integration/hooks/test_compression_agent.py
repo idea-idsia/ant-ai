@@ -56,3 +56,34 @@ async def test_long_conversations_are_compressed_across_turns(run):
         "assistant",
         "user",
     ]
+
+
+async def test_an_agent_keeps_its_task_through_compression():
+    llm = ScriptedLLM(respond=lambda _: "Done.")
+    agent = Agent(
+        name="test-agent",
+        system_prompt="sys",
+        llm=llm,
+        hooks=[
+            HistoryCompressionHook(
+                llm=ScriptedLLM(respond=lambda _: "SUMMARY"),
+                max_messages=5,
+                keep_last=2,
+                keep_first=1,
+            )
+        ],
+    )
+    state = State(messages=[Message(role="user", content="The task.")])
+
+    for question in ("Turn two.", "Turn three."):
+        await _via_agent(agent, state)
+        state.add_message(Message(role="user", content=question))
+    await _via_agent(agent, state)
+
+    assert [m.content for m in llm.seen[-1]] == [
+        "sys",
+        "The task.",
+        f"{_SUMMARY_PREFIX}SUMMARY",
+        "Done.",
+        "Turn three.",
+    ]

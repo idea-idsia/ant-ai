@@ -271,3 +271,64 @@ async def test_reasoning_counts_towards_the_ratio_only_when_asked(count_reasonin
     assert state.messages[-1] is thoughtful
     if count_reasoning:
         assert llm.requests[0].contents[0].endswith("\n\nassistant: a\nuser: m2")
+
+
+async def test_keep_first_keeps_the_task_out_of_the_summary():
+    state, llm = await compress(
+        [u("task"), u("m2"), u("m3"), u("m4"), u("m5")],
+        max_messages=5,
+        keep_last=2,
+        keep_first=1,
+    )
+
+    assert labels(state.messages) == ["task", "SUMMARY", "m4", "m5"]
+    assert llm.requests[0].contents[0].endswith("\n\nuser: m2\nuser: m3")
+
+
+@pytest.mark.parametrize(
+    ("messages", "options", "expected"),
+    [
+        (
+            [u("task"), call("c1"), res("c1"), u("u2"), u("u3"), u("u4")],
+            {"max_messages": 6, "keep_last": 2, "keep_first": 2},
+            ["task", "call", "result", "SUMMARY", "u3", "u4"],
+        ),
+        (
+            [u("task"), call("a", "b"), res("a"), res("b"), u("u2"), u("u3"), u("u4")],
+            {"max_messages": 7, "keep_last": 2, "keep_first": 3},
+            ["task", "call", "result", "result", "SUMMARY", "u3", "u4"],
+        ),
+        (
+            [u("task"), u("u2"), u("u3"), u("u4")],
+            {"max_messages": 4, "keep_last": 2, "keep_first": 2},
+            ["task", "u2", "u3", "u4"],
+        ),
+        (
+            [u("task"), call("c1"), res("c1"), u("u2")],
+            {"max_messages": 4, "keep_last": 2, "keep_first": 2},
+            ["task", "call", "result", "u2"],
+        ),
+        (
+            [u("task"), u("u2"), u("u3")],
+            {"max_messages": 3, "keep_last": 0, "keep_first": 1},
+            ["task", "SUMMARY"],
+        ),
+    ],
+    ids=[
+        "head-takes-the-results-of-its-call",
+        "head-inside-parallel-results",
+        "head-and-tail-meet",
+        "head-and-tail-overlap-on-a-group",
+        "keep_last-zero-keeps-the-head",
+    ],
+)
+async def test_the_kept_head_never_splits_a_group(messages, options, expected):
+    state, llm = await compress(messages, **options)
+
+    assert labels(state.messages) == expected
+    assert bool(llm.requests) is ("SUMMARY" in expected)
+
+
+def test_keep_first_cannot_be_negative():
+    with pytest.raises(ValidationError, match="keep_first"):
+        HistoryCompressionHook(llm=ScriptedLLM(), max_messages=5, keep_first=-1)

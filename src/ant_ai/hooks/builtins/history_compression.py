@@ -47,7 +47,8 @@ class HistoryCompressionHook(AgentHook, BaseModel):
     not a ``system`` message: the agent's system prompt is sent first, and many chat
     templates (Qwen3.5's, for one) reject a system message anywhere else.
     Triggers in ``before_model`` (once per outer loop step, never on retries);
-    preserves the most recent ``keep_last`` messages verbatim. The internal
+    preserves the most recent ``keep_last`` messages verbatim, and the first
+    ``keep_first`` ahead of the summary (none by default). The internal
     summarisation LLM call does not go through hooks to avoid infinite recursion.
 
     At least one of ``max_messages`` or ``max_token_ratio`` must be provided.
@@ -89,6 +90,14 @@ class HistoryCompressionHook(AgentHook, BaseModel):
     keep_last: int = Field(
         default=4,
         description="Number of most-recent messages always preserved verbatim.",
+    )
+    keep_first: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "Number of first messages always preserved verbatim, ahead of the summary: "
+            "``1`` keeps the task of an agent given one as its first message."
+        ),
     )
     count_reasoning: bool = Field(
         default=False,
@@ -154,11 +163,17 @@ class HistoryCompressionHook(AgentHook, BaseModel):
         while 0 < keep_from < len(messages) and messages[keep_from].role == "tool":
             keep_from -= 1
 
-        to_compress: list[BaseMessage] = messages[:keep_from]
-        keep: list[BaseMessage] = messages[keep_from:]
+        # Slide right: the kept head takes the results of a call it ends with.
+        head_end: int = min(self.keep_first, len(messages))
+        while head_end < len(messages) and messages[head_end].role == "tool":
+            head_end += 1
+
+        head: list[BaseMessage] = messages[:head_end]
+        to_compress: list[BaseMessage] = messages[head_end:keep_from]
+        keep: list[BaseMessage] = messages[max(keep_from, head_end) :]
 
         # Nothing compressible after boundary adjustment (e.g. history starts with a
-        # tool-call group that would be broken by any split).
+        # tool-call group that would be broken by any split, or head and tail meet).
         if not to_compress:
             return
 
@@ -171,6 +186,7 @@ class HistoryCompressionHook(AgentHook, BaseModel):
         summary = response.message.content or ""
 
         state.messages = [
+            *head,
             Message(role="user", content=f"{_SUMMARY_PREFIX}{summary}"),
             *keep,
         ]
