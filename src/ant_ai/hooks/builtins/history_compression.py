@@ -13,6 +13,7 @@ from ant_ai.core.message import (
 )
 from ant_ai.core.types import InvocationContext, State
 from ant_ai.hooks.protocol import AgentHook
+from ant_ai.steps.tracing import generation_span, record_response
 
 _SUMMARY_PREFIX = "[Conversation summary] "
 _SUMMARISE_PROMPT = (
@@ -182,7 +183,11 @@ class HistoryCompressionHook(AgentHook, BaseModel):
             Message(role="user", content=f"{_SUMMARISE_PROMPT}{history_text}")
         ]
 
-        response = await self.llm.ainvoke(summary_request)
+        async with generation_span(
+            self.llm, summary_request, metadata={"message_count": len(to_compress)}
+        ) as span:
+            response = await self.llm.ainvoke(summary_request, ctx=ctx)
+            record_response(span, response)
         summary = response.message.content or ""
 
         state.messages = [

@@ -6,10 +6,9 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field, SkipValidation
 
 from ant_ai.core.message import Message
-from ant_ai.core.response import TokenUsage
 from ant_ai.llm.protocol import ChatLLM
 from ant_ai.steps.llm_response import StreamedResponse, response_items
-from ant_ai.steps.tracing import generation_span
+from ant_ai.steps.tracing import generation_span, record_response
 
 if TYPE_CHECKING:
     from ant_ai.core.message import BaseMessage, ToolCall
@@ -75,31 +74,13 @@ class LLMStep(BaseModel):
                 tools=self.serialized_tools or None,
                 response_format=self.response_format,
             )
+            record_response(span, response)
 
-            raw: str = response.message.content or ""
-            tool_calls: list[ToolCall] = response.tool_calls or []
-
-            update_payload: dict[str, object] = {
-                "output": raw,
-                "tool_calls": tool_calls,
-                "metadata": {
-                    "tool_call_count": len(tool_calls),
-                },
-            }
-
-            response_model = getattr(response, "model", None)
-            if response_model is not None:
-                update_payload["model"] = response_model
-
-            usage: TokenUsage | None = response.usage
-            if usage is not None:
-                update_payload["usage"] = usage
-
-            span.update(**update_payload)
-
+        raw: str = response.message.content or ""
+        tool_calls: list[ToolCall] = response.tool_calls or []
         reasoning = getattr(response, "reasoning", None)
         for item in response_items(
-            raw, tool_calls, reasoning, None, usage, self._context_window()
+            raw, tool_calls, reasoning, None, response.usage, self._context_window()
         ):
             yield item
 

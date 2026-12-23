@@ -14,10 +14,10 @@ from ant_ai.core.events import (
     Event,
     FinalAnswerEvent,
 )
-from ant_ai.core.message import Message
 from ant_ai.core.result import ClarificationNeededOutput
 from ant_ai.hooks.builtins.history_compression import HistoryCompressionHook
 from ant_ai.tools.tool import tool
+from tests.fakes import ScriptedLLM
 from tests.integration.a2a.hive import (
     STICKY_AGENT_SYS,
     a2a_client,
@@ -330,17 +330,13 @@ async def test_a_tool_call_streamed_in_fragments_keeps_its_structure(scripted_ll
 # --- compression ----------------------------------------------------------------
 
 
-class _SummaryLLM:
-    async def ainvoke(self, messages, **_):
-        return SimpleNamespace(message=Message(role="assistant", content="SUMMARY"))
-
-
 @pytest.mark.parametrize("references", ["none", "previous"])
 async def test_compression_keeps_the_history_bounded_across_turns(
     scripted_llm, references
 ):
     seen = _recording(scripted_llm)
-    hook = HistoryCompressionHook(llm=_SummaryLLM(), max_messages=4, keep_last=2)
+    summariser = ScriptedLLM(respond=lambda _: "SUMMARY")
+    hook = HistoryCompressionHook(llm=summariser, max_messages=4, keep_last=2)
     colony, _, sock = make_colony(hooks=[hook])
     async with (
         serving(colony.asgi(agent_name="sticky"), sock) as port,

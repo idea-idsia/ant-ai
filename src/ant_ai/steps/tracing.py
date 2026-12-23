@@ -8,6 +8,7 @@ if TYPE_CHECKING:
     from contextlib import AbstractAsyncContextManager
 
     from ant_ai.core.message import BaseMessage
+    from ant_ai.core.response import ChatLLMResponse
     from ant_ai.llm.protocol import ChatLLM
 
 
@@ -29,6 +30,22 @@ def generation_span(
         stream=stream or None,
         output_type="json" if metadata.get("has_response_format") else None,
     )
+
+
+def record_response(span: Any, response: ChatLLMResponse) -> None:
+    """Record a whole `response` on its generation span."""
+    tool_calls = response.tool_calls or []
+    fields: dict[str, Any] = {
+        "output": response.message.content or "",
+        "tool_calls": tool_calls,
+        "metadata": {"tool_call_count": len(tool_calls)},
+    }
+    model = getattr(response, "model", None)
+    if model is not None:
+        fields["model"] = model
+    if response.usage is not None:
+        fields["usage"] = response.usage
+    span.update(**fields)
 
 
 def agent_span(agent_name: str) -> AbstractAsyncContextManager[Any]:

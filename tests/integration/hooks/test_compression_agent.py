@@ -6,13 +6,16 @@ import pytest
 
 from ant_ai.agent.agent import Agent
 from ant_ai.core.message import Message
-from ant_ai.core.types import State
+from ant_ai.core.response import TokenUsage
+from ant_ai.core.types import InvocationContext, State
 from ant_ai.hooks.builtins.history_compression import (
     _SUMMARY_PREFIX,
     HistoryCompressionHook,
 )
-from tests.fakes import ScriptedLLM
+from ant_ai.observer import obs
+from tests.fakes import ScriptedLLM, answer, user_state
 from tests.integration.support import single_node_workflow
+from tests.unit.observer.support import RecordingSink
 
 
 async def _via_agent(agent: Agent, state: State) -> None:
@@ -87,3 +90,32 @@ async def test_an_agent_keeps_its_task_through_compression():
         "Done.",
         "Turn three.",
     ]
+
+
+async def test_the_summary_call_is_traced_and_gets_the_context():
+    usage = TokenUsage(input_tokens=1200, output_tokens=30)
+    summariser = ScriptedLLM(answer("SUMMARY", usage=usage))
+    summariser.model = "summariser"
+    llm = ScriptedLLM("Done.")
+    agent = Agent(
+        name="test-agent",
+        system_prompt="sys",
+        llm=llm,
+        hooks=[HistoryCompressionHook(llm=summariser, max_messages=3, keep_last=1)],
+    )
+    ctx = InvocationContext(session_id="s1")
+    sink = RecordingSink()
+    obs.configure(sink)
+    try:
+        await agent.ainvoke(user_state("m1", "m2", "m3"), ctx=ctx)
+    finally:
+        obs.configure(None)
+
+    spans = [c for c in sink.calls if c[0] == "span"]
+    assert [name for _, name, _ in spans] == ["test-agent", "summariser", "scripted"]
+    attrs = spans[1][2]
+    assert (attrs["as_type"], attrs["model"]) == ("generation", "summariser")
+    assert attrs["input"] == summariser.seen[0]
+    update = next(c[1] for c in sink.calls if c[0] == "update")
+    assert (update["output"], update["usage"]) == ("SUMMARY", usage)
+    assert summariser.requests[0].ctx is llm.requests[0].ctx is ctx
