@@ -374,6 +374,21 @@ async def test_a_router_returning_no_known_node_fails(destination, match: str):
         await wf.ainvoke(AGENT, state=_seed())
 
 
+@pytest.mark.parametrize("src", [START, "A"])
+async def test_a_router_cannot_return_start(src: str):
+    calls: list[str] = []
+
+    def router(agent, state, ctx):
+        calls.append(src)
+        return START if len(calls) == 1 else END
+
+    wf = Workflow().add_node("A", noop).add_conditional_edge(src, router)
+    wf.add_edge(*((START, "A") if src == "A" else ("A", END)))
+
+    with pytest.raises(RuntimeError, match="Cannot route back to START"):
+        await wf.ainvoke(AGENT, state=_seed())
+
+
 async def test_a_loop_stops_at_max_steps():
     ran: list[int] = []
 
