@@ -68,7 +68,7 @@ class AgentHook:
             before_model
             wrap_model_call → LLM
             after_model → PostModelDecision
-            [if tool calls] wrap_tool_call → (each call, in parallel) around_tool → tool
+            [for each tool call, in parallel] wrap_tool_call → tool
             [on retry: back to wrap_model_call, skipping before_model]
         after_agent
 
@@ -159,33 +159,13 @@ class AgentHook:
 
     async def wrap_tool_call(
         self,
-        call_next: WrapCall,
-        state: State,
-        ctx: InvocationContext | None,
-    ) -> AsyncGenerator:
-        """Wrapper around the whole tool step, which runs all the calls of a turn.
-
-        It runs once however many tools the model called. To act on each call
-        by itself, override `around_tool`.
-
-        Args:
-            call_next: The next callable in the chain to delegate to.
-            state: Current agent state.
-            ctx: Invocation context, or None if not available.
-        """
-        async for item in call_next(state, ctx):
-            yield item
-
-    async def around_tool(
-        self,
         call_next: CallTool,
         call: ToolCall,
         ctx: InvocationContext | None,
     ) -> ToolCallOutcome:
         """Wrapper around a single tool call.
 
-        It runs once per call, in parallel for the calls of one turn. To wrap
-        the whole step instead, override `wrap_tool_call`.
+        It runs once per call, in parallel for the calls of one turn.
 
         Return what `call_next` returns, a changed copy of it, or a result of
         your own without calling `call_next`, so the tool does not run. An

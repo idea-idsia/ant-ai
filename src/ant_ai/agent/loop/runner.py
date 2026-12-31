@@ -29,8 +29,8 @@ class StepRunner:
 
     A model step goes through `wrap_model_call` and `after_model`, whose
     verdict passes, replaces, blocks or retries the response with a critique;
-    a tool step goes through `wrap_tool_call`, and `ToolStep` runs each of its
-    calls through `around_tool`. Every step is observed.
+    `ToolStep` runs each of its calls through `wrap_tool_call`. Every step is
+    observed.
     """
 
     hooks: HookLayer
@@ -48,10 +48,8 @@ class StepRunner:
     async def run_tools(
         self, step: Step, state: State, ctx: InvocationContext | None
     ) -> AsyncIterator[BaseEvent | StepResult]:
-        """Yield the events of a tool step through `wrap_tool_call`, then its result."""
-        async for item in self.observe(
-            step, self.hooks.wrap_tool_call(step.run)(state, ctx)
-        ):
+        """Yield the events of a tool step, then its result."""
+        async for item in self.observe(step, step.run(state, ctx)):
             yield item
 
     async def run_model(

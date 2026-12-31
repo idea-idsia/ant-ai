@@ -28,7 +28,7 @@ class ToolStep(BaseModel):
     the transition is `END` so the run stops for the user's reply -- with the
     transcript well-formed for resumption.
 
-    Each call goes through the `around_tool` hooks of `hooks`.
+    Each call goes through the `wrap_tool_call` hooks of `hooks`.
     """
 
     model_config = ConfigDict(arbitrary_types_allowed=True)

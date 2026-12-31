@@ -122,7 +122,7 @@ async def run_hooked_call(
     tool_call: ToolCall,
     ctx: InvocationContext | None,
 ) -> ToolCallOutcome:
-    """Execute a tool call through its `around_tool` hooks.
+    """Execute a tool call through its `wrap_tool_call` hooks.
 
     Args:
         registry: The tools the call can name.
@@ -148,7 +148,7 @@ async def run_hooked_call(
     token = current_tool_call.set(tool_call)
     try:
         # A copy, since a hook that edits the call must not edit the conversation.
-        outcome = await hooks.around_tool(run)(tool_call.model_copy(deep=True), ctx)
+        outcome = await hooks.wrap_tool_call(run)(tool_call.model_copy(deep=True), ctx)
         # Validated again: `model_copy(update=...)` lets a hook set any value.
         if isinstance(outcome, ToolCallResultMessage):
             return ToolCallResultMessage.model_validate(
@@ -159,7 +159,7 @@ async def run_hooked_call(
                 {**dict(outcome), "tool_call_id": call_id, "tool_name": name}
             )
         raise TypeError(
-            "around_tool must return a ToolCallResultMessage or a "
+            "wrap_tool_call must return a ToolCallResultMessage or a "
             f"ClarificationNeededOutput, got {type(outcome).__name__}"
         )
     except (Exception, asyncio.CancelledError) as exc:

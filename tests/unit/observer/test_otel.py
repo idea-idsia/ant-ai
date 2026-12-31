@@ -200,7 +200,7 @@ async def test_a_call_a_hook_refuses_has_no_tool_span_and_fails_no_other(
     tracer, exporter, error, message
 ):
     class Refuse(AgentHook):
-        async def around_tool(self, call_next, call, ctx):
+        async def wrap_tool_call(self, call_next, call, ctx):
             raise error
 
     obs.configure(OTelSink(tracer))

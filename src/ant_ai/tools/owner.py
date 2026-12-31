@@ -27,5 +27,5 @@ class ToolOwner(Protocol):
         ...
 
     def hooked(self, call_tool: CallTool) -> CallTool:
-        """`call_tool` wrapped in the agent's `around_tool` hooks."""
+        """`call_tool` wrapped in the agent's `wrap_tool_call` hooks."""
         ...

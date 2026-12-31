@@ -29,12 +29,12 @@ _DEFAULT_DESCRIPTION = (
 
 
 class _OwnerToolHooks(AgentHook):
-    """Runs the `around_tool` hooks of `owner`, and no other hook of it."""
+    """Runs the `wrap_tool_call` hooks of `owner`, and no other hook of it."""
 
     def __init__(self, owner: ToolOwner) -> None:
         self._owner = owner
 
-    async def around_tool(
+    async def wrap_tool_call(
         self, call_next: CallTool, call: ToolCall, ctx: InvocationContext | None
     ) -> ToolCallOutcome:
         return await self._owner.hooked(call_next)(call, ctx)
@@ -60,7 +60,7 @@ class SubagentTool(Tool):
     own: the subagent runs on the same LLM, with `system_prompt`, and its
     final answer is the result of the call, as for `BaseAgent.as_tool()`. A
     subagent cannot create subagents of its own nor keep a plan. Its tool calls
-    go through the `around_tool` hooks of the agent; the other hooks do not run.
+    go through the `wrap_tool_call` hooks of the agent; the other hooks do not run.
 
     Example:
 

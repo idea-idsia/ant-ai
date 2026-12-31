@@ -231,7 +231,7 @@ The built-in tools do the same: `ShellTool` keeps the start and the end of `stdo
 
 ### Acting on each tool call
 
-A hook with [`around_tool`][ant_ai.hooks.protocol.AgentHook.around_tool] wraps every tool call of the agent by itself: it sees the name, the arguments and the id of the call, and decides whether and how it runs. This one gives each call 30 seconds:
+A hook with [`wrap_tool_call`][ant_ai.hooks.protocol.AgentHook.wrap_tool_call] wraps every tool call of the agent by itself: it sees the name, the arguments and the id of the call, and decides whether and how it runs. This one gives each call 30 seconds:
 
 ```python
 import asyncio
@@ -241,7 +241,7 @@ from ant_ai.hooks import AgentHook
 
 
 class TimeoutHook(AgentHook):
-    async def around_tool(self, call_next, call, ctx):
+    async def wrap_tool_call(self, call_next, call, ctx):
         try:
             async with asyncio.timeout(30):
                 return await call_next(call, ctx)
@@ -258,7 +258,7 @@ The timeout cancels an async tool. A tool that is not async runs in a thread, wh
 - **Change the arguments**: pass `call_next` a changed copy of `call`. `call.function.arguments` is a JSON string.
 - **Change the result**: return a changed copy of the message, `result.model_copy(update={"content": ...})`. If the tool failed, the message has `is_error=True`. If the tool [asks the user for input](#asking-the-user-for-input), `call_next` returns its `ClarificationNeededOutput` instead of a message: return it as it is to let the tool ask.
 
-The calls of one turn still run in parallel, each through the hooks in the order of the list, the first one outermost. `wrap_tool_call` wraps the whole step instead, once for all the calls of a turn. The calls made by an [agent used as a tool](#agents-as-tools-subagents) go through its own hooks, not those of its caller; those of a [subagent created at runtime](#subagents-created-at-runtime) go through the `around_tool` hooks of the agent that creates it.
+The calls of one turn still run in parallel, each through the hooks in the order of the list, the first one outermost. The calls made by an [agent used as a tool](#agents-as-tools-subagents) go through its own hooks, not those of its caller; those of a [subagent created at runtime](#subagents-created-at-runtime) go through the `wrap_tool_call` hooks of the agent that creates it.
 
 ### MCP tools
 
@@ -320,7 +320,7 @@ lead = Agent(
 )
 ```
 
-The model calls the tool with a name for the subagent, the task and the names of the tools it may use, chosen among the agent's own, and the calls the subagent makes go through the agent's [`around_tool` hooks](#acting-on-each-tool-call), but not through its other hooks: a subagent can never do more than the agent that creates it. The subagent runs on the same LLM and, as with `as_tool()`, gets one task and returns one answer. Every subagent has the same system prompt, a short default you can replace with `SubagentTool(system_prompt="...")`; `max_steps` is the step budget of each run (10 by default) and `name` the name of the tool (`subagent`). A subagent cannot create subagents of its own nor keep a plan, so the `SubagentTool` and the planning tools are never offered to it.
+The model calls the tool with a name for the subagent, the task and the names of the tools it may use, chosen among the agent's own, and the calls the subagent makes go through the agent's [`wrap_tool_call` hooks](#acting-on-each-tool-call), but not through its other hooks: a subagent can never do more than the agent that creates it. The subagent runs on the same LLM and, as with `as_tool()`, gets one task and returns one answer. Every subagent has the same system prompt, a short default you can replace with `SubagentTool(system_prompt="...")`; `max_steps` is the step budget of each run (10 by default) and `name` the name of the tool (`subagent`). A subagent cannot create subagents of its own nor keep a plan, so the `SubagentTool` and the planning tools are never offered to it.
 
 ### Receiving the invocation context (`ctx`)
 

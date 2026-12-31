@@ -54,12 +54,12 @@ def message(content: str, **fields) -> ToolCallResultMessage:
 
 
 class Around(AgentHook):
-    """Runs `around` as its `around_tool`."""
+    """Runs `around` as its `wrap_tool_call`."""
 
     def __init__(self, around) -> None:
         self.around = around
 
-    async def around_tool(self, call_next, call, ctx):
+    async def wrap_tool_call(self, call_next, call, ctx):
         return await self.around(call_next, call, ctx)
 
 
@@ -118,7 +118,7 @@ async def _forget_to_return(call_next, call, ctx):
         (_raise_without_message, "ERROR: TimeoutError"),
         (
             _forget_to_return,
-            "ERROR: around_tool must return a ToolCallResultMessage or a "
+            "ERROR: wrap_tool_call must return a ToolCallResultMessage or a "
             "ClarificationNeededOutput, got NoneType",
         ),
     ],
@@ -258,20 +258,14 @@ async def test_hooked_calls_run_in_parallel_and_are_answered_as_they_end():
     ]
 
 
-async def test_hooks_nest_in_registration_order_inside_wrap_tool_call():
+async def test_hooks_nest_in_registration_order():
     log: list[str] = []
 
     class Tracing(AgentHook):
         def __init__(self, label: str) -> None:
             self.label = label
 
-        async def wrap_tool_call(self, call_next, state, ctx):
-            log.append(f"{self.label}:step")
-            async for item in call_next(state, ctx):
-                yield item
-            log.append(f"{self.label}:step end")
-
-        async def around_tool(self, call_next, call, ctx):
+        async def wrap_tool_call(self, call_next, call, ctx):
             log.append(f"{self.label}:call")
             result = await call_next(call, ctx)
             log.append(f"{self.label}:call end")
@@ -293,15 +287,11 @@ async def test_hooks_nest_in_registration_order_inside_wrap_tool_call():
     await lead.run("go")
 
     assert log == [
-        "A:step",
-        "B:step",
         "A:call",
         "B:call",
         "tool",
         "B:call end",
         "A:call end",
-        "B:step end",
-        "A:step end",
     ]
 
 
@@ -475,3 +465,13 @@ async def test_a_task_a_hook_cancels_is_an_error_of_that_call_and_not_of_the_run
         ("c1", "ping", "ERROR: CancelledError", True),
         ("c2", "ping", "pong b", False),
     ]
+
+
+def test_a_hook_that_wraps_the_whole_step_is_rejected_when_the_agent_is_built():
+    class WholeStep(AgentHook):
+        async def wrap_tool_call(self, call_next, state, ctx):
+            async for item in call_next(state, ctx):
+                yield item
+
+    with pytest.raises(ValueError, match=r"WholeStep\.wrap_tool_call must return"):
+        agent(ScriptedLLM(), WholeStep())

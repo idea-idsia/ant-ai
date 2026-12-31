@@ -195,7 +195,7 @@ class PerCall(AgentHook):
     def __init__(self) -> None:
         self.log: list[tuple] = []
 
-    async def around_tool(self, call_next, call, ctx):
+    async def wrap_tool_call(self, call_next, call, ctx):
         current = current_tool_call.get()
         self.log.append((call.id, call.function.name, current and current.id))
         if call.function.name == "delete":
@@ -234,7 +234,7 @@ def extra() -> str:
     ],
     ids=["constructor", "add_tool", "acp-constructor", "acp-add_tool"],
 )
-async def test_the_calls_of_the_subagent_go_through_the_owners_around_tool(build):
+async def test_the_calls_of_the_subagent_go_through_the_owners_wrap_tool_call(build):
     hook = PerCall()
     llm = ScriptedLLM(
         spawn(["lookup", "delete"]),
@@ -278,12 +278,7 @@ async def test_the_other_hooks_of_the_owner_do_not_run_in_the_subagent():
             async for item in call_next(state, ctx):
                 yield item
 
-        async def wrap_tool_call(self, call_next, state, ctx):
-            log.append("wrap_tool_call")
-            async for item in call_next(state, ctx):
-                yield item
-
-        async def around_tool(self, call_next, call, ctx):
+        async def wrap_tool_call(self, call_next, call, ctx):
             log.append(call.function.name)
             return await call_next(call, ctx)
 
@@ -295,7 +290,6 @@ async def test_the_other_hooks_of_the_owner_do_not_run_in_the_subagent():
     assert log == [
         "before_agent",
         *model_step,
-        "wrap_tool_call",
         "subagent",
         "lookup",
         *model_step,
