@@ -24,6 +24,15 @@ type ReasoningField = Literal["reasoning_content", "reasoning"]
 """The request field a server reads an assistant message's reasoning from."""
 
 
+def _copy_containers(value: Any) -> Any:
+    """A copy of nested dicts and lists that keeps other values, such as an SDK client."""
+    if isinstance(value, dict):
+        return {k: _copy_containers(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_copy_containers(v) for v in value]
+    return value
+
+
 class BaseChatLLM(ChatLLM):
     """A `ChatLLM` over an SDK with an OpenAI-shaped chat completions API.
 
@@ -47,10 +56,12 @@ class BaseChatLLM(ChatLLM):
         api_base: str | None = None,
         context_window: int | None = None,
         send_reasoning: bool | ReasoningField = False,
+        default_params: dict[str, Any] | None = None,
     ) -> None:
         self.model: str = model
         self.send_reasoning: bool | ReasoningField = send_reasoning
         self.context_window: int | None = context_window
+        self.default_params: dict[str, Any] = _copy_containers(default_params or {})
         self.api_key: str | None = (
             api_key if api_key is not None else os.getenv(self.api_key_env)
         )
@@ -88,6 +99,24 @@ class BaseChatLLM(ChatLLM):
     @abstractmethod
     def _is_context_overflow(self, exc: Exception) -> bool:
         """Whether the SDK raised `exc` because the prompt does not fit."""
+
+    def _default_kwargs(self, tools: list | None, *, stream: bool) -> dict[str, Any]:
+        """`default_params` as a request with `tools` carries them, streamed or not.
+
+        Servers reject `stream_options` without a stream, and `tool_choice` and
+        `parallel_tool_calls` without tools, so these are left out then. The
+        containers are copied because LiteLLM writes into `metadata`.
+        """
+        kwargs = {**_copy_containers(self.default_params), "stream": stream}
+        if tools:
+            kwargs["tools"] = tools
+        if not kwargs.get("tools"):
+            kwargs.pop("tool_choice", None)
+            kwargs.pop("parallel_tool_calls", None)
+        stream_options = kwargs.pop("stream_options", None) or {}
+        if stream:
+            kwargs["stream_options"] = {**stream_options, "include_usage": True}
+        return kwargs
 
     def _provider_message(self, message: BaseMessage) -> dict[str, Any]:
         """`message` as the request carries it, with its reasoning if that is sent.

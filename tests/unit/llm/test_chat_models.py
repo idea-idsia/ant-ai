@@ -6,6 +6,7 @@ import httpx
 import litellm
 import openai
 import pytest
+from pydantic import BaseModel
 
 from ant_ai.core.message import Message, ToolCallMessage, ToolCallResultMessage
 from ant_ai.core.response import TokenUsage
@@ -18,6 +19,8 @@ from tests.unit.llm.support import (
     chunk,
     completion,
     function_call,
+    install_litellm,
+    install_openai,
     respond,
     tool_fragment,
 )
@@ -204,6 +207,151 @@ def test_send_reasoning_is_off_unless_given(chat: type[LiteLLMChat | OpenAIChat]
     assert chat("m", api_key="k", send_reasoning=True).send_reasoning is True
     named = chat("m", api_key="k", send_reasoning="reasoning")
     assert named.send_reasoning == "reasoning"
+
+
+def _with_default_params(
+    monkeypatch: pytest.MonkeyPatch, name: str, default_params: dict
+) -> Backend:
+    if name == "litellm":
+        return install_litellm(
+            monkeypatch, LiteLLMChat("m", default_params=default_params)
+        )
+    return install_openai(
+        monkeypatch, OpenAIChat("m", api_key="k", default_params=default_params)
+    )
+
+
+async def _call(backend: Backend, mode: str, **kwargs) -> dict:
+    """Call the model the way `mode` names and return the request it sent."""
+    if mode == "stream":
+        await _stream(backend, **kwargs)
+    else:
+        await respond(backend.llm, mode, **kwargs)
+    return backend.sent[-1]
+
+
+@pytest.mark.parametrize("name", ["litellm", "openai"])
+@pytest.mark.parametrize("mode", [*MODES, "stream"])
+async def test_default_params_are_sent_with_every_request(
+    monkeypatch: pytest.MonkeyPatch, name: str, mode: str
+):
+    params = {"temperature": 0.2, "extra_body": {"top_k": 5}}
+    backend = _with_default_params(monkeypatch, name, params)
+
+    for _ in range(2):
+        sent = await _call(backend, mode)
+        assert (sent["temperature"], sent["extra_body"]) == (0.2, {"top_k": 5})
+
+
+@pytest.mark.parametrize("name", ["litellm", "openai"])
+@pytest.mark.parametrize("mode", [*MODES, "stream"])
+async def test_what_the_call_sets_wins_over_default_params(
+    monkeypatch: pytest.MonkeyPatch, name: str, mode: str
+):
+    params = {
+        "model": "other",
+        "messages": [],
+        "tools": [],
+        "response_format": {"type": "text"},
+        "stream": mode != "stream",
+        "stream_options": {"include_usage": False, "include_obfuscation": False},
+    }
+    backend = _with_default_params(monkeypatch, name, params)
+    response_format = {"type": "json_object"}
+    sent = await _call(backend, mode, tools=TOOLS, response_format=response_format)
+
+    assert sent["model"] == "m"
+    assert sent["messages"] == [m.to_provider_dict() for m in MESSAGES]
+    assert sent["tools"] == TOOLS
+    assert sent["response_format"] == response_format
+    assert sent["stream"] is (mode == "stream")
+    assert sent.get("stream_options") == (
+        {"include_usage": True, "include_obfuscation": False}
+        if mode == "stream"
+        else None
+    )
+
+
+@pytest.mark.parametrize("name", ["litellm", "openai"])
+def test_changing_the_dict_given_as_default_params_has_no_effect(
+    monkeypatch: pytest.MonkeyPatch, name: str
+):
+    params = {"temperature": 0.2, "extra_body": {"top_k": 5}, "stop": ["a"]}
+    backend = _with_default_params(monkeypatch, name, params)
+    params["temperature"] = 1.0
+    params["extra_body"]["top_k"] = 50
+    params["stop"].append("b")
+    backend.llm.invoke(MESSAGES)
+
+    sent = backend.sent[0]
+    assert sent["temperature"] == 0.2
+    assert sent["extra_body"] == {"top_k": 5}
+    assert sent["stop"] == ["a"]
+
+
+def test_default_params_can_be_set_as_an_attribute(backend: Backend):
+    backend.llm.default_params = {"temperature": 0.2}
+    backend.llm.default_params["seed"] = 1
+    backend.llm.invoke(MESSAGES)
+
+    assert backend.sent[0]["temperature"] == 0.2
+    assert backend.sent[0]["seed"] == 1
+
+
+@pytest.mark.parametrize("name", ["litellm", "openai"])
+@pytest.mark.parametrize("mode", [*MODES, "stream"])
+@pytest.mark.parametrize(
+    ("default_tools", "tools", "sent_with_tools"),
+    [({}, None, False), ({}, TOOLS, True), ({"tools": TOOLS}, None, True)],
+    ids=["no-tools", "call-tools", "default-tools"],
+)
+async def test_tool_params_are_sent_only_with_tools(
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    mode: str,
+    default_tools: dict,
+    tools: list | None,
+    sent_with_tools: bool,
+):
+    tool_params = {"tool_choice": "auto", "parallel_tool_calls": False}
+    backend = _with_default_params(monkeypatch, name, {**tool_params, **default_tools})
+    sent = await _call(backend, mode, tools=tools)
+
+    assert {k: v for k, v in sent.items() if k in tool_params} == (
+        tool_params if sent_with_tools else {}
+    )
+
+
+def test_what_the_sdk_writes_into_a_request_stays_out_of_the_next(backend: Backend):
+    backend.llm.default_params = {"metadata": {"a": "b"}}
+    backend.llm.invoke(MESSAGES)
+    backend.sent[0]["metadata"]["written"] = True
+    backend.llm.invoke(MESSAGES)
+
+    assert backend.sent[1]["metadata"] == {"a": "b"}
+
+
+@pytest.mark.parametrize("name", ["litellm", "openai"])
+@pytest.mark.parametrize("mode", [*MODES, "stream"])
+async def test_default_pydantic_response_format_is_sent_like_one_given_to_the_call(
+    monkeypatch: pytest.MonkeyPatch, name: str, mode: str
+):
+    class Verdict(BaseModel):
+        ok: bool
+
+    default = _with_default_params(monkeypatch, name, {"response_format": Verdict})
+    by_default = await _call(default, mode)
+    plain = _with_default_params(monkeypatch, name, {})
+    by_call = await _call(plain, mode, response_format=Verdict)
+
+    assert by_default["response_format"] == by_call["response_format"]
+
+
+def test_default_params_can_hold_an_sdk_client(monkeypatch: pytest.MonkeyPatch):
+    client = openai.OpenAI(api_key="k")
+    backend = _with_default_params(monkeypatch, "litellm", {"client": client})
+    backend.llm.invoke(MESSAGES)
+    assert backend.sent[0]["client"] is client
 
 
 def _overflow(backend: Backend) -> Exception:

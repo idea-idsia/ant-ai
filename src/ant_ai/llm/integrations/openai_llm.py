@@ -112,6 +112,10 @@ class OpenAIChat(BaseChatLLM):
             model, as `reasoning_content`, or under the field name given, such as
             `"reasoning"` for Ollama's `/v1` endpoint. For models that expect it,
             such as Qwen3.5 and later; off by default.
+        default_params: Parameters sent with every request, such as
+            `{"temperature": 0.2}`. Those the SDK does not know go in its
+            `extra_body`. The model, messages, tools, response format and
+            streaming of a call win over them.
     """
 
     api_key_env: ClassVar[str] = "OPENAI_API_KEY"
@@ -125,6 +129,7 @@ class OpenAIChat(BaseChatLLM):
         api_base: str | None = None,
         context_window: int | None = None,
         send_reasoning: bool | ReasoningField = False,
+        default_params: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(
             model,
@@ -132,6 +137,7 @@ class OpenAIChat(BaseChatLLM):
             api_base=api_base,
             context_window=context_window,
             send_reasoning=send_reasoning,
+            default_params=default_params,
         )
         self.provider: str | None = "openai"
         self.client = OpenAI(api_key=self.api_key, base_url=self.api_base)
@@ -145,21 +151,17 @@ class OpenAIChat(BaseChatLLM):
         *,
         stream: bool,
     ) -> dict[str, Any]:
-        stream_kwargs: dict[str, Any] = (
-            {"stream": True, "stream_options": {"include_usage": True}}
-            if stream
-            else {}
-        )
+        kwargs = self._default_kwargs(tools, stream=stream)
+        if response_format is None:
+            response_format = kwargs.get("response_format")
         return {
+            **kwargs,
             "model": self.model,
             "messages": cast(
                 list[ChatCompletionMessageParam],
                 [self._provider_message(m) for m in messages],
             ),
-            **stream_kwargs,
-            **_drop_none(
-                tools=tools, response_format=_to_response_format(response_format)
-            ),
+            **_drop_none(response_format=_to_response_format(response_format)),
         }
 
     def _send(self, kwargs: dict[str, Any]) -> ChatCompletion:

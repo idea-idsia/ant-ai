@@ -47,14 +47,6 @@ def test_pydantic_response_format_is_passed_to_litellm(litellm_backend: Backend)
     assert litellm_backend.sent[0]["response_format"] is Verdict
 
 
-def test_default_params_are_sent_with_every_request(litellm_backend: Backend):
-    llm = litellm_backend.llm
-    assert isinstance(llm, LiteLLMChat)
-    llm.default_params = {"temperature": 0.2}
-    llm.invoke(MESSAGES)
-    assert litellm_backend.sent[0]["temperature"] == 0.2
-
-
 @pytest.mark.parametrize(
     ("ctor", "env", "expected"),
     [

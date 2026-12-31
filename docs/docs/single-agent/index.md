@@ -45,6 +45,16 @@ LITELLM_API_KEY=dev-local-key        # fallback when api_key is not given
 LITELLM_API_BASE=http://localhost:8000/v1
 ```
 
+### Setting model parameters
+
+Pass the parameters to send with every request, such as `temperature` or `max_tokens`, as `default_params`:
+
+```python
+llm = OpenAIChat("gpt-4o-mini", default_params={"temperature": 0.2})
+```
+
+`LiteLLMChat` takes the same argument. The model, messages, tools, response format and streaming of a call win over `default_params`. `tool_choice` and `parallel_tool_calls` are only sent with requests that have tools. Parameters only your server knows go in `extra_body`.
+
 ### Sending the model's reasoning back
 
 The reasoning of each reply is kept on its message in the history, in `reasoning`, also across the turns of an A2A or ACP conversation, and is not sent back to the model by default.
@@ -66,15 +76,18 @@ llm = OpenAIChat(
 
 LiteLLM leaves the reasoning out for Groq and Anthropic models, so the option has no effect there. Other endpoints may reject the extra field.
 
-Some chat templates have options for thinking. With `LiteLLMChat`, pass them through `default_params`:
+Some chat templates have options for thinking. Pass them through [`default_params`](#setting-model-parameters):
 
 ```python
-llm = LiteLLMChat("hosted_vllm/google/gemma-4-26B-A4B-it", send_reasoning=True)
-llm.default_params = {
-    "extra_body": {
-        "chat_template_kwargs": {"enable_thinking": True, "preserve_thinking": True}
-    }
-}
+llm = LiteLLMChat(
+    "hosted_vllm/google/gemma-4-26B-A4B-it",
+    send_reasoning=True,
+    default_params={
+        "extra_body": {
+            "chat_template_kwargs": {"enable_thinking": True, "preserve_thinking": True}
+        }
+    },
+)
 ```
 
 - `enable_thinking` turns thinking on. Gemma 4 needs it: its template turns thinking off by default.
