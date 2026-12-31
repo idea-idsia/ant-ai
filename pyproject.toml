@@ -36,6 +36,7 @@ classifiers = [
 dependencies = [
     "a2a-sdk[sql,http-server,telemetry]>=1.4.1",
     "agent-client-protocol>=1.2.0",
+    "anyio>=4.10",
     "fastapi>=0.170.1",
     "litellm>=1.115.1",
     "loguru>=0.8.0",

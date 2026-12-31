@@ -242,7 +242,7 @@ agent = Agent(..., tools=tools)
 
 Tools are named `remote_<tool>`. Characters that LLM providers do not accept in a tool name become `_`.
 
-A server that runs locally over stdio is started with [`MCPStdioServer`][ant_ai.tools.tool.MCPStdioServer]. The process keeps running, and keeps its state, until you close it:
+A server that runs locally over stdio is started with [`MCPStdioServer`][ant_ai.tools.mcp_tools.MCPStdioServer]. The process keeps running, and keeps its state, until you close it:
 
 ```python
 from ant_ai.tools import MCPStdioServer
