@@ -322,6 +322,19 @@ async def test_tool_params_are_sent_only_with_tools(
     )
 
 
+@pytest.mark.parametrize("name", ["litellm", "openai"])
+@pytest.mark.parametrize("mode", [*MODES, "stream"])
+@pytest.mark.parametrize("empty", [None, []])
+async def test_empty_default_tools_and_response_format_are_left_out(
+    monkeypatch: pytest.MonkeyPatch, name: str, mode: str, empty: list | None
+):
+    params = {"tools": empty, "tool_choice": "auto", "response_format": None}
+    backend = _with_default_params(monkeypatch, name, params)
+    sent = await _call(backend, mode)
+
+    assert not sent.keys() & params.keys()
+
+
 def test_what_the_sdk_writes_into_a_request_stays_out_of_the_next(backend: Backend):
     backend.llm.default_params = {"metadata": {"a": "b"}}
     backend.llm.invoke(MESSAGES)

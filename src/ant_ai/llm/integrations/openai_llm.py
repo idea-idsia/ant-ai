@@ -1,9 +1,9 @@
 from collections.abc import Iterator
-from typing import Any, ClassVar, cast
+from typing import Any, ClassVar
 
 import openai
 from openai import AsyncOpenAI, OpenAI
-from openai.types.chat import ChatCompletion, ChatCompletionMessageParam
+from openai.types.chat import ChatCompletion
 from pydantic import BaseModel
 
 from ant_ai.core.message import BaseMessage, Message, MessageChunk, ToolFunction
@@ -16,13 +16,7 @@ from ant_ai.llm._usage import token_usage
 from ant_ai.llm.base import BaseChatLLM, ReasoningField
 
 
-def _drop_none(**kwargs) -> dict[str, Any]:
-    return {k: v for k, v in kwargs.items() if v is not None}
-
-
-def _to_response_format(
-    response_format: dict | type[BaseModel] | None,
-) -> dict | None:
+def _to_response_format(response_format: dict | type[BaseModel]) -> dict:
     """`create()` rejects Pydantic classes, so send them as the JSON schema `parse()` would.
 
     The strict schema comes from the public `pydantic_function_tool`; the helper
@@ -151,18 +145,12 @@ class OpenAIChat(BaseChatLLM):
         *,
         stream: bool,
     ) -> dict[str, Any]:
-        kwargs = self._default_kwargs(tools, stream=stream)
-        if response_format is None:
-            response_format = kwargs.get("response_format")
-        return {
-            **kwargs,
-            "model": self.model,
-            "messages": cast(
-                list[ChatCompletionMessageParam],
-                [self._provider_message(m) for m in messages],
-            ),
-            **_drop_none(response_format=_to_response_format(response_format)),
-        }
+        kwargs = super()._request_kwargs(
+            messages, tools, response_format, stream=stream
+        )
+        if "response_format" in kwargs:
+            kwargs["response_format"] = _to_response_format(kwargs["response_format"])
+        return kwargs
 
     def _send(self, kwargs: dict[str, Any]) -> ChatCompletion:
         return self.client.chat.completions.create(**kwargs)

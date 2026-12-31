@@ -70,17 +70,6 @@ class BaseChatLLM(ChatLLM):
         )
 
     @abstractmethod
-    def _request_kwargs(
-        self,
-        messages: list[BaseMessage],
-        tools: list | None,
-        response_format: dict | type[BaseModel] | None,
-        *,
-        stream: bool,
-    ) -> dict[str, Any]:
-        """The keyword arguments of one completion request."""
-
-    @abstractmethod
     def _send(self, kwargs: dict[str, Any]) -> Any:
         """Send a request and return the SDK's reply."""
 
@@ -100,19 +89,36 @@ class BaseChatLLM(ChatLLM):
     def _is_context_overflow(self, exc: Exception) -> bool:
         """Whether the SDK raised `exc` because the prompt does not fit."""
 
-    def _default_kwargs(self, tools: list | None, *, stream: bool) -> dict[str, Any]:
-        """`default_params` as a request with `tools` carries them, streamed or not.
+    def _request_kwargs(
+        self,
+        messages: list[BaseMessage],
+        tools: list | None,
+        response_format: dict | type[BaseModel] | None,
+        *,
+        stream: bool,
+    ) -> dict[str, Any]:
+        """The keyword arguments of one completion request.
 
-        Servers reject `stream_options` without a stream, and `tool_choice` and
+        What the call sets wins over `default_params`. Servers reject
+        `stream_options` without a stream, and `tool_choice` and
         `parallel_tool_calls` without tools, so these are left out then. The
         containers are copied because LiteLLM writes into `metadata`.
         """
-        kwargs = {**_copy_containers(self.default_params), "stream": stream}
+        kwargs: dict[str, Any] = {
+            **_copy_containers(self.default_params),
+            "model": self.model,
+            "messages": [self._provider_message(m) for m in messages],
+            "stream": stream,
+        }
         if tools:
             kwargs["tools"] = tools
         if not kwargs.get("tools"):
-            kwargs.pop("tool_choice", None)
-            kwargs.pop("parallel_tool_calls", None)
+            for name in ("tools", "tool_choice", "parallel_tool_calls"):
+                kwargs.pop(name, None)
+        if response_format is not None:
+            kwargs["response_format"] = response_format
+        if kwargs.get("response_format") is None:
+            kwargs.pop("response_format", None)
         stream_options = kwargs.pop("stream_options", None) or {}
         if stream:
             kwargs["stream_options"] = {**stream_options, "include_usage": True}

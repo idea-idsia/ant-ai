@@ -165,16 +165,11 @@ class LiteLLMChat(BaseChatLLM):
         *,
         stream: bool,
     ) -> dict[str, Any]:
-        kwargs: dict[str, Any] = {
+        return {
             "api_base": self.api_base,
             "api_key": self.api_key,
-            **self._default_kwargs(tools, stream=stream),
-            "model": self.model,
-            "messages": [self._provider_message(m) for m in messages],
+            **super()._request_kwargs(messages, tools, response_format, stream=stream),
         }
-        if response_format is not None:
-            kwargs["response_format"] = response_format
-        return kwargs
 
     def _send(self, kwargs: dict[str, Any]) -> ModelResponse:
         return cast(ModelResponse, completion(**kwargs))
