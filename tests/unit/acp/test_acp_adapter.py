@@ -22,7 +22,6 @@ from acp.schema import (
     TokenUsageCapabilities,
 )
 
-import ant_ai.acp.server.sessions as sessions_mod
 from ant_ai.acp.server import ACPAdapter
 from ant_ai.acp.server.commands import ACPCommand, ACPCommandContext
 from ant_ai.acp.tools import acp_fs_read_file, request_permission
@@ -59,7 +58,7 @@ def _summary(messages: list) -> list[tuple[str, str | None]]:
 @pytest.fixture
 def mcp_loader(monkeypatch) -> AsyncMock:
     loader = AsyncMock(return_value=[])
-    monkeypatch.setattr(sessions_mod, "mcp_tools_from_url", loader)
+    monkeypatch.setattr("ant_ai.tools.mcp_tools_from_url", loader)
     return loader
 
 
@@ -730,7 +729,7 @@ def stdio_servers(monkeypatch) -> list[FakeStdioServer]:
         started.append(FakeStdioServer(*args, **kwargs))
         return started[-1]
 
-    monkeypatch.setattr(sessions_mod, "MCPStdioServer", spawn)
+    monkeypatch.setattr("ant_ai.tools.MCPStdioServer", spawn)
     return started
 
 

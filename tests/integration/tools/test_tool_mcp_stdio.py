@@ -1,14 +1,24 @@
 from __future__ import annotations
 
+import asyncio
 import os
 import sys
 from pathlib import Path
 
 import pytest
+from mcp import MCPError
+from mcp.types import (
+    INTERNAL_ERROR,
+    METHOD_NOT_FOUND,
+    UNSUPPORTED_PROTOCOL_VERSION,
+)
 
-from ant_ai.tools.tool import MCPStdioServer, ToolError
+from ant_ai.tools import MCPStdioServer, ToolError
 
 SERVER: str = str(Path(__file__).with_name("stdio_mcp_server.py"))
+OLD_SERVER: str = str(Path(__file__).with_name("old_stdio_mcp_server.py"))
+REFUSING_SERVER: str = str(Path(__file__).with_name("refusing_stdio_mcp_server.py"))
+NEW_SERVER: str = str(Path(__file__).with_name("new_stdio_mcp_server.py"))
 
 
 def _by_name(tools) -> dict:
@@ -54,3 +64,70 @@ async def test_a_command_that_cannot_start_raises():
 
     with pytest.raises(OSError):
         await server.open()
+
+
+async def test_a_command_that_exits_is_started_once(tmp_path):
+    starts = tmp_path / "starts"
+    code = f"open({str(starts)!r}, 'a').write('x')"
+    server = MCPStdioServer(sys.executable, ["-c", code])
+
+    with pytest.raises(ExceptionGroup) as info:
+        await server.open()
+
+    assert info.group_contains(Exception, match="Connection closed")
+    assert starts.read_text() == "x"
+
+
+async def test_a_server_that_speaks_both_protocols_is_asked_for_the_old_one():
+    server = MCPStdioServer(sys.executable, [SERVER])
+    tools = _by_name(await server.open())
+    try:
+        assert await tools["protocol"].ainvoke() == {"result": "2025-11-25"}
+    finally:
+        await server.close()
+
+
+@pytest.mark.parametrize("on_unknown_method", ["answer", "ignore", "exit"])
+async def test_an_old_server_opens_at_once(on_unknown_method):
+    server = MCPStdioServer(sys.executable, [OLD_SERVER, on_unknown_method])
+    try:
+        async with asyncio.timeout(5):
+            tools = _by_name(await server.open())
+        assert await tools["ping"].ainvoke() == "pong"
+    finally:
+        await server.close()
+
+
+async def test_a_server_that_refuses_the_old_protocol_is_started_again(tmp_path):
+    pids = tmp_path / "pids"
+    server = MCPStdioServer(sys.executable, [NEW_SERVER, str(pids)])
+    tools = _by_name(await server.open())
+    try:
+        first, second = map(int, pids.read_text().split())
+        with pytest.raises(ProcessLookupError):
+            os.kill(first, 0)
+        os.kill(second, 0)
+        assert await tools["ping"].ainvoke() == "pong"
+    finally:
+        await server.close()
+
+    with pytest.raises(ProcessLookupError):
+        os.kill(second, 0)
+
+
+@pytest.mark.parametrize(
+    ("code", "starts"),
+    [(INTERNAL_ERROR, 1), (METHOD_NOT_FOUND, 2), (UNSUPPORTED_PROTOCOL_VERSION, 2)],
+)
+async def test_the_first_refusal_is_raised_and_only_a_protocol_one_is_retried(
+    tmp_path, code, starts
+):
+    log = tmp_path / "starts"
+    server = MCPStdioServer(sys.executable, [REFUSING_SERVER, str(code), str(log)])
+
+    with pytest.raises(ExceptionGroup) as info:
+        async with asyncio.timeout(5):
+            await server.open()
+
+    assert info.group_contains(MCPError, match="refused by start 1")
+    assert len(log.read_text().splitlines()) == starts

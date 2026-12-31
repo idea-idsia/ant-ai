@@ -3,7 +3,7 @@
 import os
 from typing import Any
 
-from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver import Context, MCPServer
 
 mcp: MCPServer[Any] = MCPServer("local")
 calls: list[int] = []
@@ -18,6 +18,11 @@ def count() -> int:
 @mcp.tool(name="where", description="The process's cwd and GREETING variable")
 def where() -> str:
     return f"{os.getcwd()}|{os.environ.get('GREETING', '')}"
+
+
+@mcp.tool(name="protocol", description="The protocol version of the connection")
+def protocol(ctx: Context) -> str:
+    return ctx.protocol_version or ""
 
 
 if __name__ == "__main__":

@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import asyncio
+
 import mcp.types
 import pytest
 
-from ant_ai.tools.tool import ToolError, mcp_tools_from_url
+from ant_ai.tools import ToolError, mcp_tools_from_url
+from tests.integration.mcp_support import serving_mcp
 
 
 async def test_discovers_and_calls_remote_tools(mcp_server):
@@ -80,6 +83,44 @@ async def test_headers_reach_the_server(mcp_server):
     )
     auth = next(t for t in tools if t.name == "authorization")
     assert await auth.ainvoke() == {"result": "Bearer t"}
+
+
+@pytest.mark.parametrize(
+    ("transport", "old_protocol"), [("http", False), ("http", True), ("sse", False)]
+)
+async def test_every_request_carries_the_headers(transport, old_protocol):
+    async with serving_mcp(transport, old_protocol=old_protocol) as remote:
+        tools = await mcp_tools_from_url(
+            remote.url, transport=transport, headers={"X-Key": "k"}
+        )
+        await tools[0].ainvoke(name="Alice")
+
+    assert "tools/call" in remote.methods
+    assert {headers.get("x-key") for _, headers in remote.requests} == {"k"}
+
+
+@pytest.mark.parametrize(
+    ("old_protocol", "handshakes"), [(False, 0), (True, 3)], ids=["new", "old"]
+)
+async def test_the_protocol_is_looked_up_once(old_protocol, handshakes):
+    async with serving_mcp(old_protocol=old_protocol) as remote:
+        tools = await mcp_tools_from_url(remote.url)
+        answers = [await tools[0].ainvoke(name=name) for name in ("Al", "Bo")]
+
+    assert answers == [{"result": "Hello, Al!"}, {"result": "Hello, Bo!"}]
+    assert remote.methods.count("server/discover") == 1
+    # An old server needs one on every connection: the listing and the two calls.
+    assert remote.methods.count("initialize") == handshakes
+
+
+async def test_an_sse_server_is_only_asked_for_the_old_protocol():
+    async with serving_mcp("sse", old_protocol=True) as remote:
+        async with asyncio.timeout(5):
+            tools = await mcp_tools_from_url(remote.url, transport="sse")
+            assert await tools[0].ainvoke(name="Al") == {"result": "Hello, Al!"}
+
+    assert "server/discover" not in remote.methods
+    assert remote.methods.count("initialize") == 2
 
 
 async def test_unreachable_server_raises():
