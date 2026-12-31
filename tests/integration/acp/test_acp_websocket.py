@@ -13,7 +13,7 @@ from starlette.applications import Starlette
 
 from ant_ai import Agent, Workflow
 from ant_ai.a2a import A2AServer
-from ant_ai.acp.server import build_acp_ws_route
+from ant_ai.acp.server import ACPServer, build_acp_ws_route
 from ant_ai.core.events import FinalAnswerEvent
 from ant_ai.workflow import END, START
 from tests.fakes import ScriptedLLM
@@ -80,6 +80,37 @@ async def test_a_prompt_over_websocket_streams_updates_before_its_response(
             "content": {"type": "text", "text": "hi there"},
         }
     ]
+
+
+@pytest.mark.parametrize(
+    "routes",
+    [
+        lambda agent: [build_acp_ws_route(agent)],
+        lambda agent: ACPServer(agent=agent).starlette_app().routes,
+    ],
+    ids=["route", "server"],
+)
+async def test_an_agent_served_without_a_workflow_answers_a_prompt(routes):
+    agent = Agent(name="a", system_prompt="s", llm=ScriptedLLM("hello"))
+    async with (
+        serving(Starlette(routes=routes(agent)), bound_socket()) as port,
+        websockets.connect(f"ws://127.0.0.1:{port}/acp/ws") as ws,
+    ):
+        await _rpc(ws, 1, "initialize", {"protocolVersion": 1})
+        session, _ = await _rpc(ws, 2, "session/new", {"cwd": "/tmp", "mcpServers": []})
+        response, notifications = await _rpc(
+            ws,
+            3,
+            "session/prompt",
+            {
+                "sessionId": session["result"]["sessionId"],
+                "prompt": [{"type": "text", "text": "hi"}],
+            },
+        )
+
+    assert response["result"]["stopReason"] == "end_turn"
+    texts = [n["params"]["update"]["content"]["text"] for n in notifications]
+    assert "".join(texts) == "hello"
 
 
 async def test_websocket_closes_when_the_socket_bridge_cannot_start(

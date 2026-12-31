@@ -4,10 +4,14 @@ from collections.abc import Callable
 
 import pytest
 
+from ant_ai.agent.agent import Agent
 from ant_ai.core.events import AgentEvent
 from ant_ai.core.message import Message
+from ant_ai.core.result import ClarificationNeededOutput
 from ant_ai.core.types import InvocationContext, State
+from ant_ai.tools.tool import tool
 from ant_ai.workflow.workflow import END, START, Workflow
+from tests.fakes import ScriptedLLM, call, user_state
 from tests.workflow_fixtures import NamedAgent, noop
 
 AGENT = NamedAgent()
@@ -441,3 +445,63 @@ async def test_stream_puts_the_session_id_of_the_ctx_on_every_event():
         None,
         "remote-session",
     ]
+
+
+@tool
+def look() -> str:
+    """Look."""
+    return "nothing yet"
+
+
+@tool
+def ask(question: str) -> ClarificationNeededOutput:
+    """Ask the user."""
+    return ClarificationNeededOutput(question=question)
+
+
+@pytest.mark.parametrize(
+    ("replies", "run"),
+    [
+        (
+            [call("look"), "done"],
+            [
+                "content_delta",
+                "tool_calling",
+                "tool_result",
+                "content_delta",
+                "final_answer",
+            ],
+        ),
+        (
+            [call("ask", {"question": "Which?"})],
+            ["content_delta", "tool_calling", "tool_result", "input_required"],
+        ),
+        (
+            [call("look"), call("look")],
+            ["content_delta", "tool_calling", "tool_result"] * 2
+            + ["max_steps_reached"],
+        ),
+    ],
+    ids=["answer", "question", "step-limit"],
+)
+async def test_of_agent_forwards_every_event_of_one_run(replies, run):
+    agent = Agent(
+        name="a", system_prompt="s", llm=ScriptedLLM(*replies), tools=[look, ask]
+    )
+    workflow = Workflow.of_agent(max_steps=2)
+
+    events = [e async for e in workflow.stream(agent, state=user_state("hi"))]
+
+    assert [e.kind for e in events] == ["start", "update", *run, "update", "completed"]
+
+
+async def test_of_agent_has_the_default_step_limit_of_an_agent_run():
+    def agent() -> Agent:
+        llm = ScriptedLLM(respond=lambda _: call("look"))
+        return Agent(name="a", system_prompt="s", llm=llm, tools=[look])
+
+    direct, served = agent(), agent()
+    await direct.run("hi")
+    await Workflow.of_agent().ainvoke(served, state=user_state("hi"))
+
+    assert len(served.llm.requests) == len(direct.llm.requests)

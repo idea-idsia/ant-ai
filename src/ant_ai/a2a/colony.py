@@ -15,7 +15,7 @@ from ant_ai.a2a.client.tool import A2AAgentTool
 from ant_ai.a2a.server.app import A2AServer
 from ant_ai.a2a.server.stores import TaskStores
 from ant_ai.agent.base import BaseAgent
-from ant_ai.workflow.workflow import Workflow
+from ant_ai.workflow.workflow import Workflow, workflow_or_default
 
 
 def _normalize_url(url: str) -> str:
@@ -55,7 +55,7 @@ class Colony(BaseModel):
         name: str,
         *,
         agent: BaseAgent,
-        workflow: Workflow[Any],
+        workflow: Workflow[Any] | None = None,
         card: AgentCard,
         stream_artifacts: bool = True,
         auth: AuthenticationBackend | None = None,
@@ -66,6 +66,7 @@ class Colony(BaseModel):
             name: Name of the agent in the system.
             agent: The agent to be registered.
             workflow: The agent's workflow that will guide the agent execution.
+                If None, each request runs the agent once. See `Workflow.of_agent`.
             card: The A2A card for the agent.
             stream_artifacts: Whether this agent's A2A server should translate
                 ContentDeltaEvent into artifact-update chunks. See `A2AServer`.
@@ -89,7 +90,7 @@ class Colony(BaseModel):
         parsed = urlparse(url)
         self._specs[name] = AgentSpec(
             agent=agent,
-            workflow=workflow,
+            workflow=workflow_or_default(workflow),
             url=url,
             host=parsed.hostname or "",
             port=parsed.port or 80,

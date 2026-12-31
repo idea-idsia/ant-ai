@@ -3,7 +3,7 @@ from __future__ import annotations
 import inspect
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any, cast
+from typing import Any, Self, cast
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -115,6 +115,28 @@ class Workflow[StateT: State = State](BaseModel):
         default=100,
         description="Hard cap on graph traversal steps.",
     )
+
+    @classmethod
+    def of_agent(cls, *, max_steps: int = 10) -> Self:
+        """Return a workflow with one node, which runs the agent once.
+
+        The A2A and ACP servers use it when they are given no workflow.
+
+        Args:
+            max_steps: The step limit of the agent's run, as in `agent.stream()`.
+                The workflow's own `max_steps` field limits graph steps instead.
+        """
+
+        async def run(
+            agent: BaseAgent, state: StateT, ctx: InvocationContext | None
+        ) -> NodeResult:
+            async for event in agent.stream(state, max_steps=max_steps, ctx=ctx):
+                yield event
+            yield state
+
+        workflow = cls()
+        workflow.add_node("run", run).add_edge(START, "run").add_edge("run", END)
+        return workflow
 
     def add_node(self, name: str, action: NodeAction[StateT]) -> Workflow[StateT]:
         if name.upper() in (START, END):
@@ -399,3 +421,8 @@ class Workflow[StateT: State = State](BaseModel):
 
     def create_state(self, *, messages: list[BaseMessage] | None = None) -> StateT:
         return self.state(messages=messages or [])
+
+
+def workflow_or_default(workflow: Any) -> Any:
+    """Return `workflow`, or `Workflow.of_agent()` if it is None."""
+    return Workflow.of_agent() if workflow is None else workflow

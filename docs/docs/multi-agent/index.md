@@ -10,7 +10,7 @@ A [`Colony`][ant_ai.a2a.colony.Colony] connects multiple agents over the [A2A pr
 
 | Concept                | Description                                                                            |
 | ---------------------- | -------------------------------------------------------------------------------------- |
-| **Agent**              | An LLM actor with tools and a workflow (see [Single-agent](../single-agent/index.md)). |
+| **Agent**              | An LLM actor with tools (see [Single-agent](../single-agent/index.md)).                |
 | **AgentCard**          | A2A metadata: the agent's URL, skills, and capabilities.                               |
 | **Colony**             | Registry that wires agents together and produces ASGI apps for deployment.             |
 | **Collaboration edge** | A directed link allowing one agent to call another as a tool.                          |
@@ -39,10 +39,11 @@ card = AgentCard(
 colony.agent(
     "codegen",
     agent=codegen_agent,
-    workflow=codegen_workflow,
     card=card,
 )
 ```
+
+Each request runs the agent once. Pass `workflow=` to run a [workflow](../single-agent/index.md#adding-a-workflow) instead, or to change the agent's [step limit](../single-agent/index.md#serving-an-agent-without-a-workflow).
 
 If you don't need a persistent task store, omit `db_url` and the colony will use an in-memory store.
 
@@ -115,7 +116,6 @@ card.security_requirements.append(SecurityRequirement(schemes={"bearer": {}}))
 colony.agent(
     "codegen",
     agent=codegen_agent,
-    workflow=codegen_workflow,
     card=card,
     auth=TokenBackend(),
 )

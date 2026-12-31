@@ -74,11 +74,9 @@ from ant_ai.acp import (
 )
 from ant_ai.agent.agent import Agent
 from ant_ai.core.message import Message
-from ant_ai.core.types import InvocationContext, State
 from ant_ai.llm.integrations.lite_llm import LiteLLMChat
 from ant_ai.skills import SkillLoader
 from ant_ai.tools.tool import tool
-from ant_ai.workflow.workflow import END, START, Workflow
 
 
 @tool
@@ -194,20 +192,6 @@ async def _cmd_skill(ctx: ACPCommandContext) -> str:
     return "Usage: /skill install <name> | /skill remove <name> | /skill list"
 
 
-async def _run_agent(agent, state: State, ctx: InvocationContext | None):
-    async for event in agent.stream(state, ctx=ctx):
-        yield event
-    yield state
-
-
-def _build_workflow() -> Workflow:
-    wf = Workflow()
-    wf.add_node("run", _run_agent)
-    wf.add_edge(START, "run")
-    wf.add_edge("run", END)
-    return wf
-
-
 def main() -> None:
     model = os.environ.get("ACP_MODEL", "gpt-4o-mini")
 
@@ -232,11 +216,9 @@ def main() -> None:
             *ACP_PLAN_TOOLS,
         ],
     )
-    workflow: Workflow[State] = _build_workflow()
 
     server = ACPServer(
         agent=agent,
-        workflow=workflow,
         commands=[
             ACPCommand(
                 name="compact",

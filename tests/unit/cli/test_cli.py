@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 
+import acp.core
 import pytest
 from rich.console import Console
 
@@ -15,6 +16,7 @@ from ant_ai.core.message import Message, ToolCall, ToolCallMessage, ToolFunction
 from ant_ai.core.response import ChatLLMResponse
 from ant_ai.llm.protocol import ChatLLM
 from ant_ai.tools.tool import ToolError
+from tests.unit.acp.support import FakeClient, new_session, prompt
 
 
 class ScriptedLLM(ChatLLM):
@@ -539,6 +541,27 @@ def test_main_runs_one_task_or_serves_the_agent(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(serve, "serve", lambda llm, workspace, **kw: served.append(kw))
     assert main(["-m", "openai/x", "-C", str(tmp_path), "--serve"]) == 0
     assert served == [{"max_steps": 25, "auto_approve": False}]
+
+
+@pytest.mark.unit
+def test_the_served_agent_stops_at_the_step_limit_of_the_command(tmp_path, monkeypatch):
+    from ant_ai.llm import integrations
+
+    (tmp_path / "a.txt").write_text("x")
+    llm = ScriptedLLM(*[call("I read it.", "read_file", path="a.txt")] * 3)
+    monkeypatch.setattr(integrations, "LiteLLMChat", lambda **kw: llm)
+    stops: list[str] = []
+
+    async def one_prompt(adapter, **_):
+        adapter.on_connect(FakeClient())
+        response = await prompt(adapter, await new_session(adapter), "read a.txt")
+        stops.append(response.stop_reason)
+
+    monkeypatch.setattr(acp.core, "run_agent", one_prompt)
+    args = ["-m", "openai/x", "-C", str(tmp_path), "--max-steps", "2", "--serve"]
+
+    assert main(args) == 0
+    assert (stops, len(llm.seen)) == (["max_turn_requests"], 2)
 
 
 @pytest.mark.unit
