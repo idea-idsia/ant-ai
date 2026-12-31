@@ -119,9 +119,6 @@ async def test_running_out_of_steps_ends_with_max_steps_and_no_answer():
     assert not any(isinstance(e, FinalAnswerEvent) for e in events)
     assert len(llm.requests) == 2
     assert [m.role for m in state.messages] == ["user", *["assistant", "tool"] * 2]
-    assert (
-        await agent(call("spin", {}), tools=[spin])[0].ainvoke(go(), max_steps=1) == ""
-    )
 
 
 async def test_the_last_step_of_a_structured_run_asks_for_the_schema_without_tools():
@@ -170,12 +167,6 @@ async def test_a_clarification_stops_the_run_and_leaves_a_resumable_transcript()
         "tool",
         "user",
     ]
-
-
-async def test_ainvoke_returns_nothing_when_a_tool_asks_the_user():
-    lead, _ = agent(call("ask", {}), tools=[ask])
-
-    assert await lead.ainvoke(go()) == ""
 
 
 @pytest.mark.parametrize(

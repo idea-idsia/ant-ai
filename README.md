@@ -64,7 +64,7 @@ uv sync --all-packages --all-groups --all-extras
 An agent is an LLM, a system prompt, and a set of tools. Decorate a function with `@tool` and it becomes callable by the model:
 
 ```python
-from ant_ai import Agent, Message, State, tool
+from ant_ai import Agent, tool
 from ant_ai.llm.integrations import LiteLLMChat
 
 
@@ -81,17 +81,24 @@ agent = Agent(
     tools=[get_weather],
 )
 
-state = State(messages=[Message(role="user", content="What's the weather in Lugano?")])
-print(agent.invoke(state))
+result = agent.run_sync("What's the weather in Lugano?")  # or: await agent.run(...)
+print(result.output)
+print(result.usage)  # tokens of the whole run
+
+result = agent.run_sync("And in Bern?", state=result.state)  # same conversation
 ```
+
+`agent.invoke(state)` and `await agent.ainvoke(state)` take a `State` and return only the text of the answer.
 
 ### Streaming
 
 `agent.stream()` interleaves live `ContentDeltaEvent`s (token by token) before the terminal event they build up to — match on it for live text, or ignore it and just take the final answer:
 
 ```python
+from ant_ai import Message, State
 from ant_ai.core import ContentDeltaEvent, FinalAnswerEvent
 
+state = State(messages=[Message(role="user", content="What's the weather in Lugano?")])
 async for event in agent.stream(state):
     if isinstance(event, ContentDeltaEvent):
         print(event.delta, end="", flush=True)
@@ -101,7 +108,7 @@ async for event in agent.stream(state):
 
 ### Structured output
 
-Pass a Pydantic model as `response_schema` and the final answer comes back as JSON matching it:
+Pass a Pydantic model as `response_schema` and the output is an instance of it:
 
 ```python
 from pydantic import BaseModel
@@ -113,8 +120,8 @@ class WeatherReport(BaseModel):
     condition: str
 
 
-answer = agent.invoke(state, response_schema=WeatherReport)
-# answer is a JSON string matching WeatherReport
+result = agent.run_sync("What's the weather in Lugano?", response_schema=WeatherReport)
+print(result.output.temperature)
 ```
 
 ### A colony of agents
