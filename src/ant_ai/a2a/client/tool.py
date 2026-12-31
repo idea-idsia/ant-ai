@@ -17,7 +17,7 @@ from ant_ai.core.events import (
     MaxStepsReachedEvent,
 )
 from ant_ai.core.types import InvocationContext
-from ant_ai.tools.tool import Tool, ToolError
+from ant_ai.tools.tool import Tool, ToolError, to_tool_name
 
 _MAX_PENDING_TASKS = 1024
 
@@ -98,7 +98,7 @@ class A2AAgentTool(Tool):
         description: str | None,
     ) -> A2AAgentTool:
         tool = cls(
-            name=name or agent_card.name,
+            name=name or to_tool_name(agent_card.name),
             description=description or _describe(agent_card),
             config=client.config,
         )

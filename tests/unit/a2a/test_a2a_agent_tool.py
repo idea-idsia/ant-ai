@@ -191,6 +191,14 @@ def test_name_and_description_can_be_overridden(fake_remote):
     assert (tool.name, tool.description) == ("weather", "Asks the weather agent.")
 
 
+def test_the_name_of_a_card_becomes_one_providers_accept(fake_remote):
+    fake_remote()
+    card = _card()
+    card.name = "Test Writer (beta)"
+
+    assert A2AAgentTool.from_card(CONFIG, card).name == "Test_Writer__beta_"
+
+
 async def test_a_tool_built_without_a_card_says_how_to_build_it():
     tool = A2AAgentTool(name="t", description="d", config=CONFIG)
     tool._func = tool._call_remote

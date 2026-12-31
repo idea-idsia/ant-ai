@@ -7,6 +7,15 @@ from typing import Any
 import pytest
 import uvicorn
 from mcp.server.mcpserver import Context, MCPServer
+from mcp.types import (
+    BlobResourceContents,
+    CallToolResult,
+    EmbeddedResource,
+    ImageContent,
+    ResourceLink,
+    TextContent,
+    TextResourceContents,
+)
 
 from tests.integration.support import bound_socket, port_of, stop_server
 
@@ -25,6 +34,24 @@ def _server() -> MCPServer[Any]:
     @mcp.tool(name="fail", description="Always fails")
     def fail() -> str:
         raise ValueError("nothing to see here")
+
+    @mcp.tool(name="report.full", description="Several blocks")
+    def report() -> CallToolResult:
+        return CallToolResult(
+            content=[
+                ImageContent(type="image", data="aGk=", mime_type="image/png"),
+                TextContent(type="text", text="part 1"),
+                EmbeddedResource(
+                    type="resource",
+                    resource=TextResourceContents(uri="file:///a.txt", text="part 2"),
+                ),
+                EmbeddedResource(
+                    type="resource",
+                    resource=BlobResourceContents(uri="file:///b.bin", blob="aGk="),
+                ),
+                ResourceLink(type="resource_link", name="log", uri="file:///c.log"),
+            ]
+        )
 
     @mcp.tool(name="authorization", description="Echo the Authorization header")
     def authorization(ctx: Context) -> str:

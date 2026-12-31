@@ -9,7 +9,13 @@ from ant_ai.tools.tool import ToolError, mcp_tools_from_url
 async def test_discovers_and_calls_remote_tools(mcp_server):
     url, transport = mcp_server
     tools = await mcp_tools_from_url(url, transport=transport)
-    assert {t.name for t in tools} == {"greet", "note", "fail", "authorization"}
+    assert {t.name for t in tools} == {
+        "greet",
+        "note",
+        "fail",
+        "report_full",
+        "authorization",
+    }
     greet = next(t for t in tools if t.name == "greet")
     assert greet.description == "Greet someone"
     assert greet.parameters["required"] == ["name"]
@@ -20,12 +26,13 @@ async def test_namespace_prefixes_tool_names(mcp_server):
     url, transport = mcp_server
     tools = await mcp_tools_from_url(url, transport=transport, namespace="remote")
     assert {t.name for t in tools} == {
-        "remote.greet",
-        "remote.note",
-        "remote.fail",
-        "remote.authorization",
+        "remote_greet",
+        "remote_note",
+        "remote_fail",
+        "remote_report_full",
+        "remote_authorization",
     }
-    greet = next(t for t in tools if t.name == "remote.greet")
+    greet = next(t for t in tools if t.name == "remote_greet")
     assert await greet.ainvoke(name="Bo") == {"result": "Hello, Bo!"}
 
 
@@ -34,6 +41,19 @@ async def test_text_only_result_is_returned_as_text(mcp_server):
     tools = await mcp_tools_from_url(url, transport=transport)
     note = next(t for t in tools if t.name == "note")
     assert await note.ainvoke() == "plain"
+
+
+async def test_every_content_block_reaches_the_model(mcp_server):
+    url, transport = mcp_server
+    tools = await mcp_tools_from_url(url, transport=transport)
+    report = next(t for t in tools if t.name == "report_full")
+    assert await report.ainvoke() == (
+        "[image left out: image/png]\n"
+        "part 1\n"
+        "part 2\n"
+        "[resource left out: file:///b.bin]\n"
+        "[resource: log file:///c.log]"
+    )
 
 
 async def test_unwrap_result_false_returns_the_raw_result(mcp_server):

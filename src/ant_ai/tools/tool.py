@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import inspect
 import json
+import re
 import typing
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
@@ -36,6 +38,9 @@ current_tool_call: ContextVar[ToolCall | None] = ContextVar(
     "current_tool_call", default=None
 )
 """The tool call being executed, set by `ToolStep` while its tool runs."""
+
+TOOL_NAME: re.Pattern[str] = re.compile(r"[A-Za-z0-9_-]{1,64}")
+"""The tool names every LLM provider accepts."""
 
 _CUT_HINT: str = "call the tool again with narrower arguments to get less"
 
@@ -87,6 +92,35 @@ def truncate(
         return f"{note}\n{text[left_out:]}"
     head: int = max_chars // 2
     return f"{text[:head]}\n{note}\n{text[len(text) - (max_chars - head) :]}"
+
+
+def to_tool_name(text: str) -> str:
+    """Return `text`, a name given by another system, as one matching `TOOL_NAME`.
+
+    Other characters become `_`. A name that is too long is cut and ends with a
+    hash of the whole, so two long names stay apart.
+    """
+    name: str = re.sub(r"[^A-Za-z0-9_-]", "_", text)
+    if len(name) <= 64:
+        return name
+    return f"{name[:55]}_{hashlib.sha256(text.encode()).hexdigest()[:8]}"
+
+
+def _block_text(block: mcp.types.ContentBlock) -> str:
+    """The text of an MCP content block, or a note of what it was if it has none."""
+    match block:
+        case mcp.types.TextContent():
+            return block.text
+        case mcp.types.EmbeddedResource(
+            resource=mcp.types.TextResourceContents(text=text)
+        ):
+            return text
+        case mcp.types.EmbeddedResource():
+            return f"[resource left out: {block.resource.uri}]"
+        case mcp.types.ResourceLink():
+            return f"[resource: {block.name} {block.uri}]"
+        case _:
+            return f"[{block.type} left out: {block.mime_type}]"
 
 
 def _is_public_callable(name: str, value: Any) -> bool:
@@ -209,7 +243,7 @@ class Tool(BaseModel):
 
     Usage patterns:
 
-    1) Subclass for *namespaces* (methods → tools "ClassName.method"):
+    1) Subclass for *namespaces* (methods → tools "ClassName_method"):
 
     ```python
     class Math(Tool):
@@ -421,7 +455,9 @@ class Tool(BaseModel):
         namespace: str | None = None,
         unwrap_result: bool = True,
     ) -> Tool:
-        full_name: str = f"{namespace}.{mcp_tool.name}" if namespace else mcp_tool.name
+        full_name: str = to_tool_name(
+            f"{namespace}_{mcp_tool.name}" if namespace else mcp_tool.name
+        )
         params: dict = dict(mcp_tool.input_schema or {})
         params.setdefault("type", "object")
 
@@ -434,20 +470,14 @@ class Tool(BaseModel):
             if not unwrap_result:
                 return result
 
-            first = result.content[0] if result.content else None
-            text: str | None = (
-                first.text if isinstance(first, mcp.types.TextContent) else None
-            )
+            text: str = "\n".join(_block_text(b) for b in result.content)
             if result.is_error:
                 raise ToolError(text or f"MCP tool '{mcp_tool.name}' failed")
 
             if result.structured_content not in (None, {}):
                 return result.structured_content
 
-            if text is not None:
-                return text
-
-            return result
+            return text
 
         inst = cls(
             name=full_name, description=mcp_tool.description or "", parameters=params
@@ -458,7 +488,7 @@ class Tool(BaseModel):
     def _expand_namespace(self) -> list[Tool]:
         """
         For a namespace Tool (class-based), build a list of
-        single-callable Tools named "ClassName.method".
+        single-callable Tools named "ClassName_method".
         """
         tools: list[Tool] = []
         ns: str = self.name or self.__class__.__name__
@@ -617,9 +647,9 @@ async def mcp_tools_from_url(
     - `url`: MCP server endpoint, e.g. "http://localhost:8000/mcp"
     - `headers`: Optional HTTP headers (useful for authentication).
     - `transport`: `"http"` (default, streamable HTTP) or `"sse"` (Server-Sent Events).
-    - `namespace`: optional prefix for tool names, e.g. "weather.get_forecast"
+    - `namespace`: optional prefix for tool names, e.g. "weather" for "weather_get_forecast"
     - `unwrap_result`:
-        * if True: return structuredContent or first text fragment
+        * if True: return structuredContent or the text of all content blocks
         * if False: return the full `CallToolResult`
 
     Example:
