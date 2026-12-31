@@ -82,7 +82,7 @@ llm.default_params = {
 
 When a hook asks for a retry, its critique is sent as a user message, so a template that keeps reasoning only since the last user message drops that of the rejected reply and of the steps before it. Set `preserve_thinking` to keep it, where the template has it.
 
-With [`HistoryCompressionHook`][ant_ai.hooks.builtins.history_compression.HistoryCompressionHook] and `max_token_ratio`, set `count_reasoning=True` too, so the reasoning counts towards the threshold.
+With [`HistoryCompressionHook`][ant_ai.hooks.builtins.history_compression.HistoryCompressionHook] and `max_token_ratio`, set `count_reasoning=True` too, so the reasoning of the latest messages counts towards the threshold.
 
 ## Running an agent
 
@@ -463,6 +463,16 @@ async for event in agent.stream(state, ctx=ctx):
 ```
 
 The same works for `ainvoke` and for a [`Workflow`](#adding-a-workflow). With `run`, pass `result.state` instead.
+
+To keep a long conversation within the model's context window, add a [`HistoryCompressionHook`][ant_ai.hooks.builtins.history_compression.HistoryCompressionHook], which replaces the older messages with a summary:
+
+```python
+llm = OpenAIChat("my-model", context_window=128_000)
+hook = HistoryCompressionHook(llm=llm, max_token_ratio=0.75)
+agent = Agent(system_prompt="...", llm=llm, hooks=[hook])
+```
+
+It goes by the tokens the model reported for its last call, which include the system prompt and the tools, and estimates the messages added since. The window is that of the agent's `llm`, which `LiteLLMChat` knows for many models, unless you set `context_window` on the hook. Over A2A, each turn starts from an estimate of the whole conversation until its first model call.
 
 ## Adding a Workflow
 

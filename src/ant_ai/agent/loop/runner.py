@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from ant_ai.agent.loop.transcript import record_context_usage
+from ant_ai.core.events import FinalAnswerEvent, ToolCallingEvent
 from ant_ai.core.exceptions import HookBlockedError, HookMaxRetriesError
 from ant_ai.core.message import Message
 from ant_ai.core.result import LLMOutput, StepResult
@@ -18,9 +20,18 @@ if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, AsyncIterator
 
     from ant_ai.core.events import BaseEvent
+    from ant_ai.core.response import TokenUsage
     from ant_ai.core.types import InvocationContext, State
     from ant_ai.hooks import HookLayer, PostModelDecision, WrapCall
     from ant_ai.steps import Step
+
+
+def _reported_usage(events: list[BaseEvent]) -> TokenUsage | None:
+    """The tokens of the model call that produced `events`."""
+    for event in events:
+        if isinstance(event, ToolCallingEvent | FinalAnswerEvent):
+            return event.usage
+    return None
 
 
 @dataclass(frozen=True)
@@ -34,6 +45,7 @@ class StepRunner:
 
     hooks: HookLayer
     max_retries: int = 3
+    agent_key: tuple[str, str] | None = None
 
     @property
     def streaming(self) -> bool:
@@ -70,6 +82,8 @@ class StepRunner:
         `streaming` — used for steps whose output may be silently
         rewritten afterward (e.g. structured-output coercion), where
         streaming live would be misleading.
+
+        The tokens the model reports are kept in `state.context_usage`.
         """
         use_stream = allow_streaming and self.streaming
         run_call: WrapCall = (
@@ -81,9 +95,11 @@ class StepRunner:
                 yield item
             return
         events, result = await self.consume(step, wrapped, state, ctx)
+        prompt: TokenUsage | None = _reported_usage(events)
         events, result = await self._apply_hooks(
             step, wrapped, state, ctx, events, result
         )
+        record_context_usage(state, prompt, _reported_usage(events), self.agent_key)
         for event in events:
             yield event
         yield result
@@ -104,10 +120,12 @@ class StepRunner:
         silently drop or duplicate output.
         """
         result: StepResult | None = None
+        usage: TokenUsage | None = None
         async for item in self.observe(step, wrapped_run(state, ctx)):
             if isinstance(item, StepResult):
                 result = item
             else:
+                usage = _reported_usage([item]) or usage
                 yield item
 
         if result is None:
@@ -121,6 +139,7 @@ class StepRunner:
                 "indicates HookLayer.is_stream_safe() incorrectly reported "
                 "the hook chain as stream-safe."
             )
+        record_context_usage(state, usage, usage, self.agent_key)
         yield decision.result
 
     async def consume(

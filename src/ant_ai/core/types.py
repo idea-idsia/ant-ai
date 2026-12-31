@@ -6,6 +6,7 @@ from typing import Any, Self
 from pydantic import BaseModel, ConfigDict, Field
 
 from ant_ai.core.message import BaseMessage
+from ant_ai.core.response import TokenUsage
 
 
 class InvocationContext(BaseModel):
@@ -70,6 +71,58 @@ class InvocationContext(BaseModel):
         return {"session_id": self.session_id, "user_id": self.user_id}
 
 
+class ContextUsage(BaseModel):
+    """The tokens the model reported for a conversation, and the messages they cover."""
+
+    model_config = ConfigDict(frozen=True)
+
+    agent: tuple[str, str] | None = Field(
+        default=None,
+        description="Name and system prompt of the agent that made the call.",
+    )
+    input_tokens: int = Field(
+        description="Tokens of the last prompt: the system prompt, the tools and the covered messages.",
+    )
+    reply: TokenUsage | None = Field(
+        default=None,
+        description="Tokens of the call that wrote the message after the covered ones, when reported.",
+    )
+    message_count: int = Field(
+        description="How many messages, from the first, the prompt held.",
+    )
+    message_size: int = Field(
+        description="Characters of those messages, which tell whether they were changed since.",
+    )
+
+    @classmethod
+    def of(
+        cls,
+        messages: list[BaseMessage],
+        prompt: TokenUsage,
+        reply: TokenUsage | None,
+        agent: tuple[str, str] | None = None,
+    ) -> Self:
+        """The usage of a call on `messages`, answered by the call that used `reply`."""
+        return cls(
+            agent=agent,
+            input_tokens=prompt.input_tokens,
+            reply=reply,
+            message_count=len(messages),
+            message_size=_size(messages),
+        )
+
+    def covers(self, messages: list[BaseMessage]) -> bool:
+        """Whether `messages` still starts with the messages of the prompt."""
+        return (
+            len(messages) >= self.message_count
+            and _size(messages[: self.message_count]) == self.message_size
+        )
+
+
+def _size(messages: list[BaseMessage]) -> int:
+    return sum(len(str(m.to_provider_dict())) for m in messages)
+
+
 class State(BaseModel):
     """Shared mutable state passed through agent steps and workflow nodes.
 
@@ -85,6 +138,11 @@ class State(BaseModel):
         default=None,
         exclude=True,
         description="The compressed conversation baseline, set when history compression fires this turn, so a transport can persist it.",
+    )
+    context_usage: ContextUsage | None = Field(
+        default=None,
+        exclude=True,
+        description="Tokens of the agent's last model call on this conversation, when the model reports them.",
     )
 
     @property

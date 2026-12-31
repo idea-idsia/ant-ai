@@ -59,13 +59,15 @@ class ACPCommandDispatcher:
     ) -> PromptResponse:
         """Dispatch a ``kind="code"`` command -- no model turn."""
         assert command.handler is not None  # guaranteed by ACPCommand.__post_init__
+        history = sessions.histories.get(session_id, [])
+        before = list(history)
         ctx = ACPCommandContext(
             args=args,
             session_id=session_id,
             client=client,
             capabilities=capabilities,
             cwd=sessions.cwds.get(session_id),
-            history=sessions.histories.get(session_id, []),
+            history=history,
             agent=sessions.agent(session_id),
             replace_agent=lambda a: sessions.set_agent(session_id, a),
         )
@@ -76,6 +78,8 @@ class ACPCommandDispatcher:
             # handler internals (paths, config) are not disclosed over the wire.
             logger.exception("acp: /{} failed", command.name)
             reply = f"/{command.name} failed - see server logs."
+        if history != before:
+            sessions.usages.pop(session_id, None)
 
         if reply and client:
             await client.session_update(

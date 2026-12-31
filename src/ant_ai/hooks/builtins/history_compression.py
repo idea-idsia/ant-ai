@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, ClassVar, Self
+from typing import TYPE_CHECKING, Any, ClassVar, Self
 
 from pydantic import BaseModel, ConfigDict, Field, SkipValidation, model_validator
 
@@ -15,7 +15,17 @@ from ant_ai.core.types import InvocationContext, State
 from ant_ai.hooks.protocol import AgentHook
 from ant_ai.steps.tracing import generation_span, record_response
 
+if TYPE_CHECKING:
+    from ant_ai.llm.protocol import ChatLLM
+
 _SUMMARY_PREFIX = "[Conversation summary] "
+_NO_WINDOW = (
+    "HistoryCompressionHook needs a context window for max_token_ratio, and the "
+    "agent's LLM does not know its own: set context_window on the hook or on the LLM."
+)
+# Share of the context window the messages to summarise must take when only the
+# system prompt, the tools and the kept messages bring it to the threshold.
+_MIN_GAIN = 0.1
 # Between a kept user message and the summary added to it.
 _SUMMARY_SEPARATOR = f"\n\n{_SUMMARY_PREFIX}"
 _SUMMARISE_PROMPT = (
@@ -67,7 +77,13 @@ class HistoryCompressionHook(AgentHook, BaseModel):
     summarisation LLM call does not go through hooks to avoid infinite recursion.
 
     At least one of ``max_messages`` or ``max_token_ratio`` must be provided.
-    When ``max_token_ratio`` is set, ``context_window`` is also required.
+    ``max_token_ratio`` uses the tokens the model reported for its last call, which
+    include the system prompt and the tools, and estimates only the messages added
+    since. It estimates the whole conversation when the model reported none, or when
+    the messages of that call were changed. When only the reported tokens reach the
+    threshold, it compresses once there is enough to summarise: a tenth of the window,
+    or as much as the room left in it. ``context_window`` defaults to that of
+    the agent's LLM; building the agent fails when neither is known.
 
     Example:
 
@@ -76,7 +92,6 @@ class HistoryCompressionHook(AgentHook, BaseModel):
             llm=llm,
             max_messages=30,
             max_token_ratio=0.75,
-            context_window=128_000,
         )
         agent = Agent(llm=llm, tools=[...], hooks=[hook])
         ```
@@ -95,12 +110,12 @@ class HistoryCompressionHook(AgentHook, BaseModel):
     max_token_ratio: float | None = Field(
         default=None,
         description=(
-            "Compress when estimated token usage reaches this fraction of ``context_window`` (e.g. ``0.75`` triggers at 75 %)."
+            "Compress when the tokens of the conversation reach this fraction of ``context_window`` (e.g. ``0.75`` triggers at 75 %)."
         ),
     )
     context_window: int | None = Field(
         default=None,
-        description="Total token capacity of the model; required when ``max_token_ratio`` is set.",
+        description="Total token capacity of the agent's model; by default the ``context_window`` of the agent's LLM.",
     )
     keep_last: int = Field(
         default=4,
@@ -129,9 +144,20 @@ class HistoryCompressionHook(AgentHook, BaseModel):
             raise ValueError(
                 "At least one of max_messages or max_token_ratio must be set."
             )
-        if self.max_token_ratio is not None and self.context_window is None:
-            raise ValueError("context_window is required when max_token_ratio is set.")
         return self
+
+    def bind_llm(self, llm: ChatLLM) -> AgentHook:
+        """Return this hook with the context window of the agent's `llm`, if it has none.
+
+        Raises:
+            ValueError: If the window is needed and `llm` does not know it either.
+        """
+        if self.max_token_ratio is None or self.context_window is not None:
+            return self
+        window: int | None = getattr(llm, "context_window", None)
+        if window is None:
+            raise ValueError(_NO_WINDOW)
+        return self.model_copy(update={"context_window": window})
 
     def _estimate_tokens(self, messages: list[BaseMessage]) -> int:
         """Rough estimate: 1 token ≈ 4 characters."""
@@ -140,14 +166,53 @@ class HistoryCompressionHook(AgentHook, BaseModel):
             chars += sum(len(getattr(m, "reasoning", None) or "") for m in messages)
         return chars // 4
 
-    def _should_compress(self, messages: list[BaseMessage]) -> bool:
+    def _context_tokens(self, state: State) -> int:
+        """Tokens of the conversation: as reported, plus an estimate of what was added."""
+        last = state.context_usage
+        if last is None or not last.covers(state.messages):
+            return self._estimate_tokens(state.messages)
+        tokens: int = last.input_tokens
+        added: list[BaseMessage] = state.messages[last.message_count :]
+        if last.reply is not None and added and added[0].role == "assistant":
+            tokens += last.reply.output_tokens
+            if not self.count_reasoning:
+                tokens -= last.reply.reasoning_tokens
+            added = added[1:]
+        return tokens + self._estimate_tokens(added)
+
+    def _should_compress(self, state: State) -> bool:
+        messages: list[BaseMessage] = state.messages
         if self.max_messages is not None and len(messages) >= self.max_messages:
             return True
-        if self.max_token_ratio is not None and self.context_window is not None:
-            ratio = self._estimate_tokens(messages) / self.context_window
+        if self.max_token_ratio is not None:
+            if self.context_window is None:
+                raise ValueError(_NO_WINDOW)
+            ratio = self._context_tokens(state) / self.context_window
             if ratio >= self.max_token_ratio:
                 return True
         return False
+
+    def _is_worth_it(self, state: State, to_compress: list[BaseMessage]) -> bool:
+        """Whether there is enough to summarise, when only the reported tokens ask for it.
+
+        A summary does not shrink the system prompt, the tools or the kept messages:
+        when these alone reach the threshold, each step would summarise the summary of
+        the one before. The nearer the window is to full, the less it takes, so that
+        the conversation never fills it while there is something to summarise.
+        """
+        count: int = len(state.messages)
+        if self.max_messages is not None and count >= self.max_messages:
+            return True
+        if self.max_token_ratio is None or self.context_window is None:
+            return True
+        window: int = self.context_window
+        if self._estimate_tokens(state.messages) >= self.max_token_ratio * window:
+            return True
+        new: list[BaseMessage] = [
+            m for m in to_compress if not (m.content or "").startswith(_SUMMARY_PREFIX)
+        ]
+        room: int = window - self._context_tokens(state)
+        return bool(new) and self._estimate_tokens(new) >= min(_MIN_GAIN * window, room)
 
     def _sanitize(self, messages: list[BaseMessage]) -> list[BaseMessage]:
         messages = sanitize_messages(messages)
@@ -170,7 +235,7 @@ class HistoryCompressionHook(AgentHook, BaseModel):
         state.messages = self._sanitize(state.messages)
 
         messages: list[BaseMessage] = state.messages
-        if len(messages) <= self.keep_last or not self._should_compress(messages):
+        if len(messages) <= self.keep_last or not self._should_compress(state):
             return
 
         # messages[:-0] is [] in Python, so handle keep_last=0 ("compress all") explicitly.
@@ -209,7 +274,7 @@ class HistoryCompressionHook(AgentHook, BaseModel):
 
         # Nothing compressible after boundary adjustment (e.g. history starts with a
         # tool-call group that would be broken by any split, or head and tail meet).
-        if not to_compress:
+        if not to_compress or not self._is_worth_it(state, to_compress):
             return
 
         if merge:
@@ -234,6 +299,7 @@ class HistoryCompressionHook(AgentHook, BaseModel):
         else:
             head.append(Message(role="user", content=f"{_SUMMARY_PREFIX}{summary}"))
         state.messages = [*head, *keep]
+        state.context_usage = None
         # Record the compressed baseline (everything before the current trigger message)
         # so transport layers can persist it for durability across turns.
         # sanitize_messages removes any tool-call group whose result is the trigger

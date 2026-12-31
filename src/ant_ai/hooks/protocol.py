@@ -2,10 +2,13 @@ from __future__ import annotations
 
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from dataclasses import dataclass
-from typing import ClassVar
+from typing import TYPE_CHECKING, ClassVar
 
 from ant_ai.core.result import StepResult
 from ant_ai.core.types import InvocationContext, State
+
+if TYPE_CHECKING:
+    from ant_ai.llm.protocol import ChatLLM
 
 type WrapCall = Callable[
     [State, InvocationContext | None],
@@ -86,6 +89,17 @@ class AgentHook:
     This flag only matters for hooks that do override one of them but know
     their override can't affect the outcome (e.g. read-only logging).
     """
+
+    def bind_llm(self, llm: ChatLLM) -> AgentHook:
+        """Return the hook to run in an agent that uses `llm`: by default this one.
+
+        Called when the agent is built. Override it for a hook that depends on the
+        agent's model, and return a copy: agents can share a hook.
+
+        Args:
+            llm: The language model of the agent.
+        """
+        return self
 
     async def before_agent(self, state: State, ctx: InvocationContext | None) -> None:
         """Called once before the agent starts processing.
