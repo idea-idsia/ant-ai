@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from ant_ai.core.events import ClarificationNeededEvent, ToolResultEvent
 from ant_ai.core.message import Message, ToolCallMessage
@@ -74,6 +74,20 @@ class LimitArgs(BaseModel):
 
 @tool(args_model=LimitArgs)
 def limited(limit: int) -> str:
+    return repr(limit)
+
+
+@tool(args_model=LimitArgs)
+def limited_any(limit: int, **extra: Any) -> str:
+    return f"{limit!r} {extra}"
+
+
+class OpenLimitArgs(LimitArgs):
+    model_config = ConfigDict(extra="allow")
+
+
+@tool(args_model=OpenLimitArgs)
+def limited_open(limit: int) -> str:
     return repr(limit)
 
 
@@ -174,14 +188,25 @@ async def test_each_call_is_answered_with_its_result(
         ("order", '{"at": {"x": 1}, "count": 3, "code": 8000}', "Point(x=1) 3 '8000'"),
         ("anything", '{"count": "3", "color": "red"}', "3 {'color': 'red'}"),
         ("limited", '{"max": "5"}', "5"),
+        ("limited_any", '{"max": 5, "color": "red"}', "5 {'color': 'red'}"),
+        ("limited_open", '{"max": 5, "limit": 50}', "5"),
         ("Shop_buy", '{"points": [{"x": 1}]}', "[Point(x=1)]"),
     ],
-    ids=["converted", "number-as-text", "extra-kwargs", "args-model", "method"],
+    ids=[
+        "converted",
+        "number-as-text",
+        "extra-kwargs",
+        "args-model",
+        "args-model-extra-kwargs",
+        "args-model-field-beats-extra",
+        "method",
+    ],
 )
 async def test_arguments_reach_the_tool_as_their_annotated_types(
     name: str, arguments: str, content: str
 ):
-    _, result = await run([order, anything, limited, Shop()], (name, arguments, "c1"))
+    tools = [order, anything, limited, limited_any, limited_open, Shop()]
+    _, result = await run(tools, (name, arguments, "c1"))
 
     [answer] = result.output.results
     assert (answer["content"], answer["is_error"]) == (content, False)
@@ -194,8 +219,9 @@ async def test_arguments_reach_the_tool_as_their_annotated_types(
         ("order", '{"at": {"x": 1}}', ["count: Field required"]),
         ("order", '{"at": {"x": 1}, "count": 1, "zz": 1}', ["zz: Extra inputs"]),
         ("limited", '{"max": 50}', ["max: Input should be less than"]),
+        ("limited", '{"max": 5, "zz": 1}', ["zz: Extra inputs"]),
     ],
-    ids=["wrong-type", "missing", "unknown", "args-model"],
+    ids=["wrong-type", "missing", "unknown", "args-model", "args-model-unknown"],
 )
 async def test_arguments_that_do_not_fit_are_reported_by_name(
     name: str, arguments: str, problems: list[str]

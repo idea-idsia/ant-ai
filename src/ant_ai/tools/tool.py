@@ -146,13 +146,17 @@ def _hide_extra_rule(schema: dict[str, Any]) -> None:
     schema.pop("additionalProperties", None)
 
 
+def _extra_rule(func: Callable[..., Any]) -> Literal["allow", "forbid"]:
+    """Whether `func` takes arguments it does not name, as a Pydantic `extra` setting."""
+    params = inspect.signature(func).parameters.values()
+    takes_any: bool = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params)
+    return "allow" if takes_any else "forbid"
+
+
 def _build_args_model_from_signature(
     func: Callable[..., Any], model_name: str
 ) -> type[BaseModel]:
     sig = inspect.signature(func)
-    takes_any: bool = any(
-        p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-    )
 
     type_hints: dict[str, Any] = {}
     if hasattr(func, "__annotations__"):
@@ -178,7 +182,7 @@ def _build_args_model_from_signature(
         fields[name] = (ann, Field(default=default))
 
     config = ConfigDict(
-        extra="allow" if takes_any else "forbid",
+        extra=_extra_rule(func),
         # Models often send a number for a text such as a postcode.
         coerce_numbers_to_str=True,
         json_schema_extra=_hide_extra_rule,
@@ -370,7 +374,8 @@ class Tool(BaseModel):
                 f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors()
             )
             raise ToolError(f"Invalid arguments: {problems}") from exc
-        values: dict[str, Any] = {**valid.__dict__, **(valid.model_extra or {})}
+        # The fields last: an extra can have the name of a field with an alias.
+        values: dict[str, Any] = {**(valid.model_extra or {}), **valid.__dict__}
         return {k: v for k, v in values.items() if k in valid.model_fields_set}
 
     def process_output(self, output: Any, name: str, args: dict[str, Any]) -> Any:
@@ -439,6 +444,12 @@ class Tool(BaseModel):
 
         schema = args_model.model_json_schema()
         schema.setdefault("type", "object")
+        if "extra" not in args_model.model_config:
+            args_model = create_model(
+                args_model.__name__,
+                __base__=args_model,
+                __cls_kwargs__={"extra": _extra_rule(func)},
+            )
 
         inst = cls(
             name=tool_name,
