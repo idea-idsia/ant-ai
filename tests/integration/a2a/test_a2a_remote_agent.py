@@ -9,12 +9,14 @@ from ant_ai.a2a.client import AgentClientError
 from ant_ai.a2a.client.config import A2AConfig
 from ant_ai.a2a.client.tool import A2AAgentTool
 from ant_ai.a2a.colony import Colony
+from ant_ai.a2a.server import A2AServer
 from ant_ai.agent.agent import Agent
 from ant_ai.core.message import Message
 from ant_ai.core.types import State
 from ant_ai.llm.integrations.lite_llm import LiteLLMChat
 from ant_ai.tools.tool import ToolError, tool
 from ant_ai.workflow import END, START, Workflow
+from tests.fakes import ScriptedLLM, call
 from tests.integration.a2a.hive import make_colony
 from tests.integration.support import agent_card, bound_socket, port_of, serving
 
@@ -83,6 +85,53 @@ async def test_a_workflow_without_an_agent_answers_with_its_final_message(stream
         remote = await A2AAgentTool.connect(config)
 
         assert await remote.ainvoke(message="ping") == "PING!"
+
+
+def _server_app(agent, card, **kwargs):
+    return A2AServer(agent=agent, agent_card=card, **kwargs).starlette_app()
+
+
+def _colony_app(agent, card, **kwargs):
+    colony = Colony().agent("a", agent=agent, card=card, **kwargs)
+    return colony.asgi(agent_name="a")
+
+
+@pytest.mark.parametrize("app", [_server_app, _colony_app], ids=["server", "colony"])
+async def test_an_agent_served_without_a_workflow_runs_once_per_request(app):
+    llm = ScriptedLLM("first", "second")
+    agent = Agent(name="a", system_prompt="s", llm=llm)
+    sock = bound_socket()
+    async with serving(app(agent, agent_card("a", port_of(sock))), sock) as port:
+        remote = await A2AAgentTool.connect(_config({"port": port}))
+
+        assert await remote.ainvoke(message="ping") == "first"
+        assert await remote.ainvoke(message="ping") == "second"
+
+    assert len(llm.requests) == 2
+
+
+@pytest.mark.parametrize("app", [_server_app, _colony_app], ids=["server", "colony"])
+async def test_the_step_limit_of_a_served_agent_needs_no_node(app):
+    @tool
+    def look() -> str:
+        """Look again."""
+        return "nothing yet"
+
+    llm = ScriptedLLM(respond=lambda _: call("look"))
+    agent = Agent(name="a", system_prompt="s", llm=llm, tools=[look])
+    sock = bound_socket()
+    served = app(
+        agent,
+        agent_card("a", port_of(sock)),
+        workflow=Workflow.of_agent(max_steps=2),
+    )
+    async with serving(served, sock) as port:
+        remote = await A2AAgentTool.connect(_config({"port": port}))
+
+        with pytest.raises(ToolError, match="stopped after its step limit"):
+            await remote.ainvoke(message="ping")
+
+    assert len(llm.requests) == 2
 
 
 @pytest.mark.parametrize(
