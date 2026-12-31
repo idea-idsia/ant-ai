@@ -153,7 +153,13 @@ class ACPAdapter(ACPAgentDefaults):
             )
         if command is not None and command.kind == "prompt":
             text = command.expand(args)
-        return await self._turns.run(session_id, text, self._sessions, self._client)
+        return await self._turns.run(
+            session_id,
+            text,
+            self._sessions,
+            self._client,
+            self._client_capabilities,
+        )
 
     async def fork_session(
         self,

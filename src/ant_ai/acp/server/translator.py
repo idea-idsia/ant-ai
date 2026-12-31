@@ -8,9 +8,11 @@ from acp.interfaces import Client
 from acp.schema import (
     AgentMessageChunk,
     AgentThoughtChunk,
+    SessionUpdateTokenUsage,
     TextContentBlock,
     ToolCallProgress,
     ToolCallStart,
+    Usage,
     UsageUpdate,
     UserMessageChunk,
 )
@@ -96,6 +98,25 @@ async def _send_usage(event: BaseEvent, client: Client, session_id: str) -> None
             session_update="usage_update",
             used=usage.total_tokens,
             size=context_window,
+        ),
+    )
+
+
+def token_usage_update(event: BaseEvent) -> SessionUpdateTokenUsage | None:
+    """The tokens of the model call behind `event`, when the model reported them."""
+    if not isinstance(event, (ToolCallingEvent, FinalAnswerEvent)):
+        return None
+    if (usage := event.usage) is None:
+        return None
+    return SessionUpdateTokenUsage(
+        session_update="token_usage",
+        usage=Usage(
+            input_tokens=usage.input_tokens,
+            output_tokens=usage.output_tokens,
+            total_tokens=usage.total_tokens,
+            # 0 is also what a model that does not count these reports.
+            cached_read_tokens=usage.cache_read_tokens or None,
+            thought_tokens=usage.reasoning_tokens or None,
         ),
     )
 

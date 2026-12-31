@@ -23,7 +23,7 @@ jobs:
               with:
                   persist-credentials: false
 
-            - uses: astral-sh/setup-uv@v10.4.1
+            - uses: astral-sh/setup-uv@v10.4.2
               with:
                   python-version: "3.14"
                   enable-cache: true
@@ -42,7 +42,7 @@ jobs:
               with:
                   persist-credentials: false
 
-            - uses: astral-sh/setup-uv@v10.4.1
+            - uses: astral-sh/setup-uv@v10.4.2
               with:
                   python-version: "3.14"
                   enable-cache: true
@@ -59,7 +59,7 @@ jobs:
               with:
                   persist-credentials: false
 
-            - uses: astral-sh/setup-uv@v10.4.1
+            - uses: astral-sh/setup-uv@v10.4.2
               with:
                   python-version: "3.14"
                   enable-cache: true
@@ -76,7 +76,7 @@ jobs:
               with:
                   persist-credentials: false
 
-            - uses: astral-sh/setup-uv@v10.4.1
+            - uses: astral-sh/setup-uv@v10.4.2
               with:
                   python-version: "3.14"
                   enable-cache: true
@@ -87,12 +87,12 @@ jobs:
 
             - run: uv run pytest -m "not vllm and not external and not postgres" -n auto --cov=src --cov-report=term --cov-report=xml --junitxml=junit.xml
 
-            - uses: codecov/codecov-action@v7.1.1
+            - uses: codecov/codecov-action@v7.2.0
               with:
                   files: coverage.xml
                   token: ${{ secrets.CODECOV_TOKEN }}
 
-            - uses: codecov/codecov-action@v7.1.1
+            - uses: codecov/codecov-action@v7.2.0
               if: ${{ !cancelled() }}
               with:
                   files: junit.xml
@@ -110,7 +110,7 @@ jobs:
         timeout-minutes: 20
         services:
             postgres:
-                image: postgres:18.1
+                image: postgres:18.7
                 env:
                     POSTGRES_DB: tasks
                     POSTGRES_USER: postgres
@@ -127,7 +127,7 @@ jobs:
               with:
                   persist-credentials: false
 
-            - uses: astral-sh/setup-uv@v10.4.1
+            - uses: astral-sh/setup-uv@v10.4.2
               with:
                   python-version: "3.14"
                   enable-cache: true
@@ -138,7 +138,7 @@ jobs:
               env:
                   POSTGRES_TEST_URL: "postgresql+asyncpg://postgres:postgres@localhost:5432/tasks"
 
-            - uses: codecov/codecov-action@v7.1.1
+            - uses: codecov/codecov-action@v7.2.0
               if: ${{ !cancelled() }}
               with:
                   files: report-postgres.xml

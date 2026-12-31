@@ -10,11 +10,10 @@ from acp.schema import (
     StopReason,
     TextContentBlock,
     TextResourceContents,
-    Usage,
 )
 from loguru import logger
 
-from ant_ai.acp.server.translator import HVEventToACP
+from ant_ai.acp.server.translator import HVEventToACP, token_usage_update
 from ant_ai.acp.tools import (
     _acp_capabilities,
     _acp_client,
@@ -22,14 +21,8 @@ from ant_ai.acp.tools import (
     _acp_permissions,
     _acp_session_id,
 )
-from ant_ai.core.events import (
-    FinalAnswerEvent,
-    MaxStepsReachedEvent,
-    ToolCallingEvent,
-    events_to_messages,
-)
+from ant_ai.core.events import MaxStepsReachedEvent, events_to_messages
 from ant_ai.core.message import Message
-from ant_ai.core.response import TokenUsage
 
 if TYPE_CHECKING:
     from acp.interfaces import Client
@@ -96,6 +89,7 @@ class ACPTurnRunner:
         text: str,
         sessions: ACPSessions,
         client: Client | None,
+        capabilities: ClientCapabilities | None = None,
     ) -> PromptResponse:
         """Run one turn for the user's `text` and record it in the session."""
         history: list[BaseMessage] = list(sessions.histories.get(session_id, []))
@@ -111,20 +105,19 @@ class ACPTurnRunner:
         # included), so a turn that stopped on a clarification still holds the
         # question when the user's reply arrives as the next prompt.
         events: list[BaseEvent] = []
-        used: TokenUsage | None = None
+        session_caps = capabilities.session if capabilities else None
+        wants_usage = bool(session_caps and session_caps.token_usage is not None)
 
         async def run() -> PromptResponse:
-            nonlocal used
             stop_reason: StopReason = "end_turn"
             async for event in self._workflow.stream(agent=agent, ctx=ctx, state=state):
                 if isinstance(event, MaxStepsReachedEvent):
                     stop_reason = "max_turn_requests"
-                if (
-                    isinstance(event, (ToolCallingEvent, FinalAnswerEvent))
-                    and event.usage is not None
-                ):
-                    used = event.usage if used is None else used + event.usage
                 if client:
+                    # Before the event's own updates, so that a cancel while they
+                    # are sent does not lose tokens already spent.
+                    if wants_usage and (usage := token_usage_update(event)):
+                        await client.session_update(session_id=session_id, update=usage)
                     await self._translator.apply(event, client, session_id)
                 events.append(event)
             if session_id in sessions.histories:
@@ -134,14 +127,7 @@ class ACPTurnRunner:
                 sessions.touch(session_id)
             return PromptResponse(stop_reason=stop_reason)
 
-        response = await self.cancellable(session_id, run())
-        if used is not None:
-            response.usage = Usage(
-                input_tokens=used.input_tokens,
-                output_tokens=used.output_tokens,
-                total_tokens=used.total_tokens,
-            )
-        return response
+        return await self.cancellable(session_id, run())
 
     async def cancellable(
         self, session_id: str, work: Coroutine[Any, Any, PromptResponse]

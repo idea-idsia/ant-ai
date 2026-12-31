@@ -9,15 +9,17 @@ from acp.schema import (
     AllowedOutcome,
     AvailableCommandsUpdate,
     ClientCapabilities,
+    ClientSessionCapabilities,
     EmbeddedResourceContentBlock,
     EnvVariable,
     FileSystemCapabilities,
     HttpHeader,
     HttpMcpServer,
     McpServerStdio,
+    SessionUpdateTokenUsage,
     SseMcpServer,
     TextResourceContents,
-    Usage,
+    TokenUsageCapabilities,
 )
 
 import ant_ai.acp.server.sessions as sessions_mod
@@ -218,6 +220,7 @@ async def test_mcp_notifications_are_accepted_and_ignored(adapter):
         (lambda a: a.set_provider("p", "openai", "http://x"), "providers/set"),
         (lambda a: a.disable_provider("p"), "providers/disable"),
         (lambda a: a.auth_status(), "auth/status"),
+        (lambda a: a.quota_status(), "quota/status"),
         (lambda a: a.archive_session("s"), "session/archive"),
         (lambda a: a.unarchive_session("s"), "session/unarchive"),
         (lambda a: a.session_status("s"), "session/status"),
@@ -244,7 +247,6 @@ async def test_prompt_streams_the_answer_and_ends_the_turn(adapter, workflow, cl
     result = await prompt(adapter, sid, "Hi")
 
     assert result.stop_reason == "end_turn"
-    assert result.usage is None
     assert [s for s, _ in client.updates] == [sid]
     assert client.messages == ["Hello!"]
 
@@ -262,28 +264,75 @@ async def test_prompt_reports_the_step_limit(adapter, workflow):
     assert following.stop_reason == "end_turn"
 
 
-async def test_prompt_sums_usage_once_per_model_call(adapter, workflow):
-    workflow.turns.append(
-        [
-            ToolCallingEvent(
-                tool_calls=(_ask_call(), _ask_call("c2")),
-                usage=TokenUsage(input_tokens=10, output_tokens=2),
-                context_window=100,
+def _token_usage(client) -> list[dict]:
+    return [
+        u.usage.model_dump(exclude_none=True)
+        for u in client.of_type(SessionUpdateTokenUsage)
+    ]
+
+
+TOKEN_USAGE_CLIENT = ClientCapabilities(
+    session=ClientSessionCapabilities(token_usage=TokenUsageCapabilities())
+)
+
+
+def _two_calls() -> list:
+    return [
+        ToolCallingEvent(
+            tool_calls=(_ask_call(), _ask_call("c2")),
+            usage=TokenUsage(input_tokens=10, output_tokens=2),
+        ),
+        FinalAnswerEvent(
+            content="Done.",
+            usage=TokenUsage(
+                input_tokens=19,
+                output_tokens=3,
+                cache_read_tokens=8,
+                reasoning_tokens=1,
             ),
-            FinalAnswerEvent(
-                content="Done.",
-                usage=TokenUsage(input_tokens=19, output_tokens=3),
-            ),
-        ]
-    )
+        ),
+    ]
+
+
+async def test_prompt_reports_usage_once_per_model_call(adapter, workflow, client):
+    await adapter.initialize(protocol_version=1, client_capabilities=TOKEN_USAGE_CLIENT)
+    workflow.turns.append(_two_calls())
     sid = await new_session(adapter)
 
-    result = await prompt(adapter, sid, "Count the tokens")
-    following = await prompt(adapter, sid, "Thanks")
+    await prompt(adapter, sid, "Count the tokens")
+    await prompt(adapter, sid, "Thanks")
 
-    assert result.stop_reason == "end_turn"
-    assert result.usage == Usage(input_tokens=29, output_tokens=5, total_tokens=34)
-    assert following.usage is None
+    assert _token_usage(client) == [
+        {"input_tokens": 10, "output_tokens": 2, "total_tokens": 12},
+        {
+            "input_tokens": 19,
+            "output_tokens": 3,
+            "total_tokens": 22,
+            "cached_read_tokens": 8,
+            "thought_tokens": 1,
+        },
+    ]
+
+
+@pytest.mark.parametrize(
+    "capabilities",
+    [
+        None,
+        ClientCapabilities(),
+        ClientCapabilities(session=ClientSessionCapabilities()),
+    ],
+    ids=["none", "no-session", "no-token-usage"],
+)
+async def test_usage_is_not_sent_to_a_client_that_does_not_advertise_it(
+    adapter, workflow, client, capabilities
+):
+    await adapter.initialize(protocol_version=1, client_capabilities=capabilities)
+    workflow.turns.append(_two_calls())
+    sid = await new_session(adapter)
+
+    await prompt(adapter, sid, "Count the tokens")
+
+    assert _token_usage(client) == []
 
 
 async def test_a_turn_with_tool_calls_is_kept_for_the_next_prompt(adapter, workflow):
@@ -873,19 +922,22 @@ async def test_cancel_stops_the_running_prompt(adapter, workflow):
 
     result = await asyncio.wait_for(turn, 1)
     assert result.stop_reason == "cancelled"
-    assert result.usage is None
 
 
-async def test_cancel_keeps_usage_received_before_sending_the_update(
+async def test_cancel_while_sending_an_update_keeps_its_usage(
     adapter, workflow, client, monkeypatch
 ):
     sending = asyncio.Event()
+    record = client.session_update
 
-    async def slow_update(**_):
+    async def slow_update(session_id, update, **_):
+        if isinstance(update, SessionUpdateTokenUsage):
+            return await record(session_id, update)
         sending.set()
         await asyncio.Event().wait()
 
     monkeypatch.setattr(client, "session_update", slow_update)
+    await adapter.initialize(protocol_version=1, client_capabilities=TOKEN_USAGE_CLIENT)
     workflow.turns.append(
         [
             ToolCallingEvent(
@@ -902,7 +954,9 @@ async def test_cancel_keeps_usage_received_before_sending_the_update(
 
     result = await asyncio.wait_for(turn, 1)
     assert result.stop_reason == "cancelled"
-    assert result.usage == Usage(input_tokens=13, output_tokens=2, total_tokens=15)
+    assert _token_usage(client) == [
+        {"input_tokens": 13, "output_tokens": 2, "total_tokens": 15}
+    ]
 
 
 @pytest.mark.parametrize("end", ["close_session", "delete_session"])
