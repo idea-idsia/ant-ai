@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import re
 from contextlib import aclosing
 from typing import TYPE_CHECKING
 
@@ -13,12 +12,10 @@ from ant_ai.core.events import (
 )
 from ant_ai.core.message import Message
 from ant_ai.core.types import InvocationContext, State
-from ant_ai.tools.tool import Tool, ToolError, tool
+from ant_ai.tools.tool import TOOL_NAME, Tool, ToolError, tool
 
 if TYPE_CHECKING:
     from ant_ai.agent.base import BaseAgent
-
-_TOOL_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
 class SubagentTask(BaseModel):
@@ -41,7 +38,7 @@ def agent_as_tool(
             f"Agent '{agent.name}' has planning=True: a subagent does not keep a plan."
         )
     tool_name = name or agent.name
-    if not _TOOL_NAME.fullmatch(tool_name):
+    if not TOOL_NAME.fullmatch(tool_name):
         raise ValueError(
             f"Tool name {tool_name!r} is not valid: use 1-64 letters, digits, "
             "`_` or `-`, e.g. `as_tool(name=...)`."

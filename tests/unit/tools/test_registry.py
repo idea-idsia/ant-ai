@@ -56,6 +56,15 @@ def test_register_duplicate_raises():
         registry.register(echo)
 
 
+@pytest.mark.parametrize("name", ["remote.echo", "my echo", "écho", "x" * 65])
+def test_a_name_providers_reject_is_refused(name: str):
+    registry = ToolRegistry()
+
+    with pytest.raises(ValueError, match="is not valid"):
+        registry.register(tool(name=name)(lambda: None))
+    assert registry.tools == []
+
+
 async def test_namespace_tool_registers_its_methods_not_itself():
     registry = ToolRegistry(tools=[Calc()])
 

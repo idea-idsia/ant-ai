@@ -140,7 +140,7 @@ MCP tools follow the same contract: a server answering with `isError` raises `To
 
 ### Class-based tools (namespaces)
 
-Group related tools under a single class. Each public method becomes a separate tool exposed to the LLM as `ClassName.method_name`.
+Group related tools under a single class. Each public method becomes a separate tool exposed to the LLM as `ClassName_method_name`.
 
 ```python
 from ant_ai import Tool
@@ -213,6 +213,8 @@ from ant_ai.tools import mcp_tools_from_url
 tools = await mcp_tools_from_url("http://localhost:8000/mcp", namespace="remote")
 agent = Agent(..., tools=tools)
 ```
+
+Tools are named `remote_<tool>`. Characters that LLM providers do not accept in a tool name become `_`.
 
 A server that runs locally over stdio is started with [`MCPStdioServer`][ant_ai.tools.tool.MCPStdioServer]. The process keeps running, and keeps its state, until you close it:
 

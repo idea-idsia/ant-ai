@@ -11,7 +11,14 @@ from pydantic import BaseModel
 
 from ant_ai.core.message import ToolCall, ToolFunction
 from ant_ai.tools.registry import ToolRegistry
-from ant_ai.tools.tool import Tool, current_tool_call, tool, truncate
+from ant_ai.tools.tool import (
+    TOOL_NAME,
+    Tool,
+    current_tool_call,
+    to_tool_name,
+    tool,
+    truncate,
+)
 
 
 class Color(StrEnum):
@@ -190,6 +197,20 @@ def test_namespace_methods_inherited_from_intermediate_tool_subclass():
 def test_namespace_tool_cannot_be_invoked_directly(call):
     with pytest.raises(RuntimeError, match="namespace Tool directly"):
         call(Math())
+
+
+@pytest.mark.parametrize(
+    ("text", "name"),
+    [("get-weather_1", "get-weather_1"), ("Test Writer (beta)", "Test_Writer__beta_")],
+)
+def test_to_tool_name_replaces_what_providers_reject(text: str, name: str) -> None:
+    assert to_tool_name(text) == name
+
+
+def test_to_tool_name_keeps_two_long_names_apart() -> None:
+    names = {to_tool_name("x" * 100 + end) for end in "ab"}
+    assert len(names) == 2
+    assert all(TOOL_NAME.fullmatch(n) for n in names)
 
 
 @pytest.mark.parametrize(

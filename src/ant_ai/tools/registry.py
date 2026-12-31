@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel, PrivateAttr
 
-from ant_ai.tools.tool import Tool
+from ant_ai.tools.tool import TOOL_NAME, Tool
 
 
 class ToolRegistry(BaseModel):
@@ -27,7 +27,7 @@ class ToolRegistry(BaseModel):
             tool: Tool to add to the registry.
 
         Raises:
-            ValueError: If a tool with the same name is already registered.
+            ValueError: If the name is not valid or already registered.
         """
         self._tools.update(self._entries(tool))
 
@@ -35,7 +35,7 @@ class ToolRegistry(BaseModel):
         """Raise the error `register(tool)` would raise, without registering it.
 
         Raises:
-            ValueError: If a tool with the same name is already registered.
+            ValueError: If the name is not valid or already registered.
         """
         self._entries(tool)
 
@@ -44,6 +44,11 @@ class ToolRegistry(BaseModel):
         for new_tool in tool._expand_namespace() if tool.is_namespace else [tool]:
             if not new_tool.name:
                 raise ValueError("Tool must have a name before registration.")
+            if not TOOL_NAME.fullmatch(new_tool.name):
+                raise ValueError(
+                    f"Tool name {new_tool.name!r} is not valid: use 1-64 letters, "
+                    "digits, `_` or `-`."
+                )
             if new_tool.name in self._tools:
                 raise ValueError(
                     f"Tool '{new_tool.name}' is already registered. "
