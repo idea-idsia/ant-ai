@@ -7,6 +7,9 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ant_ai.core.message import ToolCall
 
+type StopReason = Literal["answer", "max_steps", "needs_input"]
+"""Why an agent run ended."""
+
 
 class TransitionAction(StrEnum):
     """Signal returned by a step telling the executor how to proceed."""

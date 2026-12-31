@@ -9,6 +9,7 @@ from ant_ai.core.message import Message
 from ant_ai.llm.protocol import ChatLLM
 from ant_ai.steps.llm_response import StreamedResponse, response_items
 from ant_ai.steps.tracing import generation_span, record_response
+from ant_ai.steps.usage import record_usage
 
 if TYPE_CHECKING:
     from ant_ai.core.message import BaseMessage, ToolCall
@@ -117,6 +118,7 @@ class LLMStep(BaseModel):
             }
             if response.usage is not None:
                 update_payload["usage"] = response.usage
+            record_usage(response.usage)
             span.update(**update_payload)
 
         for item in response_items(

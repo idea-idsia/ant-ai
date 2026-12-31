@@ -84,6 +84,32 @@ When a hook asks for a retry, its critique is sent as a user message, so a templ
 
 With [`HistoryCompressionHook`][ant_ai.hooks.builtins.history_compression.HistoryCompressionHook] and `max_token_ratio`, set `count_reasoning=True` too, so the reasoning counts towards the threshold.
 
+## Running an agent
+
+[`run()`][ant_ai.agent.base.BaseAgent.run] takes the user's message, a list of messages or a `State`, and returns a [`RunResult`][ant_ai.agent.run.RunResult]. [`run_sync()`][ant_ai.agent.base.BaseAgent.run_sync] does the same in code that is not async.
+
+```python
+result = await agent.run("Write a hello-world function.")
+
+result.output  # the text of the answer
+result.usage  # tokens of the whole run
+result = await agent.run("Now add a test.", state=result.state)  # same conversation
+```
+
+With `response_schema`, a Pydantic model, `result.output` is an instance of it.
+
+A run can also end without an answer, and then reading `result.output` raises [`NoAnswerError`][ant_ai.core.exceptions.NoAnswerError]. `result.stop_reason` tells why the run ended:
+
+| `stop_reason`   | Meaning                                                                                                                 |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `"answer"`      | The agent answered.                                                                                                     |
+| `"max_steps"`   | It used all its `max_steps`, 10 by default.                                                                             |
+| `"needs_input"` | A tool [asked the user something](#asking-the-user-for-input): `result.question`. Run again with the reply and `state`. |
+
+`result.usage` counts every model call of the run, including those of its [subagents](#agents-as-tools-subagents), of `HistoryCompressionHook` and of `LLMGuardrailHook`. Agents called over A2A are not counted. It is `None` if the model does not report its usage.
+
+[`ainvoke()`][ant_ai.agent.base.BaseAgent.ainvoke] and [`invoke()`][ant_ai.agent.base.BaseAgent.invoke] take a `State`, to which they add the messages of the run, and return only the text of the answer. They raise `NoAnswerError` if there is none. To follow a run while it works, see [Streaming a response](#streaming-a-response).
+
 ## Defining tools
 
 ### Function decorator
@@ -357,6 +383,15 @@ async for event in agent.stream(state, ctx=ctx):
         # then call agent.stream(state, ctx=ctx) again
 ```
 
+With `run()`, the question is in `result.question`:
+
+```python
+result = await agent.run("ship it to prod", ctx=ctx)
+if result.stop_reason == "needs_input":
+    reply = input(result.question)
+    result = await agent.run(reply, state=result.state, ctx=ctx)
+```
+
 Over A2A the task stays `input-required`; the caller continues it by sending the answer with the task's `task_id`, as A2A specifies, and the agent resumes with the task's history and the earlier turns of its conversation.
 
 Use a clarification when the run genuinely cannot proceed without the answer. If the tool just needs to *tell* the user something and let the model carry on — a precondition it can't satisfy, say — raise a [`ToolError`](#reporting-failures) instead: the model sees the message, does what it can, and relays it in its answer.
@@ -427,7 +462,7 @@ async for event in agent.stream(state, ctx=ctx):
     ...
 ```
 
-The same works for `ainvoke` and for a [`Workflow`](#adding-a-workflow).
+The same works for `ainvoke` and for a [`Workflow`](#adding-a-workflow). With `run`, pass `result.state` instead.
 
 ## Adding a Workflow
 

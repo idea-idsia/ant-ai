@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from ant_ai.observer import obs
+from ant_ai.steps.usage import record_usage
 
 if TYPE_CHECKING:
     from contextlib import AbstractAsyncContextManager
@@ -33,7 +34,7 @@ def generation_span(
 
 
 def record_response(span: Any, response: ChatLLMResponse) -> None:
-    """Record a whole `response` on its generation span."""
+    """Record a whole `response` on its generation span, and its usage on the run."""
     tool_calls = response.tool_calls or []
     fields: dict[str, Any] = {
         "output": response.message.content or "",
@@ -45,6 +46,7 @@ def record_response(span: Any, response: ChatLLMResponse) -> None:
         fields["model"] = model
     if response.usage is not None:
         fields["usage"] = response.usage
+    record_usage(response.usage)
     span.update(**fields)
 
 

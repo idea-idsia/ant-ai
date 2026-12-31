@@ -1,9 +1,8 @@
 from __future__ import annotations
 
-import asyncio
 from abc import abstractmethod
 from contextlib import aclosing
-from typing import TYPE_CHECKING, Annotated, Any, cast
+from typing import TYPE_CHECKING, Annotated, Any, cast, overload
 
 from pydantic import (
     ConfigDict,
@@ -16,21 +15,24 @@ from pydantic import (
 
 from ant_ai.agent.agent_tool import agent_as_tool
 from ant_ai.agent.extensions import AgentExtensions
+from ant_ai.agent.run import RunResult, run_state
 from ant_ai.agent.skill_support import AgentSkills
-from ant_ai.agent.turn import final_answer, stream_turn
+from ant_ai.agent.turn import run_blocking, run_end, stream_turn
+from ant_ai.core.exceptions import NoAnswerError
 from ant_ai.llm.protocol import ChatLLM
+from ant_ai.steps.usage import count_usage
 from ant_ai.tools.registry import ToolRegistry
 from ant_ai.tools.tool import Tool
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator
+    from collections.abc import AsyncGenerator, Sequence
     from pathlib import Path
 
     from pydantic import BaseModel
 
     from ant_ai.agent.loop.loop import BaseAgentLoop
     from ant_ai.core.events import BaseEvent
-    from ant_ai.core.message import Message
+    from ant_ai.core.message import BaseMessage, Message
     from ant_ai.core.types import InvocationContext, State
 
 
@@ -194,6 +196,135 @@ class BaseAgent(AgentSkills, AgentExtensions):
             async for event in events:
                 yield event
 
+    @overload
+    async def run(
+        self,
+        prompt: str | Sequence[BaseMessage] | State,
+        *,
+        state: State | None = None,
+        max_steps: int = 10,
+        ctx: InvocationContext | None = None,
+        response_schema: None = None,
+    ) -> RunResult[str]: ...
+
+    @overload
+    async def run[T: BaseModel](
+        self,
+        prompt: str | Sequence[BaseMessage] | State,
+        *,
+        state: State | None = None,
+        max_steps: int = 10,
+        ctx: InvocationContext | None = None,
+        response_schema: type[T],
+    ) -> RunResult[T]: ...
+
+    async def run(
+        self,
+        prompt: str | Sequence[BaseMessage] | State,
+        *,
+        state: State | None = None,
+        max_steps: int = 10,
+        ctx: InvocationContext | None = None,
+        response_schema: type[BaseModel] | None = None,
+    ) -> RunResult[Any]:
+        """
+        Run the agent on `prompt` and return its answer with how the run went.
+
+        Example:
+
+            result = await agent.run("What's the weather in Lugano?")
+            print(result.output, result.usage)
+            result = await agent.run("And tomorrow?", state=result.state)
+
+        Args:
+            prompt: The user's message, a list of messages, or a whole `State`.
+                It is not changed: the conversation goes on in `result.state`.
+            state: An earlier conversation to add `prompt` to, such as the
+                `state` of the last result.
+            max_steps: Maximum number of loop steps before stopping.
+            ctx: Invocation context for the current run.
+            response_schema: Schema of the answer: `result.output` is then an
+                instance of it instead of text.
+
+        Returns:
+            The result, also when the run ended without an answer: see its
+            `stop_reason`.
+
+        Raises:
+            pydantic.ValidationError: If the answer does not match `response_schema`.
+        """
+        current: State = run_state(prompt, state)
+        with count_usage() as counter:
+            stop_reason, text = await run_end(
+                self.stream(
+                    current,
+                    max_steps=max_steps,
+                    ctx=ctx,
+                    response_schema=response_schema,
+                )
+            )
+        output: Any = None
+        if stop_reason == "answer":
+            output = (
+                response_schema.model_validate_json(text) if response_schema else text
+            )
+        return RunResult(
+            stop_reason=stop_reason,
+            state=current,
+            usage=counter.total,
+            question=text if stop_reason == "needs_input" else None,
+            _output=output,
+        )
+
+    @overload
+    def run_sync(
+        self,
+        prompt: str | Sequence[BaseMessage] | State,
+        *,
+        state: State | None = None,
+        max_steps: int = 10,
+        ctx: InvocationContext | None = None,
+        response_schema: None = None,
+    ) -> RunResult[str]: ...
+
+    @overload
+    def run_sync[T: BaseModel](
+        self,
+        prompt: str | Sequence[BaseMessage] | State,
+        *,
+        state: State | None = None,
+        max_steps: int = 10,
+        ctx: InvocationContext | None = None,
+        response_schema: type[T],
+    ) -> RunResult[T]: ...
+
+    def run_sync(
+        self,
+        prompt: str | Sequence[BaseMessage] | State,
+        *,
+        state: State | None = None,
+        max_steps: int = 10,
+        ctx: InvocationContext | None = None,
+        response_schema: type[BaseModel] | None = None,
+    ) -> RunResult[Any]:
+        """
+        Run the agent as `run()` does, from code that is not async.
+
+        Raises:
+            RuntimeError: If called from a thread with an active event loop.
+        """
+        return run_blocking(
+            lambda: self.run(
+                prompt,
+                state=state,
+                max_steps=max_steps,
+                ctx=ctx,
+                response_schema=response_schema,
+            ),
+            "run_sync() cannot be called while an event loop is already running. "
+            "Use `await run(...)` instead.",
+        )
+
     async def ainvoke(
         self,
         state: State,
@@ -223,8 +354,12 @@ class BaseAgent(AgentSkills, AgentExtensions):
 
         Returns:
             The content of the `FinalAnswerEvent`.
+
+        Raises:
+            NoAnswerError: If the run used all its steps, or a tool asked the
+                user something.
         """
-        return await final_answer(
+        stop_reason, text = await run_end(
             self.stream(
                 state,
                 max_steps=max_steps,
@@ -232,6 +367,9 @@ class BaseAgent(AgentSkills, AgentExtensions):
                 response_schema=response_schema,
             )
         )
+        if stop_reason != "answer":
+            raise NoAnswerError(stop_reason, text or None)
+        return text
 
     def invoke(
         self,
@@ -264,24 +402,20 @@ class BaseAgent(AgentSkills, AgentExtensions):
             The content of the `FinalAnswerEvent`.
 
         Raises:
+            NoAnswerError: If the run used all its steps, or a tool asked the
+                user something.
             RuntimeError: If called from a thread with an active event loop.
         """
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            return asyncio.run(
-                self.ainvoke(
-                    state,
-                    max_steps=max_steps,
-                    ctx=ctx,
-                    response_schema=response_schema,
-                )
-            )
-        else:
-            raise RuntimeError(
-                "invoke() cannot be called while an event loop is already running. "
-                "Use `await ainvoke(...)` instead."
-            )
+        return run_blocking(
+            lambda: self.ainvoke(
+                state,
+                max_steps=max_steps,
+                ctx=ctx,
+                response_schema=response_schema,
+            ),
+            "invoke() cannot be called while an event loop is already running. "
+            "Use `await ainvoke(...)` instead.",
+        )
 
     def as_tool(
         self,

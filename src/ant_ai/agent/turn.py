@@ -1,18 +1,24 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import asyncio
+from typing import TYPE_CHECKING, Any
 
-from ant_ai.core.events import FinalAnswerEvent
+from ant_ai.core.events import (
+    ClarificationNeededEvent,
+    FinalAnswerEvent,
+    MaxStepsReachedEvent,
+)
 from ant_ai.observer import obs
 from ant_ai.steps.tracing import agent_span
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, AsyncIterator
+    from collections.abc import AsyncGenerator, AsyncIterator, Callable, Coroutine
 
     from pydantic import BaseModel
 
     from ant_ai.agent.loop.loop import BaseAgentLoop
     from ant_ai.core.events import BaseEvent
+    from ant_ai.core.result import StopReason
     from ant_ai.core.types import InvocationContext, State
     from ant_ai.hooks.layer import HookLayer
 
@@ -50,10 +56,28 @@ async def stream_turn(
                 await hooks.run_after_agent(state, ctx)
 
 
-async def final_answer(events: AsyncIterator[BaseEvent]) -> str:
-    """The content of the last `FinalAnswerEvent` of `events`, or ""."""
-    final = ""
+async def run_end(events: AsyncIterator[BaseEvent]) -> tuple[StopReason, str]:
+    """Why the run of `events` ended, and its answer or, if it needs input, its question."""
+    end: tuple[StopReason, str] | None = None
+    questions: list[str] = []
     async for event in events:
         if isinstance(event, FinalAnswerEvent):
-            final = event.content
-    return final
+            end = ("answer", event.content)
+        elif isinstance(event, MaxStepsReachedEvent):
+            end = ("max_steps", "")
+        elif isinstance(event, ClarificationNeededEvent):
+            # Several tools of one step can each ask something.
+            questions.append(event.content)
+            end = ("needs_input", "\n".join(questions))
+    if end is None:
+        raise RuntimeError("The agent ended without an answer.")
+    return end
+
+
+def run_blocking[R](call: Callable[[], Coroutine[Any, Any, R]], error: str) -> R:
+    """Run `call` to its end; raise `error` if an event loop is already running."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(call())
+    raise RuntimeError(error)
