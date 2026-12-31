@@ -22,7 +22,7 @@ if TYPE_CHECKING:
     from pydantic import BaseModel
 
     from ant_ai.core.events import BaseEvent
-    from ant_ai.core.types import InvocationContext, State
+    from ant_ai.core.types import ContextUsage, InvocationContext, State
     from ant_ai.tools.registry import ToolRegistry
 
 
@@ -121,6 +121,7 @@ class ReActLoop(BaseAgentLoop):
     ) -> AsyncIterator[BaseEvent]:
         await self.hooks.run_before_model(state, ctx)
         step_to_run: LLMStep = self._step_for(plan, turn.loop_step)
+        usage: ContextUsage | None = state.context_usage
 
         # Whenever coerce_schema is set, any final response this iteration
         # produces goes through _make_final_answer -> _coerce_to_schema,
@@ -133,6 +134,9 @@ class ReActLoop(BaseAgentLoop):
             step_to_run, state, ctx, turn, allow_streaming=plan.coerce_schema is None
         ):
             yield event
+        if step_to_run is not plan.active_step and usage is not None:
+            # The forced final step sends no tools: its usage leaves them out.
+            state.context_usage = usage
 
         llm_result, output = turn.reply()
         match self._classify_llm_result(llm_result):

@@ -34,6 +34,10 @@ async def stream_turn(
     response_schema: type[BaseModel] | None,
 ) -> AsyncGenerator[BaseEvent]:
     """Run one agent turn through `loop` between the agent-level hooks."""
+    usage = state.context_usage
+    if usage is not None and usage.agent != loop.agent_key:
+        # Its system prompt and tools are not those of this agent.
+        state.context_usage = None
     with obs.bind(
         session_id=ctx.session_id if ctx else "",
         agent_name=agent_name,

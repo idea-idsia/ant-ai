@@ -18,7 +18,7 @@ from ant_ai.observer import CompositeSink, ObservabilitySink, obs
 from ant_ai.skills import AgentSkill
 from ant_ai.tools import Tool, ToolError, ToolRegistry
 from ant_ai.tools.tool import tool
-from ant_ai.workflow import BaseAction, Workflow
+from ant_ai.workflow import Workflow
 
 __all__ = [
     # agent
@@ -51,7 +51,6 @@ __all__ = [
     "ToolRegistry",
     # workflow
     "Workflow",
-    "BaseAction",
     # skills
     "AgentSkill",
 ]

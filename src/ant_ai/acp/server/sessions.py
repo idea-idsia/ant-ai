@@ -20,12 +20,14 @@ from acp.schema import (
 )
 from loguru import logger
 
-from ant_ai.tools.tool import MCPStdioServer, mcp_tools_from_url
+# Not its MCP names: importing one imports `mcp`, which most sessions do not need.
+import ant_ai.tools
 
 if TYPE_CHECKING:
     from ant_ai.agent.base import BaseAgent
     from ant_ai.core.message import BaseMessage
-    from ant_ai.tools.tool import Tool
+    from ant_ai.core.types import ContextUsage
+    from ant_ai.tools import MCPStdioServer, Tool
 
 McpServer = HttpMcpServer | SseMcpServer | AcpMcpServer | McpServerStdio
 McpServers = list[McpServer] | None
@@ -50,12 +52,14 @@ async def _server_tools(
     srv: McpServer, cwd: str, started: list[MCPStdioServer]
 ) -> list[Tool]:
     if isinstance(srv, SseMcpServer):
-        return await mcp_tools_from_url(srv.url, headers=_headers(srv), transport="sse")
+        return await ant_ai.tools.mcp_tools_from_url(
+            srv.url, headers=_headers(srv), transport="sse"
+        )
     if isinstance(srv, HttpMcpServer):
-        return await mcp_tools_from_url(srv.url, headers=_headers(srv))
+        return await ant_ai.tools.mcp_tools_from_url(srv.url, headers=_headers(srv))
     if isinstance(srv, McpServerStdio):
         env: dict[str, str] = {e.name: e.value for e in srv.env or []}
-        server = MCPStdioServer(srv.command, srv.args, env=env, cwd=cwd)
+        server = ant_ai.tools.MCPStdioServer(srv.command, srv.args, env=env, cwd=cwd)
         started.append(server)
         return await server.open()
     # MCP over ACP is not advertised in `mcp_capabilities`.
@@ -114,6 +118,8 @@ class ACPSessions:
     def __init__(self, agent: BaseAgent) -> None:
         self.base_agent: BaseAgent = agent
         self.histories: dict[str, list[BaseMessage]] = {}
+        # The tokens the model reported for a session's history.
+        self.usages: dict[str, ContextUsage] = {}
         # The agent a session runs: its own agent extended with its MCP tools.
         self.agents: dict[str, BaseAgent] = {}
         # Agents a session was given with `set_agent`, without MCP tools.
@@ -231,12 +237,15 @@ class ACPSessions:
             stdio,
             own_agent=self.own_agents.get(session_id),
         )
+        if session_id in self.usages:
+            self.usages[new_id] = self.usages[session_id]
         self.permissions[new_id] = dict(self.permissions.get(session_id, {}))
         return ForkSessionResponse(session_id=new_id)
 
     async def drop(self, session_id: str) -> None:
         await self._release(self.stdio.pop(session_id, []))
         self.histories.pop(session_id, None)
+        self.usages.pop(session_id, None)
         self.agents.pop(session_id, None)
         self.own_agents.pop(session_id, None)
         self.mcp_tools.pop(session_id, None)

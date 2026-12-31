@@ -6,7 +6,7 @@ from typing import Annotated
 
 from fastapi import FastAPI
 from loguru import logger
-from pydantic import BaseModel, ConfigDict, Field, SkipValidation
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, SkipValidation
 from starlette.applications import Starlette
 from starlette.routing import WebSocketRoute
 from starlette.websockets import WebSocket
@@ -16,19 +16,25 @@ from ant_ai.acp.server.commands import ACPCommand
 from ant_ai.agent.base import BaseAgent
 from ant_ai.core.serving import run_uvicorn
 from ant_ai.core.types import InvocationContext
-from ant_ai.workflow.workflow import Workflow
+from ant_ai.workflow.workflow import Workflow, workflow_or_default
 
 
 def build_acp_ws_route(
     agent: BaseAgent,
-    workflow: Workflow,
+    workflow: Workflow | None = None,
     *,
     commands: list[ACPCommand] | None = None,
     context_class: type[InvocationContext] = InvocationContext,
 ) -> WebSocketRoute:
-    """Return a Starlette WebSocketRoute that bridges ACP over WebSocket at ``/acp/ws``."""
+    """Return a Starlette WebSocketRoute that bridges ACP over WebSocket at ``/acp/ws``.
+
+    Without a workflow, each prompt runs the agent once (see `Workflow.of_agent`).
+    """
     adapter = ACPAdapter(
-        agent, workflow, commands=commands, context_class=context_class
+        agent,
+        workflow_or_default(workflow),
+        commands=commands,
+        context_class=context_class,
     )
 
     async def _handle_ws(websocket: WebSocket) -> None:
@@ -108,8 +114,8 @@ class ACPServer(BaseModel):
     ```python
         from starlette.applications import Starlette
 
-        a2a = A2AServer(agent=agent, workflow=wf, agent_card=card)
-        acp = ACPServer(agent=agent, workflow=wf)
+        a2a = A2AServer(agent=agent, agent_card=card)
+        acp = ACPServer(agent=agent)
 
         app = Starlette(routes=[*a2a.starlette_app().routes, *acp.starlette_app().routes])
         # A2A: POST /  and GET /.well-known/agent-card.json
@@ -118,7 +124,15 @@ class ACPServer(BaseModel):
     """
 
     agent: Annotated[BaseAgent, SkipValidation]
-    workflow: Annotated[Workflow, SkipValidation]
+    workflow: Annotated[
+        Workflow, SkipValidation, BeforeValidator(workflow_or_default)
+    ] = Field(
+        default_factory=Workflow.of_agent,
+        description=(
+            "What runs for each prompt. By default the agent, once; "
+            "`Workflow.of_agent(max_steps=...)` sets its step limit."
+        ),
+    )
     host: str = Field(default="127.0.0.1")
     port: int = Field(default=9001)
     commands: Annotated[list[ACPCommand], SkipValidation] = Field(default_factory=list)

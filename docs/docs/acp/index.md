@@ -6,7 +6,7 @@ title: ACP
 
 The [Agent Client Protocol](https://agentclientprotocol.com/) (ACP) is how code editors talk to agents. Where [A2A](../multi-agent/index.md) connects agents to each other, ACP connects an agent to a person's editor — Zed, VSCode, the Gemini CLI, or any other ACP client.
 
-[`ACPServer`][ant_ai.acp.server.server.ACPServer] serves an [`Agent`][ant_ai.agent.agent.Agent] and its [`Workflow`][ant_ai.workflow.workflow.Workflow] over the protocol. The agent itself needs no changes: the workflow that answers `agent.stream()` also answers a prompt typed in the editor.
+[`ACPServer`][ant_ai.acp.server.server.ACPServer] serves an [`Agent`][ant_ai.agent.agent.Agent] over the protocol. The agent itself needs no changes: each prompt typed in the editor runs it once, or runs the [`Workflow`][ant_ai.workflow.workflow.Workflow] you pass.
 
 When models report token counts, ACP prompt responses include the accumulated input, output, and total tokens for that turn. Calls made by sub-agents, answers discarded by a hook, and the extra call that repairs a structured answer are not included.
 
@@ -26,7 +26,7 @@ Most editors spawn the agent as a subprocess and talk to it over stdin/stdout:
 ```python
 from ant_ai.acp import ACPServer
 
-server = ACPServer(agent=agent, workflow=workflow)
+server = ACPServer(agent=agent)
 server.serve_stdio()
 ```
 
@@ -43,6 +43,8 @@ The editor is then pointed at the script that calls it:
 In this mode stdout _is_ the protocol channel, so never `print()` from a tool or handler — `loguru` writes to stderr and is safe.
 
 To keep the agent on a remote machine instead, `server.serve()` exposes it at `ws://host:port/acp/ws`. `starlette_app()` and `fastapi_app()` return the ASGI application, whose routes sit on paths disjoint from A2A's — so one process can serve both protocols.
+
+Pass `workflow=` to run a [workflow](../single-agent/index.md#adding-a-workflow) for each prompt, or to change the agent's [step limit](../single-agent/index.md#serving-an-agent-without-a-workflow).
 
 ## What the editor sees
 
@@ -79,7 +81,6 @@ from ant_ai.acp import ACPCommand
 
 ACPServer(
     agent=agent,
-    workflow=workflow,
     commands=[
         ACPCommand(
             name="plan",

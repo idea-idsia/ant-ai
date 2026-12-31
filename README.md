@@ -132,12 +132,8 @@ A `Colony` wires agents together over A2A: each one runs as its own ASGI service
 from ant_ai.a2a import Colony
 
 colony = Colony()
-colony.agent(
-    "codegen", agent=codegen_agent, workflow=codegen_workflow, card=codegen_card
-)
-colony.agent(
-    "testgen", agent=testgen_agent, workflow=testgen_workflow, card=testgen_card
-)
+colony.agent("codegen", agent=codegen_agent, card=codegen_card)
+colony.agent("testgen", agent=testgen_agent, card=testgen_card)
 
 colony.collab("codegen", "testgen")  # codegen can now call testgen as a tool
 
@@ -153,7 +149,7 @@ from ant_ai.acp import ACP_ALL_TOOLS, ACPServer
 
 agent = Agent(..., tools=[*ACP_ALL_TOOLS])  # read files, run terminals, push plans
 
-ACPServer(agent=agent, workflow=workflow).serve_stdio()
+ACPServer(agent=agent).serve_stdio()
 ```
 
 ## Documentation

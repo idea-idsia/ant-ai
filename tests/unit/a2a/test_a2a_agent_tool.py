@@ -332,14 +332,7 @@ class _TenantContext(InvocationContext):
     [
         (
             True,
-            _TenantContext(
-                session_id="s1",
-                user_id="u-1",
-                tenant="acme",
-                tags=["x"],
-                llm_settings={"temperature": 0},
-                workflow_settings={"max_steps": 3},
-            ),
+            _TenantContext(session_id="s1", user_id="u-1", tenant="acme", tags=["x"]),
             {"user_id": "u-1", "tenant": "acme", "tags": ["x"]},
         ),
         (

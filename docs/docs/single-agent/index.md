@@ -82,7 +82,7 @@ llm.default_params = {
 
 When a hook asks for a retry, its critique is sent as a user message, so a template that keeps reasoning only since the last user message drops that of the rejected reply and of the steps before it. Set `preserve_thinking` to keep it, where the template has it.
 
-With [`HistoryCompressionHook`][ant_ai.hooks.builtins.history_compression.HistoryCompressionHook] and `max_token_ratio`, set `count_reasoning=True` too, so the reasoning counts towards the threshold.
+[`HistoryCompressionHook`][ant_ai.hooks.builtins.history_compression.HistoryCompressionHook] counts the reasoning towards `max_token_ratio` when the agent's LLM sends it back.
 
 ## Running an agent
 
@@ -273,7 +273,7 @@ agent = Agent(..., tools=tools)
 
 Tools are named `remote_<tool>`. Characters that LLM providers do not accept in a tool name become `_`.
 
-A server that runs locally over stdio is started with [`MCPStdioServer`][ant_ai.tools.tool.MCPStdioServer]. The process keeps running, and keeps its state, until you close it:
+A server that runs locally over stdio is started with [`MCPStdioServer`][ant_ai.tools.mcp_tools.MCPStdioServer]. The process keeps running, and keeps its state, until you close it:
 
 ```python
 from ant_ai.tools import MCPStdioServer
@@ -367,16 +367,14 @@ def whoami(ctx: MyContext) -> str:
     return f"{ctx.user_id} @ {ctx.tenant}"
 
 
-server = A2AServer(
-    agent=agent, workflow=workflow, agent_card=card, context_class=MyContext
-)
+server = A2AServer(agent=agent, agent_card=card, context_class=MyContext)
 ```
 
 Two hooks control how the subclass behaves:
 
 - `from_metadata(session_id=..., metadata=...)` builds the context from the request metadata (the A2A message `metadata`, i.e. `request_metadata` on [`A2AClient.send_message`][ant_ai.a2a.client.client.A2AClient.send_message]). Fields are filled **by name** — a `tenant` key fills `tenant` — and unknown keys are ignored. Override it to map a different wire shape onto your fields.
 - `trace_attributes()` returns the fields bound to the run's trace and sent with `workflow.start`. The default is `session_id` and `user_id`. Extend it to surface your own — and keep secrets out, since these reach whatever observability backend is configured.
-- `outbound_metadata()` is what the context forwards when an agent calls *another* agent through [`A2AAgentTool`][ant_ai.a2a.client.tool.A2AAgentTool] — every set field except `session_id` (it travels as the A2A `context_id`) and the per-callee `llm_settings`/`workflow_settings`. Whether a remote agent *receives* it is decided per agent by `A2AConfig.trusted`: a trusted agent gets the trace context and this metadata; mark third-party agents `trusted=False` and they get the message and the session id only. The callee's `from_metadata` rebuilds it.
+- `outbound_metadata()` is what the context forwards when an agent calls *another* agent through [`A2AAgentTool`][ant_ai.a2a.client.tool.A2AAgentTool] — every set field except `session_id` (it travels as the A2A `context_id`). Whether a remote agent *receives* it is decided per agent by `A2AConfig.trusted`: a trusted agent gets the trace context and this metadata; mark third-party agents `trusted=False` and they get the message and the session id only. The callee's `from_metadata` rebuilds it.
 
 When calling the agent directly, construct the subclass yourself: `agent.ainvoke(..., ctx=MyContext(session_id="s1", tenant="acme"))`.
 
@@ -495,6 +493,41 @@ async for event in agent.stream(state, ctx=ctx):
 
 The same works for `ainvoke` and for a [`Workflow`](#adding-a-workflow). With `run`, pass `result.state` instead.
 
+### Keeping a long conversation small
+
+To keep a long conversation within the model's context window, add a [`HistoryCompressionHook`][ant_ai.hooks.builtins.history_compression.HistoryCompressionHook], which replaces the older messages with a summary:
+
+```python
+llm = OpenAIChat("my-model", context_window=128_000)
+hook = HistoryCompressionHook(llm=llm, max_token_ratio=0.75)
+agent = Agent(system_prompt="...", llm=llm, hooks=[hook])
+```
+
+It goes by the tokens the model reported for its last call, which include the system prompt and the tools, and estimates only what the model has not received yet, such as new tool results. The window is that of the agent's `llm`, which `LiteLLMChat` knows for many models, unless you set `context_window` on the hook. It compresses earlier when the LLM's `default_params` set a `max_tokens` that would not fit, or when the hook's `llm` has a smaller window than the agent's. Over A2A, each turn starts from an estimate of the whole conversation until its first model call.
+
+Tool results take most of the context of a long run, and the model rarely needs the old ones again. [`ToolResultClearingHook`][ant_ai.hooks.builtins.tool_result_clearing.ToolResultClearingHook] replaces their content with a short note in what the model receives; the `State` keeps the full results. It costs no model call and loses less than a summary, and the two work together:
+
+```python
+from ant_ai.hooks.builtins import HistoryCompressionHook, ToolResultClearingHook
+
+agent = Agent(
+    ...,
+    hooks=[
+        ToolResultClearingHook(
+            min_tokens=20_000,  # clear when the old results reach this size
+            keep_last=4,  # the most recent results stay
+            # and so do all those of these tools; a method `read` of a class `Docs` is "Docs_read"
+            keep_tools={"read_guidelines", "Docs_read"},
+        ),
+        HistoryCompressionHook(llm=llm, max_token_ratio=0.75, context_window=128_000),
+    ],
+)
+```
+
+Old results are cleared together each time those not cleared yet reach `min_tokens`, not one at every call, so the provider's prompt cache stays valid in between. A higher `min_tokens` clears less often. The results of the last tool calls are always sent in full, even when they are more than `keep_last`.
+
+Cleared results no longer count towards `max_token_ratio`, so summaries come later or not at all, and a summary does not include them: list the tools whose results must not be lost in `keep_tools`. Leave room between `min_tokens` and that threshold (96,000 tokens above) for the rest of the input, or the summary comes before any result is cleared. With `max_messages`, clearing postpones nothing.
+
 ## Adding a Workflow
 
 A [`Workflow`][ant_ai.workflow.workflow.Workflow] is a directed graph of _nodes_. Each node is an async generator that receives the agent, the current [`State`][ant_ai.core.types.State], and an [`InvocationContext`][ant_ai.core.types.InvocationContext], and yields events plus an updated state.
@@ -573,6 +606,14 @@ final_state = await workflow.ainvoke(agent, ctx=ctx, state=initial_state)
 state = State()
 state.add_message(Message(role="user", content="..."))
 state.artefacts.append({"generated_code": "def foo(): ..."})
+```
+
+### Serving an agent without a workflow
+
+`A2AServer`, `ACPServer` and `colony.agent()` take a workflow, but do not need one: by default they run the agent once per request, with the default step limit of `agent.stream()`. To change the limit, pass that one-node workflow yourself:
+
+```python
+server = ACPServer(agent=agent, workflow=Workflow.of_agent(max_steps=30))
 ```
 
 ## Full example

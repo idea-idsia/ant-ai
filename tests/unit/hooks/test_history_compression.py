@@ -51,17 +51,16 @@ async def compress(messages: list[BaseMessage], **options) -> tuple[State, Scrip
     return state, llm
 
 
-@pytest.mark.parametrize(
-    ("options", "error"),
-    [
-        ({}, "max_messages or max_token_ratio"),
-        ({"max_token_ratio": 0.75}, "context_window"),
-    ],
-    ids=["no-threshold", "ratio-without-window"],
-)
-def test_requires_a_usable_threshold(options, error):
-    with pytest.raises(ValidationError, match=error):
-        HistoryCompressionHook(llm=ScriptedLLM(), **options)
+def test_requires_a_threshold():
+    with pytest.raises(ValidationError, match="max_messages or max_token_ratio"):
+        HistoryCompressionHook(llm=ScriptedLLM())
+
+
+async def test_a_ratio_without_a_window_is_refused_outside_an_agent_too():
+    with pytest.raises(
+        ValueError, match="set context_window on the hook or on the LLM"
+    ):
+        await compress([u("m1"), u("m2")], max_token_ratio=0.5, keep_last=1)
 
 
 @pytest.mark.parametrize(

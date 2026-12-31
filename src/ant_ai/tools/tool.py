@@ -6,19 +6,10 @@ import inspect
 import json
 import re
 import typing
-from collections.abc import AsyncGenerator, Awaitable, Callable
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
-from functools import partial
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast, overload
 
-import mcp
-from loguru import logger
-from mcp import ClientSession as MCPClientSession
-from mcp.client.sse import sse_client
-from mcp.client.stdio import StdioServerParameters, stdio_client
-from mcp.client.streamable_http import streamable_http_client
-from mcp.shared._httpx_utils import create_mcp_http_client
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -105,23 +96,6 @@ def to_tool_name(text: str) -> str:
     if len(name) <= 64:
         return name
     return f"{name[:55]}_{hashlib.sha256(text.encode()).hexdigest()[:8]}"
-
-
-def _block_text(block: mcp.types.ContentBlock) -> str:
-    """The text of an MCP content block, or a note of what it was if it has none."""
-    match block:
-        case mcp.types.TextContent():
-            return block.text
-        case mcp.types.EmbeddedResource(
-            resource=mcp.types.TextResourceContents(text=text)
-        ):
-            return text
-        case mcp.types.EmbeddedResource():
-            return f"[resource left out: {block.resource.uri}]"
-        case mcp.types.ResourceLink():
-            return f"[resource: {block.name} {block.uri}]"
-        case _:
-            return f"[{block.type} left out: {block.mime_type}]"
 
 
 def _is_public_callable(name: str, value: Any) -> bool:
@@ -495,45 +469,6 @@ class Tool(BaseModel):
         inst._wants_ctx = "ctx" in inspect.signature(func).parameters
         return inst
 
-    @classmethod
-    def _from_mcp_descriptor(
-        cls,
-        *,
-        connect: Callable[[], AbstractAsyncContextManager[MCPClientSession]],
-        mcp_tool: Any,
-        namespace: str | None = None,
-        unwrap_result: bool = True,
-    ) -> Tool:
-        full_name: str = to_tool_name(
-            f"{namespace}_{mcp_tool.name}" if namespace else mcp_tool.name
-        )
-        params: dict = dict(mcp_tool.input_schema or {})
-        params.setdefault("type", "object")
-
-        async def _call_mcp(**kwargs: Any) -> Any:
-            async with connect() as session:
-                result: mcp.types.CallToolResult = await session.call_tool(
-                    mcp_tool.name, arguments=kwargs
-                )
-
-            if not unwrap_result:
-                return result
-
-            text: str = "\n".join(_block_text(b) for b in result.content)
-            if result.is_error:
-                raise ToolError(text or f"MCP tool '{mcp_tool.name}' failed")
-
-            if result.structured_content not in (None, {}):
-                return result.structured_content
-
-            return text
-
-        inst = cls(
-            name=full_name, description=mcp_tool.description or "", parameters=params
-        )
-        inst._func = _call_mcp
-        return inst
-
     def _expand_namespace(self) -> list[Tool]:
         """
         For a namespace Tool (class-based), build a list of
@@ -656,156 +591,3 @@ def tool(
         return decorator(_func)
 
     return decorator
-
-
-@asynccontextmanager
-async def _mcp_session(
-    url: str,
-    transport: Literal["http", "sse"],
-    headers: dict[str, str] | None,
-) -> AsyncGenerator[MCPClientSession]:
-    """An initialized MCP session over `transport`, sending `headers` on every request."""
-    if transport == "sse":
-        async with (
-            sse_client(url, headers=headers) as (read, write),
-            MCPClientSession(read, write) as session,
-        ):
-            await session.initialize()
-            yield session
-        return
-    async with (
-        create_mcp_http_client(headers=headers) as http_client,
-        streamable_http_client(url, http_client=http_client) as (read, write, *_),
-        MCPClientSession(read, write) as session,
-    ):
-        await session.initialize()
-        yield session
-
-
-async def mcp_tools_from_url(
-    url: str,
-    *,
-    headers: dict[str, str] | None = None,
-    transport: Literal["http", "sse"] = "http",
-    namespace: str | None = None,
-    unwrap_result: bool = True,
-) -> list[Tool]:
-    """
-    Connect to an MCP server and adapt its tools into `Tool` objects.
-
-    - `url`: MCP server endpoint, e.g. "http://localhost:8000/mcp"
-    - `headers`: Optional HTTP headers (useful for authentication).
-    - `transport`: `"http"` (default, streamable HTTP) or `"sse"` (Server-Sent Events).
-    - `namespace`: optional prefix for tool names, e.g. "weather" for "weather_get_forecast"
-    - `unwrap_result`:
-        * if True: return structuredContent or the text of all content blocks
-        * if False: return the full `CallToolResult`
-
-    Example:
-
-        tools = await mcp_tools_from_url("http://localhost:8000/mcp", namespace="remote")
-        agent = Agent(tools=tools, ...)  # your agent just sees Tool objects
-    """
-    # Each call opens a short-lived connection, so the tools stay self-contained.
-    connect = partial(_mcp_session, url, transport, headers)
-    return await _mcp_tools(connect, namespace, unwrap_result)
-
-
-async def _mcp_tools(
-    connect: Callable[[], AbstractAsyncContextManager[MCPClientSession]],
-    namespace: str | None,
-    unwrap_result: bool,
-) -> list[Tool]:
-    async with connect() as session:
-        tools_resp: mcp.types.ListToolsResult = await session.list_tools()
-    return [
-        Tool._from_mcp_descriptor(
-            connect=connect,
-            mcp_tool=mcp_tool,
-            namespace=namespace,
-            unwrap_result=unwrap_result,
-        )
-        for mcp_tool in tools_resp.tools
-    ]
-
-
-class MCPStdioServer:
-    """An MCP server run as a subprocess and spoken to over its stdin/stdout.
-
-    The process starts with :meth:`open` and keeps running, so the server keeps
-    its state between tool calls, until :meth:`close`. The command is run
-    directly, without a shell.
-
-    Example:
-
-        server = MCPStdioServer("npx", ["-y", "@modelcontextprotocol/server-memory"])
-        tools = await server.open()
-        agent = Agent(tools=tools, ...)
-        ...
-        await server.close()
-    """
-
-    def __init__(
-        self,
-        command: str,
-        args: list[str] | None = None,
-        *,
-        env: dict[str, str] | None = None,
-        cwd: str | None = None,
-    ) -> None:
-        self._params = StdioServerParameters(
-            command=command, args=args or [], env=env, cwd=cwd
-        )
-        self._session: MCPClientSession | None = None
-        self._stop = asyncio.Event()
-        self._task: asyncio.Task[None] | None = None
-
-    async def open(
-        self, *, namespace: str | None = None, unwrap_result: bool = True
-    ) -> list[Tool]:
-        """Start the server and return its tools.
-
-        Raises:
-            OSError: If the command cannot be started.
-        """
-        ready: asyncio.Future[None] = asyncio.get_running_loop().create_future()
-        # The connection is entered and exited in a task of its own: its
-        # transport must be closed by the task that opened it.
-        self._task = asyncio.create_task(self._run(ready))
-        await ready
-        return await _mcp_tools(self._live_session, namespace, unwrap_result)
-
-    async def close(self) -> None:
-        """Stop the server; its tools fail from then on."""
-        if self._task is None:
-            return
-        self._stop.set()
-        try:
-            await self._task
-        except Exception:
-            logger.exception(
-                "mcp: stdio server '{}' did not stop cleanly", self._params.command
-            )
-
-    async def _run(self, ready: asyncio.Future[None]) -> None:
-        try:
-            async with (
-                stdio_client(self._params) as (read, write),
-                MCPClientSession(read, write) as session,
-            ):
-                await session.initialize()
-                self._session = session
-                ready.set_result(None)
-                await self._stop.wait()
-        except Exception as exc:
-            if ready.done():
-                raise
-            ready.set_exception(exc)
-        finally:
-            self._session = None
-
-    @asynccontextmanager
-    async def _live_session(self) -> AsyncGenerator[MCPClientSession]:
-        if self._session is None:
-            raise ToolError(f"MCP server '{self._params.command}' is not running")
-        yield self._session

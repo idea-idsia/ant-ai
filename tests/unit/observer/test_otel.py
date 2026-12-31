@@ -257,7 +257,10 @@ async def test_a_run_after_an_abandoned_stream_starts_its_own_trace(tracer, expo
 
     await abandon()
     gc.collect()
-    await asyncio.sleep(0.01)  # asyncio closes the stream from a task of its own
+    # asyncio closes the stream from tasks of its own, first the agent, then the model call.
+    async with asyncio.timeout(5):
+        while len(exporter.get_finished_spans()) < 2:
+            await asyncio.sleep(0)
     exporter.clear()
     await drain(agent().stream(question(), ctx=CTX))
 

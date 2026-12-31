@@ -22,7 +22,6 @@ from acp.schema import (
     TokenUsageCapabilities,
 )
 
-import ant_ai.acp.server.sessions as sessions_mod
 from ant_ai.acp.server import ACPAdapter
 from ant_ai.acp.server.commands import ACPCommand, ACPCommandContext
 from ant_ai.acp.tools import acp_fs_read_file, request_permission
@@ -42,9 +41,10 @@ from ant_ai.core.message import (
     ToolFunction,
 )
 from ant_ai.core.response import TokenUsage
+from ant_ai.hooks.builtins import HistoryCompressionHook
 from ant_ai.tools.tool import tool
 from ant_ai.workflow.workflow import END, START, Workflow
-from tests.fakes import ScriptedLLM, call
+from tests.fakes import ScriptedLLM, answer, call
 from tests.unit.acp.support import FakeClient, new_session, prompt
 
 
@@ -59,7 +59,7 @@ def _summary(messages: list) -> list[tuple[str, str | None]]:
 @pytest.fixture
 def mcp_loader(monkeypatch) -> AsyncMock:
     loader = AsyncMock(return_value=[])
-    monkeypatch.setattr(sessions_mod, "mcp_tools_from_url", loader)
+    monkeypatch.setattr("ant_ai.tools.mcp_tools_from_url", loader)
     return loader
 
 
@@ -730,7 +730,7 @@ def stdio_servers(monkeypatch) -> list[FakeStdioServer]:
         started.append(FakeStdioServer(*args, **kwargs))
         return started[-1]
 
-    monkeypatch.setattr(sessions_mod, "MCPStdioServer", spawn)
+    monkeypatch.setattr("ant_ai.tools.MCPStdioServer", spawn)
     return started
 
 
@@ -896,6 +896,96 @@ async def test_mcp_tools_are_offered_to_the_model_in_that_session_only(
     assert llm.requests[0].tool_names == session_tools
     assert llm.requests[1].contents[-1] == "mcp ok"
     assert llm.requests[2].tool_names == sorted(set(session_tools) - {"mcp_tool"})
+
+
+# --- context usage ----------------------------------------------------------
+
+
+def _reported(reply, tokens: int):
+    reply = answer(reply) if isinstance(reply, str) else reply
+    usage = TokenUsage(input_tokens=tokens, output_tokens=1)
+    return reply.model_copy(update={"usage": usage})
+
+
+def _compressing_adapter(*replies, **options) -> tuple[ACPAdapter, ScriptedLLM]:
+    """An adapter whose agent compresses from 500 tokens, and its summariser."""
+    summariser = ScriptedLLM(respond=lambda _: "SUMMARY")
+    hook = HistoryCompressionHook(
+        llm=summariser, max_token_ratio=0.5, context_window=1_000, keep_last=1
+    )
+    agent = Agent(
+        name="a",
+        system_prompt="s",
+        llm=ScriptedLLM(*replies),
+        tools=[base_tool],
+        hooks=[hook],
+    )
+    adapter = ACPAdapter(agent=agent, workflow=_agent_workflow(), **options)
+    adapter.on_connect(FakeClient())
+    return adapter, summariser
+
+
+@pytest.mark.parametrize("fork", [False, True])
+@pytest.mark.parametrize(
+    "turn",
+    [
+        [_reported("a", 600)],
+        [_reported(call("base_tool", {"x": "1"}), 100), _reported("a", 600)],
+    ],
+    ids=["answer", "tool-call"],
+)
+async def test_the_reported_tokens_of_a_session_reach_its_next_turn(
+    mcp_loader, turn, fork
+):
+    adapter, summariser = _compressing_adapter(*turn, "b", "c")
+    sid = await new_session(adapter)
+    other = await new_session(adapter)
+    await prompt(adapter, sid, "q" * 400)
+
+    await prompt(adapter, other, "q2")
+    assert not summariser.requests
+
+    # New tools build the agent of the session again.
+    mcp_loader.return_value = [mcp_tool]
+    srv = HttpMcpServer(type="http", name="m", url="http://x/mcp", headers=[])
+    if fork:
+        forked = await adapter.fork_session(session_id=sid, cwd="/tmp")
+        sid = forked.session_id
+    else:
+        await adapter.load_session(session_id=sid, cwd="/tmp", mcp_servers=[srv])
+    await prompt(adapter, sid, "q2")
+    assert len(summariser.requests) == 1
+
+
+async def test_a_session_compressed_in_one_turn_is_compressed_in_the_next():
+    adapter, summariser = _compressing_adapter(
+        _reported(call("base_tool", {"x": "1"}), 600), _reported("a", 100), "b"
+    )
+    sid = await new_session(adapter)
+
+    await prompt(adapter, sid, "q" * 400)
+    assert len(summariser.requests) == 1
+    # The session holds the whole conversation, not the summary.
+    await prompt(adapter, sid, "q2")
+    assert len(summariser.requests) == 2
+
+
+async def test_the_reported_tokens_of_a_rewritten_history_are_dropped():
+    async def compact(ctx: ACPCommandContext) -> str:
+        ctx.history[:] = [Message(role="user", content="r" * 400)]
+        return "compacted"
+
+    adapter, summariser = _compressing_adapter(
+        _reported("a", 600), "b", commands=_code_command("compact", compact)
+    )
+    sid = await new_session(adapter)
+    await prompt(adapter, sid, "q" * 400)
+
+    # As long as the old question, so its size does not tell them apart.
+    await prompt(adapter, sid, "/compact")
+    await prompt(adapter, sid, "q2")
+
+    assert not summariser.requests
 
 
 # --- cancel -----------------------------------------------------------------

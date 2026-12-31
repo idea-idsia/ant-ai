@@ -95,7 +95,7 @@ async def test_a_text_reply_is_a_final_answer_that_ends_the_loop(streamed: bool)
 
 
 @pytest.mark.parametrize("streamed", [False, True], ids=["run", "stream"])
-async def test_a_tool_call_reply_routes_to_the_tool_step(streamed: bool):
+async def test_a_tool_call_reply_continues_the_loop(streamed: bool):
     step = LLMStep(llm=ScriptedLLM(call("my_tool", {"a": 1})), system_message=SYSTEM)
 
     out = await items(step, streamed)
@@ -104,10 +104,7 @@ async def test_a_tool_call_reply_routes_to_the_tool_step(streamed: bool):
     result = out[-1]
     assert event.tool_calls == (tool_call("my_tool", {"a": 1}),)
     assert result.output.tool_calls == event.tool_calls
-    assert (result.transition.action, result.transition.next_step) == (
-        TransitionAction.CONTINUE,
-        "tool",
-    )
+    assert result.transition.action == TransitionAction.CONTINUE
 
 
 @pytest.mark.parametrize("streamed", [False, True], ids=["run", "stream"])
