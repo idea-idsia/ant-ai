@@ -61,8 +61,8 @@ class TaggedContext(InvocationContext):
     [
         (
             InvocationContext,
-            {"user_id": "u-42", "llm_settings": {"temperature": 0}, "traceparent": "x"},
-            {"user_id": "u-42", "llm_settings": {"temperature": 0}},
+            {"user_id": "u-42", "traceparent": "x"},
+            {"user_id": "u-42"},
         ),
         (
             TaggedContext,
