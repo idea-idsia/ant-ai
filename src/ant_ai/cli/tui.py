@@ -62,6 +62,7 @@ from ant_ai.core.events import (
     ToolResultEvent,
 )
 from ant_ai.core.message import ToolCall
+from ant_ai.core.tokens import estimate_tokens
 
 RESULT_LINES = 40
 RESULT_CHARS = 4000
@@ -897,12 +898,11 @@ class TuiView:
         """Count what went into the conversation, to know how full the context is.
 
         On top of the last count the agent reported, an estimate of what came
-        after it, such as tool results: about 4 characters per token. With an
-        agent that reports nothing it is all an estimate, and only of what
+        after it, such as tool results. With an agent that reports nothing it is all an estimate, and only of what
         passes over ACP (not the system prompt nor the tool definitions).
         """
         self._context_chars += len(text or "")
-        self._used_tokens = self._reported + self._context_chars // 4
+        self._used_tokens = self._reported + estimate_tokens(self._context_chars)
         self._show_context()
 
     def _show_context(self) -> None:

@@ -2,10 +2,14 @@ from __future__ import annotations
 
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from dataclasses import dataclass
-from typing import ClassVar
+from typing import TYPE_CHECKING, ClassVar
 
 from ant_ai.core.result import StepResult
 from ant_ai.core.types import InvocationContext, State
+
+if TYPE_CHECKING:
+    from ant_ai.core.message import BaseMessage
+    from ant_ai.tools.owner import ToolOwner
 
 type WrapCall = Callable[
     [State, InvocationContext | None],
@@ -57,10 +61,11 @@ class AgentHook:
         before_agent
           (loop)
             before_model
+            model_view
             wrap_model_call → LLM
             after_model → PostModelDecision
             [if tool calls] wrap_tool_call → tools
-            [on retry: back to wrap_model_call, skipping before_model]
+            [on retry: back to model_view, skipping before_model]
         after_agent
 
     Example:
@@ -86,6 +91,17 @@ class AgentHook:
     This flag only matters for hooks that do override one of them but know
     their override can't affect the outcome (e.g. read-only logging).
     """
+
+    def bind_to(self, owner: ToolOwner) -> AgentHook:
+        """Return the hook to run in the agent `owner`: by default this one.
+
+        Called when the agent is built. Override it for a hook that depends on the
+        agent, and return a copy: agents can share a hook.
+
+        Args:
+            owner: The agent; its tools and skills are not loaded yet.
+        """
+        return self
 
     async def before_agent(self, state: State, ctx: InvocationContext | None) -> None:
         """Called once before the agent starts processing.
@@ -128,6 +144,21 @@ class AgentHook:
             `PostModelFallback` to substitute a safe pre-built result.
         """
         return PostModelPass(result=result)
+
+    def model_view(self, messages: list[BaseMessage]) -> list[BaseMessage]:
+        """Return the conversation as the model should receive it: by default as it is.
+
+        The state keeps the original messages. The result must depend only on
+        `messages`: it is also used to tell what the model was sent before.
+
+        Args:
+            messages: The conversation, as the hooks before this one return it.
+
+        Returns:
+            One message for each of `messages`, in their order. Return a copy of a
+            message to change it.
+        """
+        return messages
 
     async def wrap_model_call(
         self,

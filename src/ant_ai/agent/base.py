@@ -90,7 +90,7 @@ class BaseAgent(AgentSkills, AgentExtensions):
         # After `_agents_as_tools` the list holds only tools.
         tools: list[Tool] = [
             *cast("list[Tool]", self.tools),
-            *self._build_extensions(self.name),
+            *self._build_extensions(self),
         ]
         self._load_skills()
         self._registry = ToolRegistry()
@@ -98,6 +98,7 @@ class BaseAgent(AgentSkills, AgentExtensions):
         for t in tools:
             self._register_tool(t)
         self._loop: BaseAgentLoop = self._make_loop()
+        self._loop.agent_key = (self.name, self.system_prompt)
         self._built = True
         return self
 

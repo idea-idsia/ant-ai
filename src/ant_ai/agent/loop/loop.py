@@ -32,11 +32,17 @@ class BaseAgentLoop(ABC, BaseModel):
 
     hooks: HookLayer = Field(default_factory=HookLayer)
     max_retries: int = Field(default=3, ge=1)
+    agent_key: tuple[str, str] | None = Field(
+        default=None,
+        description="Name and system prompt of the agent that runs the loop, which sets it.",
+    )
 
     @property
     def runner(self) -> StepRunner:
         """Runs this loop's steps under its hooks."""
-        return StepRunner(hooks=self.hooks, max_retries=self.max_retries)
+        return StepRunner(
+            hooks=self.hooks, max_retries=self.max_retries, agent_key=self.agent_key
+        )
 
     @abstractmethod
     def stream(

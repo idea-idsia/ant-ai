@@ -135,6 +135,7 @@ def _terminal_event(
     stream_id: str | None,
     usage: TokenUsage | None = None,
     context_window: int | None = None,
+    context_tokens: int | None = None,
 ) -> tuple[ToolCallingEvent | FinalAnswerEvent, Transition]:
     if tool_calls:
         return (
@@ -144,6 +145,7 @@ def _terminal_event(
                 stream_id=stream_id,
                 usage=usage,
                 context_window=context_window,
+                context_tokens=context_tokens,
             ),
             Transition(action=TransitionAction.CONTINUE),
         )
@@ -153,6 +155,7 @@ def _terminal_event(
             stream_id=stream_id,
             usage=usage,
             context_window=context_window,
+            context_tokens=context_tokens,
         ),
         Transition(action=TransitionAction.END),
     )
@@ -165,6 +168,7 @@ def response_items(
     stream_id: str | None,
     usage: TokenUsage | None = None,
     context_window: int | None = None,
+    context_tokens: int | None = None,
 ) -> Iterator[BaseEvent | StepResult]:
     """Yield the optional `ReasoningEvent`, terminal event, and `StepResult` of a
     fully collected response.
@@ -173,7 +177,7 @@ def response_items(
         yield ReasoningEvent(content=reasoning, stream_id=stream_id)
 
     event, transition = _terminal_event(
-        raw, tool_calls, stream_id, usage, context_window
+        raw, tool_calls, stream_id, usage, context_window, context_tokens
     )
     yield event
     yield StepResult(

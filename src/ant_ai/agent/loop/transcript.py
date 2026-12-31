@@ -4,8 +4,10 @@ from typing import TYPE_CHECKING
 
 from ant_ai.core.events import EventOrigin, FinalAnswerEvent, MaxStepsReachedEvent
 from ant_ai.core.message import Message, ToolCallMessage, ToolCallResultMessage
+from ant_ai.core.types import ContextUsage
 
 if TYPE_CHECKING:
+    from ant_ai.core.response import TokenUsage
     from ant_ai.core.result import LLMOutput, ToolOutput
     from ant_ai.core.types import State
 
@@ -37,6 +39,31 @@ def record_tool_results(state: State, output: ToolOutput) -> None:
 def record_answer(state: State, content: str, reasoning: str | None = None) -> None:
     """Add the final answer, and the reasoning that led to it, to the conversation."""
     state.add_message(Message(role="assistant", content=content, reasoning=reasoning))
+
+
+def record_context_usage(
+    state: State,
+    prompt: TokenUsage | None,
+    reply: TokenUsage | None,
+    agent: tuple[str, str] | None,
+) -> None:
+    """Keep the tokens of a model call on the conversation, before its reply is added.
+
+    `prompt` is the usage of the first attempt, whose prompt holds no rejected reply
+    or critique; `reply` that of the attempt that was accepted. An earlier usage stays
+    when the model reports none, as some servers do with zeros.
+    """
+    if prompt is None or not prompt.input_tokens:
+        return
+    compressed: int = 0
+    if state.context_usage is not None:
+        compressed = state.context_usage.compressed_tokens
+    elif state.compression_context is not None:
+        # Compressing drops the usage, so this is the first call since.
+        compressed = prompt.input_tokens
+    state.context_usage = ContextUsage.of(
+        state.messages, prompt, reply, agent, compressed
+    )
 
 
 def final_answer_event(
