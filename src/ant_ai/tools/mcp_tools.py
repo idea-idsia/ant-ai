@@ -6,6 +6,7 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from functools import partial
 from typing import Any, Literal
 
+import anyio
 import mcp
 from loguru import logger
 from mcp.client.sse import sse_client
@@ -43,10 +44,15 @@ def _to_tool(
     """A `Tool` that calls `mcp_tool` on the client `connect` gives."""
 
     async def _call_mcp(**kwargs: Any) -> Any:
+        result: mcp.types.CallToolResult | Exception
         async with connect() as client:
-            result: mcp.types.CallToolResult = await client.call_tool(
-                mcp_tool.name, arguments=kwargs
-            )
+            # Raised in here, the error would be hidden in an `ExceptionGroup`.
+            try:
+                result = await client.call_tool(mcp_tool.name, arguments=kwargs)
+            except Exception as exc:
+                result = exc
+        if isinstance(result, Exception):
+            raise result
 
         if not unwrap_result:
             return result
@@ -70,6 +76,18 @@ def _to_tool(
     return tool
 
 
+async def _list_tools(client: mcp.Client) -> list[mcp.types.Tool]:
+    """The tools of all pages of the server's listing."""
+    tools: list[mcp.types.Tool] = []
+    cursor: str | None = None
+    while True:
+        page: mcp.types.ListToolsResult = await client.list_tools(cursor=cursor)
+        tools += page.tools
+        cursor = page.next_cursor
+        if not cursor:
+            return tools
+
+
 @asynccontextmanager
 async def _remote_client(
     url: str,
@@ -86,7 +104,9 @@ async def _remote_client(
         # SSE belongs to the old protocol, and some servers never answer a
         # request for the new one.
         async with mcp.Client(
-            sse_client(url, headers=headers), mode="legacy"
+            sse_client(url, headers=headers),
+            mode="legacy",
+            validate_tool_results=False,
         ) as client:
             yield client
         return
@@ -97,6 +117,7 @@ async def _remote_client(
             streamable_http_client(url, http_client=http_client),
             mode=mode,
             prior_discover=discovered,
+            validate_tool_results=False,
         ) as client,
     ):
         yield client
@@ -127,13 +148,13 @@ async def mcp_tools_from_url(
         agent = Agent(tools=tools, ...)  # your agent just sees Tool objects
     """
     async with _remote_client(url, transport, headers) as client:
-        listed: mcp.types.ListToolsResult = await client.list_tools()
+        listed: list[mcp.types.Tool] = await _list_tools(client)
         discovered: mcp.types.DiscoverResult | None = client.session.discover_result
         mode: str = client.protocol_version if discovered else "legacy"
     # Each call opens a short-lived connection, so the tools stay self-contained.
     # It uses the protocol found here instead of asking the server again.
     connect = partial(_remote_client, url, transport, headers, mode, discovered)
-    return [_to_tool(t, connect, namespace, unwrap_result) for t in listed.tools]
+    return [_to_tool(t, connect, namespace, unwrap_result) for t in listed]
 
 
 def _is_protocol_refusal(exc: Exception) -> bool:
@@ -174,7 +195,7 @@ class MCPStdioServer:
             command=command, args=args or [], env=env, cwd=cwd
         )
         self._client: mcp.Client | None = None
-        self._stop = asyncio.Event()
+        self._scope = anyio.CancelScope()
         self._task: asyncio.Task[None] | None = None
 
     async def open(
@@ -188,28 +209,43 @@ class MCPStdioServer:
         ready: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         # The connection is entered and exited in a task of its own: its
         # transport must be closed by the task that opened it.
+        self._scope = anyio.CancelScope()
         self._task = asyncio.create_task(self._run(ready))
-        await ready
-        async with self._live_client() as client:
-            listed: mcp.types.ListToolsResult = await client.list_tools()
+        try:
+            await ready
+            async with self._live_client() as client:
+                listed: list[mcp.types.Tool] = await _list_tools(client)
+        except BaseException:
+            await self.close()
+            raise
         return [
-            _to_tool(t, self._live_client, namespace, unwrap_result)
-            for t in listed.tools
+            _to_tool(t, self._live_client, namespace, unwrap_result) for t in listed
         ]
 
     async def close(self) -> None:
         """Stop the server; its tools fail from then on."""
         if self._task is None:
             return
-        self._stop.set()
+        # Not `Task.cancel`, which would also interrupt the stopping of the process.
+        self._scope.cancel()
+        # Unlike `await self._task`, does not cancel the task if `close` is cancelled.
+        await asyncio.wait([self._task])
         try:
-            await self._task
+            self._task.result()
         except Exception:
             logger.exception(
                 "mcp: stdio server '{}' did not stop cleanly", self._params.command
             )
 
     async def _run(self, ready: asyncio.Future[None]) -> None:
+        with self._scope:
+            await self._connect(ready)
+        if not ready.done():
+            ready.set_exception(
+                ToolError(f"MCP server '{self._params.command}' was closed")
+            )
+
+    async def _connect(self, ready: asyncio.Future[None]) -> None:
         # The old protocol first: asked for the new one, some old servers exit
         # or never answer, while most new servers still speak the old.
         try:
@@ -227,12 +263,14 @@ class MCPStdioServer:
         ready.set_exception(refusal)
 
     async def _serve(self, mode: str, ready: asyncio.Future[None]) -> None:
-        """Run the process and its client until `close`, setting `ready` once connected."""
+        """Run the process and its client until cancelled, setting `ready` once connected."""
         try:
-            async with mcp.Client(self._params, mode=mode) as client:
+            async with mcp.Client(
+                self._params, mode=mode, validate_tool_results=False
+            ) as client:
                 self._client = client
                 ready.set_result(None)
-                await self._stop.wait()
+                await anyio.sleep_forever()
         finally:
             self._client = None
 

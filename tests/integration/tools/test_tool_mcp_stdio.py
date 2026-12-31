@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -19,10 +20,36 @@ SERVER: str = str(Path(__file__).with_name("stdio_mcp_server.py"))
 OLD_SERVER: str = str(Path(__file__).with_name("old_stdio_mcp_server.py"))
 REFUSING_SERVER: str = str(Path(__file__).with_name("refusing_stdio_mcp_server.py"))
 NEW_SERVER: str = str(Path(__file__).with_name("new_stdio_mcp_server.py"))
+SILENT_SERVER: str = str(Path(__file__).with_name("silent_stdio_mcp_server.py"))
 
 
 def _by_name(tools) -> dict:
     return {t.name: t for t in tools}
+
+
+def _recording_pid(file: Path) -> str:
+    """Code that runs `SERVER` after writing its process id to `file`."""
+    return (
+        f"import os, runpy; open({str(file)!r}, 'w').write(str(os.getpid()))\n"
+        f"runpy.run_path({SERVER!r}, run_name='__main__')"
+    )
+
+
+async def _pid(file: Path) -> int:
+    async with asyncio.timeout(5):
+        while not (file.exists() and file.read_text()):
+            await asyncio.sleep(0.02)
+    return int(file.read_text())
+
+
+async def _wait_until_stopped(pid: int) -> None:
+    async with asyncio.timeout(10):
+        while True:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return
+            await asyncio.sleep(0.02)
 
 
 async def test_the_process_keeps_its_state_between_calls():
@@ -131,3 +158,67 @@ async def test_the_first_refusal_is_raised_and_only_a_protocol_one_is_retried(
 
     assert info.group_contains(MCPError, match="refused by start 1")
     assert len(log.read_text().splitlines()) == starts
+
+
+async def test_a_cancelled_open_stops_the_process(tmp_path):
+    server = MCPStdioServer(sys.executable, [SILENT_SERVER, str(tmp_path / "pid")])
+    opening = asyncio.create_task(server.open())
+    pid = await _pid(tmp_path / "pid")
+
+    opening.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await opening
+
+    await _wait_until_stopped(pid)
+
+
+async def test_a_server_can_be_closed_while_it_opens(tmp_path):
+    server = MCPStdioServer(sys.executable, [SILENT_SERVER, str(tmp_path / "pid")])
+    opening = asyncio.create_task(server.open())
+    pid = await _pid(tmp_path / "pid")
+
+    async with asyncio.timeout(10):
+        await server.close()
+        with pytest.raises(ToolError, match="was closed"):
+            await opening
+
+    await _wait_until_stopped(pid)
+
+
+async def test_a_cancelled_close_still_stops_the_process(tmp_path):
+    pid_file = tmp_path / "pid"
+    code = _recording_pid(pid_file) + "\nimport time; time.sleep(20)"
+    server = MCPStdioServer(sys.executable, ["-c", code])
+    await server.open()
+    pid = await _pid(pid_file)
+
+    start = time.monotonic()
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.5):
+            await server.close()
+    await _wait_until_stopped(pid)
+
+    assert time.monotonic() - start < 10
+
+
+async def test_a_failed_listing_stops_the_process(tmp_path, monkeypatch):
+    async def fail(client):
+        raise RuntimeError("no tools")
+
+    monkeypatch.setattr("ant_ai.tools.mcp_tools._list_tools", fail)
+    pid_file = tmp_path / "pid"
+    server = MCPStdioServer(sys.executable, ["-c", _recording_pid(pid_file)])
+
+    with pytest.raises(RuntimeError, match="no tools"):
+        await server.open()
+
+    with pytest.raises(ProcessLookupError):
+        os.kill(int(pid_file.read_text()), 0)
+
+
+async def test_a_closed_server_can_be_opened_again():
+    server = MCPStdioServer(sys.executable, [SERVER])
+    for _ in range(2):
+        tools = _by_name(await server.open())
+        assert await tools["count"].ainvoke() == {"result": 1}
+        await server.close()

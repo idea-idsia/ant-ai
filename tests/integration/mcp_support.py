@@ -10,8 +10,10 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 import uvicorn
+from mcp import MCPError
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.types import (
+    INVALID_PARAMS,
     BlobResourceContents,
     CallToolResult,
     EmbeddedResource,
@@ -41,6 +43,10 @@ def _server() -> MCPServer[Any]:
     @mcp.tool(name="fail", description="Always fails")
     def fail() -> str:
         raise ValueError("nothing to see here")
+
+    @mcp.tool(name="refuse", description="Always answers with a protocol error")
+    def refuse() -> str:
+        raise MCPError(INVALID_PARAMS, "unknown city")
 
     @mcp.tool(name="report.full", description="Several blocks")
     def report() -> CallToolResult:
