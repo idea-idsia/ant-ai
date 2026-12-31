@@ -175,10 +175,7 @@ async def test_each_call_is_answered_with_its_result(
     assert [e.model_dump(include=set(expected)) for e in events] == [expected]
     assert all(isinstance(e, ToolResultEvent) for e in events)
     assert result.output.results == (expected,)
-    assert (result.transition.action, result.transition.next_step) == (
-        TransitionAction.CONTINUE,
-        "llm",
-    )
+    assert result.transition.action == TransitionAction.CONTINUE
 
 
 @pytest.mark.parametrize(

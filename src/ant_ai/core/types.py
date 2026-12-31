@@ -30,8 +30,6 @@ class InvocationContext(BaseModel):
 
     session_id: str
     user_id: str | None = Field(default=None)
-    llm_settings: dict[str, Any] | None = Field(default=None)
-    workflow_settings: dict[str, Any] | None = Field(default=None)
 
     @classmethod
     def from_metadata(
@@ -51,14 +49,10 @@ class InvocationContext(BaseModel):
 
         Only sent to agents whose `A2AConfig.trusted` is on -- whether a callee
         is trusted is decided per agent, not here. The default is
-        every set field except `session_id` (it travels as the A2A `context_id`)
-        and `llm_settings` / `workflow_settings`, which are the callee's own.
+        every set field except `session_id` (it travels as the A2A `context_id`).
         Override to withhold more; the callee's `from_metadata` rebuilds it.
         """
-        return self.model_dump(
-            exclude={"session_id", "llm_settings", "workflow_settings"},
-            exclude_none=True,
-        )
+        return self.model_dump(exclude={"session_id"}, exclude_none=True)
 
     def trace_attributes(self) -> dict[str, Any]:
         """Fields bound to the run's trace and sent with `workflow.start`.

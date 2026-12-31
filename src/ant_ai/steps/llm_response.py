@@ -147,7 +147,7 @@ def _terminal_event(
                 context_window=context_window,
                 context_tokens=context_tokens,
             ),
-            Transition(action=TransitionAction.CONTINUE, next_step="tool"),
+            Transition(action=TransitionAction.CONTINUE),
         )
     return (
         FinalAnswerEvent(

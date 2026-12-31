@@ -19,23 +19,19 @@ class TransitionAction(StrEnum):
 
 
 class Transition(BaseModel):
-    """Routing instruction attached to every `StepResult`.
+    """Whether the agent loop goes on after a step, attached to every `StepResult`.
 
-    `LLMStep` emits `CONTINUE, next_step="tool"` when the model requested
-    tool calls, or `END` when it produced a final text answer. `ToolStep`
-    emits `CONTINUE, next_step="llm"` after executing tools, or `END` when
-    a tool signalled that human clarification is needed.
+    `LLMStep` emits `CONTINUE` when the model requested tool calls, which the
+    loop then runs, or `END` when it produced a final text answer. `ToolStep`
+    emits `CONTINUE` after executing tools, so the loop calls the model again,
+    or `END` when a tool signalled that human clarification is needed.
     """
 
     model_config = ConfigDict(frozen=True)
 
     action: TransitionAction = Field(
         default=TransitionAction.CONTINUE,
-        description="Route execution to next_step on CONTINUE, or exit the loop on END.",
-    )
-    next_step: str | None = Field(
-        default=None,
-        description="Name of the registered step to run next. Only used when action is CONTINUE.",
+        description="CONTINUE to go on with the loop, or END to stop it.",
     )
 
 
@@ -121,5 +117,5 @@ class StepResult(BaseModel):
     )
     transition: Transition = Field(
         default_factory=Transition,
-        description="Where to go next. The loop exits on END, or runs transition.next_step on CONTINUE.",
+        description="Whether the loop goes on after this step (CONTINUE) or stops (END).",
     )
