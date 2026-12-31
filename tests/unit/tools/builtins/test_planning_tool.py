@@ -5,13 +5,13 @@ from pathlib import Path
 import pytest
 
 from ant_ai.core.types import InvocationContext
-from ant_ai.tools.builtins.planning_tool import PlanningTool, PlanStore
+from ant_ai.tools.builtins.planning_tool import PlanningTool, PlanStore, Todo
 from ant_ai.tools.registry import ToolRegistry
 from ant_ai.tools.tool import ToolError
 
 PLAN = [
-    {"content": "read the code", "status": "completed"},
-    {"content": "fix the bug", "status": "in_progress"},
+    Todo(content="read the code", status="completed"),
+    Todo(content="fix the bug", status="in_progress"),
 ]
 RENDERED = "- [x] read the code\n- [~] fix the bug"
 CTX = InvocationContext(session_id="s1")
@@ -41,7 +41,7 @@ def test_write_todos_saves_the_plan_in_the_file_of_the_conversation(in_tmp: Path
 )
 def test_each_agent_and_conversation_keeps_its_own_plan(other_agent, other_ctx):
     PlanningTool(agent="a").write_todos(PLAN, ctx=CTX)
-    PlanningTool(agent=other_agent).write_todos([{"content": "other"}], ctx=other_ctx)
+    PlanningTool(agent=other_agent).write_todos([Todo(content="other")], ctx=other_ctx)
 
     assert STORE.read("a", "s1") == RENDERED
     assert STORE.read(other_agent, other_ctx.session_id) == "- [ ] other"
@@ -97,7 +97,7 @@ def test_without_a_context_the_plan_is_only_returned(in_tmp: Path):
 def test_two_items_in_progress_are_refused_and_the_plan_is_kept():
     planning = PlanningTool(agent="a")
     planning.write_todos(PLAN, ctx=CTX)
-    busy = [{"content": c, "status": "in_progress"} for c in "ab"]
+    busy = [Todo(content=c, status="in_progress") for c in "ab"]
 
     with pytest.raises(ToolError, match="only one item"):
         planning.write_todos(busy, ctx=CTX)
@@ -109,14 +109,14 @@ def test_two_items_in_progress_are_refused_and_the_plan_is_kept():
     [
         ([], "Plan cleared."),
         (
-            [{**t, "status": "completed"} for t in PLAN],
+            [t.model_copy(update={"status": "completed"}) for t in PLAN],
             "- [x] read the code\n- [x] fix the bug\n\n"
             "All items are completed, so the plan is cleared.",
         ),
     ],
     ids=["empty", "all-completed"],
 )
-def test_a_finished_plan_removes_the_file(todos: list[dict], reply: str):
+def test_a_finished_plan_removes_the_file(todos: list[Todo], reply: str):
     planning = PlanningTool(agent="a")
     planning.write_todos(PLAN, ctx=CTX)
 
