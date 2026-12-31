@@ -24,6 +24,15 @@ type ReasoningField = Literal["reasoning_content", "reasoning"]
 """The request field a server reads an assistant message's reasoning from."""
 
 
+def _copy_containers(value: Any) -> Any:
+    """A copy of nested dicts and lists that keeps other values, such as an SDK client."""
+    if isinstance(value, dict):
+        return {k: _copy_containers(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_copy_containers(v) for v in value]
+    return value
+
+
 class BaseChatLLM(ChatLLM):
     """A `ChatLLM` over an SDK with an OpenAI-shaped chat completions API.
 
@@ -47,27 +56,18 @@ class BaseChatLLM(ChatLLM):
         api_base: str | None = None,
         context_window: int | None = None,
         send_reasoning: bool | ReasoningField = False,
+        default_params: dict[str, Any] | None = None,
     ) -> None:
         self.model: str = model
         self.send_reasoning: bool | ReasoningField = send_reasoning
         self.context_window: int | None = context_window
+        self.default_params: dict[str, Any] = _copy_containers(default_params or {})
         self.api_key: str | None = (
             api_key if api_key is not None else os.getenv(self.api_key_env)
         )
         self.api_base: str | None = (
             api_base if api_base is not None else os.getenv(self.api_base_env)
         )
-
-    @abstractmethod
-    def _request_kwargs(
-        self,
-        messages: list[BaseMessage],
-        tools: list | None,
-        response_format: dict | type[BaseModel] | None,
-        *,
-        stream: bool,
-    ) -> dict[str, Any]:
-        """The keyword arguments of one completion request."""
 
     @abstractmethod
     def _send(self, kwargs: dict[str, Any]) -> Any:
@@ -88,6 +88,41 @@ class BaseChatLLM(ChatLLM):
     @abstractmethod
     def _is_context_overflow(self, exc: Exception) -> bool:
         """Whether the SDK raised `exc` because the prompt does not fit."""
+
+    def _request_kwargs(
+        self,
+        messages: list[BaseMessage],
+        tools: list | None,
+        response_format: dict | type[BaseModel] | None,
+        *,
+        stream: bool,
+    ) -> dict[str, Any]:
+        """The keyword arguments of one completion request.
+
+        What the call sets wins over `default_params`. Servers reject
+        `stream_options` without a stream, and `tool_choice` and
+        `parallel_tool_calls` without tools, so these are left out then. The
+        containers are copied because LiteLLM writes into `metadata`.
+        """
+        kwargs: dict[str, Any] = {
+            **_copy_containers(self.default_params),
+            "model": self.model,
+            "messages": [self._provider_message(m) for m in messages],
+            "stream": stream,
+        }
+        if tools:
+            kwargs["tools"] = tools
+        if not kwargs.get("tools"):
+            for name in ("tools", "tool_choice", "parallel_tool_calls"):
+                kwargs.pop(name, None)
+        if response_format is not None:
+            kwargs["response_format"] = response_format
+        if kwargs.get("response_format") is None:
+            kwargs.pop("response_format", None)
+        stream_options = kwargs.pop("stream_options", None) or {}
+        if stream:
+            kwargs["stream_options"] = {**stream_options, "include_usage": True}
+        return kwargs
 
     def _provider_message(self, message: BaseMessage) -> dict[str, Any]:
         """`message` as the request carries it, with its reasoning if that is sent.

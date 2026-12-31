@@ -1,9 +1,9 @@
 from collections.abc import Iterator
-from typing import Any, ClassVar, cast
+from typing import Any, ClassVar
 
 import openai
 from openai import AsyncOpenAI, OpenAI
-from openai.types.chat import ChatCompletion, ChatCompletionMessageParam
+from openai.types.chat import ChatCompletion
 from pydantic import BaseModel
 
 from ant_ai.core.message import BaseMessage, Message, MessageChunk, ToolFunction
@@ -16,13 +16,7 @@ from ant_ai.llm._usage import token_usage
 from ant_ai.llm.base import BaseChatLLM, ReasoningField
 
 
-def _drop_none(**kwargs) -> dict[str, Any]:
-    return {k: v for k, v in kwargs.items() if v is not None}
-
-
-def _to_response_format(
-    response_format: dict | type[BaseModel] | None,
-) -> dict | None:
+def _to_response_format(response_format: dict | type[BaseModel]) -> dict:
     """`create()` rejects Pydantic classes, so send them as the JSON schema `parse()` would.
 
     The strict schema comes from the public `pydantic_function_tool`; the helper
@@ -112,6 +106,10 @@ class OpenAIChat(BaseChatLLM):
             model, as `reasoning_content`, or under the field name given, such as
             `"reasoning"` for Ollama's `/v1` endpoint. For models that expect it,
             such as Qwen3.5 and later; off by default.
+        default_params: Parameters sent with every request, such as
+            `{"temperature": 0.2}`. Those the SDK does not know go in its
+            `extra_body`. The model, messages, tools, response format and
+            streaming of a call win over them.
     """
 
     api_key_env: ClassVar[str] = "OPENAI_API_KEY"
@@ -125,6 +123,7 @@ class OpenAIChat(BaseChatLLM):
         api_base: str | None = None,
         context_window: int | None = None,
         send_reasoning: bool | ReasoningField = False,
+        default_params: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(
             model,
@@ -132,6 +131,7 @@ class OpenAIChat(BaseChatLLM):
             api_base=api_base,
             context_window=context_window,
             send_reasoning=send_reasoning,
+            default_params=default_params,
         )
         self.provider: str | None = "openai"
         self.client = OpenAI(api_key=self.api_key, base_url=self.api_base)
@@ -145,22 +145,12 @@ class OpenAIChat(BaseChatLLM):
         *,
         stream: bool,
     ) -> dict[str, Any]:
-        stream_kwargs: dict[str, Any] = (
-            {"stream": True, "stream_options": {"include_usage": True}}
-            if stream
-            else {}
+        kwargs = super()._request_kwargs(
+            messages, tools, response_format, stream=stream
         )
-        return {
-            "model": self.model,
-            "messages": cast(
-                list[ChatCompletionMessageParam],
-                [self._provider_message(m) for m in messages],
-            ),
-            **stream_kwargs,
-            **_drop_none(
-                tools=tools, response_format=_to_response_format(response_format)
-            ),
-        }
+        if "response_format" in kwargs:
+            kwargs["response_format"] = _to_response_format(kwargs["response_format"])
+        return kwargs
 
     def _send(self, kwargs: dict[str, Any]) -> ChatCompletion:
         return self.client.chat.completions.create(**kwargs)

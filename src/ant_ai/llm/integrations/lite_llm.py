@@ -127,6 +127,9 @@ class LiteLLMChat(BaseChatLLM):
             model, as `reasoning_content`, or under the field name given, such as
             `"reasoning"` for Ollama's `/v1` endpoint. For models that expect it,
             such as Qwen3.5 and later; off by default.
+        default_params: Parameters sent with every request, such as
+            `{"temperature": 0.2}`. The model, messages, tools, response format
+            and streaming of a call win over them.
     """
 
     api_key_env: ClassVar[str] = "LITELLM_API_KEY"
@@ -140,6 +143,7 @@ class LiteLLMChat(BaseChatLLM):
         api_base: str | None = None,
         context_window: int | None = None,
         send_reasoning: bool | ReasoningField = False,
+        default_params: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(
             model,
@@ -149,9 +153,9 @@ class LiteLLMChat(BaseChatLLM):
             if context_window is not None
             else _registry_context_window(model),
             send_reasoning=send_reasoning,
+            default_params=default_params,
         )
         self.provider: str | None = _provider(model)
-        self.default_params: dict = {}
 
     def _request_kwargs(
         self,
@@ -161,24 +165,11 @@ class LiteLLMChat(BaseChatLLM):
         *,
         stream: bool,
     ) -> dict[str, Any]:
-        kwargs: dict[str, Any] = {
-            "model": self.model,
-            "messages": [self._provider_message(m) for m in messages],
+        return {
             "api_base": self.api_base,
             "api_key": self.api_key,
-            **self.default_params,
+            **super()._request_kwargs(messages, tools, response_format, stream=stream),
         }
-        kwargs["stream"] = stream
-        if stream:
-            kwargs["stream_options"] = {
-                **(kwargs.get("stream_options") or {}),
-                "include_usage": True,
-            }
-        if tools:
-            kwargs["tools"] = tools
-        if response_format is not None:
-            kwargs["response_format"] = response_format
-        return kwargs
 
     def _send(self, kwargs: dict[str, Any]) -> ModelResponse:
         return cast(ModelResponse, completion(**kwargs))
