@@ -261,6 +261,14 @@ async def _mutates_and_returns_none(agent, state, ctx):
     state.messages.append(_msg("new"))
 
 
+class _CallableNode:
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+    async def __call__(self, agent, state, ctx):
+        return State(messages=[_msg(self.text)])
+
+
 @pytest.mark.parametrize(
     ("node", "contents"),
     [
@@ -269,6 +277,7 @@ async def _mutates_and_returns_none(agent, state, ctx):
         (_returns_state, ["new"]),
         (_sync_returns_state, ["new"]),
         (_mutates_and_returns_none, ["seed", "new"]),
+        (_CallableNode("new"), ["new"]),
         (noop, ["seed"]),
     ],
     ids=[
@@ -277,6 +286,7 @@ async def _mutates_and_returns_none(agent, state, ctx):
         "coroutine-returning-state",
         "function-returning-state",
         "returning-none-keeps-mutations",
+        "instance-with-call",
         "noop",
     ],
 )
