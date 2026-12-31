@@ -336,9 +336,7 @@ def whoami(ctx: MyContext) -> str:
     return f"{ctx.user_id} @ {ctx.tenant}"
 
 
-server = A2AServer(
-    agent=agent, workflow=workflow, agent_card=card, context_class=MyContext
-)
+server = A2AServer(agent=agent, agent_card=card, context_class=MyContext)
 ```
 
 Two hooks control how the subclass behaves:
@@ -552,6 +550,14 @@ final_state = await workflow.ainvoke(agent, ctx=ctx, state=initial_state)
 state = State()
 state.add_message(Message(role="user", content="..."))
 state.artefacts.append({"generated_code": "def foo(): ..."})
+```
+
+### Serving an agent without a workflow
+
+`A2AServer`, `ACPServer` and `colony.agent()` take a workflow, but do not need one: by default they run the agent once per request, with the default step limit of `agent.stream()`. To change the limit, pass that one-node workflow yourself:
+
+```python
+server = ACPServer(agent=agent, workflow=Workflow.of_agent(max_steps=30))
 ```
 
 ## Full example

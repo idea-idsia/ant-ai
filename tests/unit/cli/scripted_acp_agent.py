@@ -19,10 +19,11 @@ from pathlib import Path
 
 from ant_ai.acp import ACPServer
 from ant_ai.cli.app import build_agent
-from ant_ai.cli.serve import acp_confirm, workflow
+from ant_ai.cli.serve import acp_confirm
 from ant_ai.core.message import Message, ToolCall, ToolFunction
 from ant_ai.core.response import ChatLLMResponse
 from ant_ai.llm.protocol import ChatLLM
+from ant_ai.workflow import Workflow
 
 WORKSPACE = Path(sys.argv[1])
 SCRIPT = sys.argv[2] if len(sys.argv) > 2 else "write"
@@ -80,4 +81,4 @@ SCRIPTS = {
 
 llm = ScriptedLLM(*SCRIPTS[SCRIPT])
 agent = build_agent(llm, WORKSPACE, confirm=acp_confirm())
-ACPServer(agent=agent, workflow=workflow(max_steps=5)).serve_stdio()
+ACPServer(agent=agent, workflow=Workflow.of_agent(max_steps=5)).serve_stdio()

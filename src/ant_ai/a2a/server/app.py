@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator
+from typing import Annotated
 
 from a2a.server.context import ServerCallContext
 from a2a.server.events import Event, QueueManager
@@ -19,7 +20,13 @@ from a2a.server.tasks import (
 from a2a.types import AgentCard, Message, SendMessageRequest, Task
 from fastapi import FastAPI
 from loguru import logger
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    model_validator,
+)
 from starlette.applications import Starlette
 from starlette.authentication import AuthenticationBackend
 from starlette.routing import BaseRoute, Match, Mount
@@ -32,14 +39,17 @@ from ant_ai.a2a.server.executor import A2AExecutor
 from ant_ai.agent.base import BaseAgent
 from ant_ai.core.serving import run_uvicorn
 from ant_ai.core.types import InvocationContext
-from ant_ai.workflow.workflow import Workflow
+from ant_ai.workflow.workflow import Workflow, workflow_or_default
 
 
 class A2AServer(BaseModel):
     """Class to instantiate a fully usable A2A server via uvicorn, either as a FastAPI or Starlete app."""
 
     agent: BaseAgent
-    workflow: Workflow
+    workflow: Annotated[Workflow, BeforeValidator(workflow_or_default)] = Field(
+        default_factory=Workflow.of_agent,
+        description="What runs for each request. By default the agent, once; `Workflow.of_agent(max_steps=...)` sets its step limit.",
+    )
     host: str = Field(default="127.0.0.1")
     port: int = Field(default=9000)
     agent_card: AgentCard
