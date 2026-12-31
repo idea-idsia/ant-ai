@@ -1,21 +1,20 @@
 from __future__ import annotations
 
 import asyncio
-from functools import partial
 from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, ConfigDict, Field, SkipValidation
 
 from ant_ai.core.message import ToolCallMessage
 from ant_ai.hooks import HookLayer
-from ant_ai.steps.tool_call import run_hooked_call, run_tool_call
+from ant_ai.steps.tool_call import run_hooked_call
 from ant_ai.steps.tool_results import ToolResults
 from ant_ai.tools.registry import ToolRegistry
 
 if TYPE_CHECKING:
     from asyncio import Task
 
-    from ant_ai.core.message import BaseMessage, ToolCall
+    from ant_ai.core.message import BaseMessage
     from ant_ai.core.types import InvocationContext, State
     from ant_ai.hooks import ToolCallOutcome
 
@@ -50,7 +49,8 @@ class ToolStep(BaseModel):
             )
 
         tasks: list[Task[ToolCallOutcome]] = [
-            asyncio.create_task(self._run_one(tc, ctx)) for tc in last.tool_calls
+            asyncio.create_task(run_hooked_call(self.registry, self.hooks, tc, ctx))
+            for tc in last.tool_calls
         ]
         results = ToolResults()
 
@@ -72,12 +72,3 @@ class ToolStep(BaseModel):
         for event in results.answer_clarifications():
             yield event
         yield results.step_result()
-
-    async def _run_one(
-        self,
-        tool_call: ToolCall,
-        ctx: InvocationContext | None,
-    ) -> ToolCallOutcome:
-        """Execute a single tool call against this step's registry, under its hooks."""
-        call_tool = self.hooks.around_tool(partial(run_tool_call, self.registry))
-        return await run_hooked_call(call_tool, tool_call, ctx)

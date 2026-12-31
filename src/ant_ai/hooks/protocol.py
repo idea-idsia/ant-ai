@@ -192,7 +192,8 @@ class AgentHook:
         exception raised here becomes an `ERROR: ...` result, as one raised by
         the tool does; the latter is already a result with `is_error` when
         `call_next` returns. The outcome always gets the id and the tool name
-        of the call the model made.
+        of the call the model made, and the tool runs under that id.
+        The `metadata` of a result is ignored.
 
         Args:
             call_next: Runs the call, through the next hook. Pass it a changed

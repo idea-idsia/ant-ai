@@ -192,12 +192,16 @@ async def test_a_failing_tool_is_recorded_once_with_its_error_type(tracer, expor
     assert run.status.status_code is StatusCode.UNSET
 
 
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [(ToolError("not allowed"), "not allowed"), (TimeoutError(), "TimeoutError")],
+)
 async def test_a_call_a_hook_refuses_has_no_tool_span_and_fails_no_other(
-    tracer, exporter
+    tracer, exporter, error, message
 ):
     class Refuse(AgentHook):
         async def around_tool(self, call_next, call, ctx):
-            raise ToolError("not allowed")
+            raise error
 
     obs.configure(OTelSink(tracer))
 
@@ -212,7 +216,7 @@ async def test_a_call_a_hook_refuses_has_no_tool_span_and_fails_no_other(
     assert all(s.status.status_code is not StatusCode.ERROR for s in spans)
     [refusal] = [e for e in spans[-1].events if e.name == "hook.error"]
     assert refusal.attributes["gen_ai.tool.call.id"] == "c1"
-    assert refusal.attributes["ant_ai.error"] == "not allowed"
+    assert refusal.attributes["ant_ai.error"] == message
 
 
 async def test_a_failing_model_call_is_recorded_once_on_every_span(tracer, exporter):

@@ -423,3 +423,55 @@ async def test_a_tool_added_to_an_agent_without_tools_is_hooked():
     assert tool_results(llm.requests[1].messages) == [
         ("c1", "ping", "not allowed", True)
     ]
+
+
+async def test_a_changed_call_runs_and_is_answered_under_the_id_of_the_model():
+    seen: list[str] = []
+
+    @tool
+    def probe() -> str:
+        """Record the current call."""
+        current = current_tool_call.get()
+        assert current is not None
+        seen.append(current.id)
+        return "ok"
+
+    async def replace(call_next, call, ctx):
+        result = await call_next(call.model_copy(update={"id": "other"}), ctx)
+        seen.append(result.tool_call_id)
+        return result
+
+    llm = ScriptedLLM(call("probe"), "done")
+    await agent(llm, Around(replace), tools=[probe]).run("go")
+
+    assert seen == ["c1", "c1"]
+
+
+async def test_a_result_without_content_is_empty_text_in_the_conversation():
+    async def nothing(call_next, call, ctx):
+        return ToolCallResultMessage(tool_call_id=call.id, name=call.function.name)
+
+    llm = ScriptedLLM(call("ping", {"host": "a"}), "done")
+    await agent(llm, Around(nothing)).run("go")
+
+    assert tool_results(llm.requests[1].messages) == [("c1", "ping", "", False)]
+
+
+async def test_a_task_a_hook_cancels_is_an_error_of_that_call_and_not_of_the_run():
+    async def give_up(call_next, call, ctx):
+        if call.id == "c2":
+            return await call_next(call, ctx)
+        task = asyncio.create_task(call_next(call, ctx))
+        task.cancel()
+        return await task
+
+    llm = ScriptedLLM(
+        calls(("ping", {"host": "a"}, "c1"), ("ping", {"host": "b"}, "c2")), "done"
+    )
+    result = await agent(llm, Around(give_up)).run("go")
+
+    assert result.output == "done"
+    assert sorted(tool_results(llm.requests[1].messages)) == [
+        ("c1", "ping", "ERROR: CancelledError", True),
+        ("c2", "ping", "pong b", False),
+    ]
