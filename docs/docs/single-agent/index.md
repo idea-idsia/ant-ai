@@ -464,6 +464,8 @@ async for event in agent.stream(state, ctx=ctx):
 
 The same works for `ainvoke` and for a [`Workflow`](#adding-a-workflow). With `run`, pass `result.state` instead.
 
+### Keeping a long conversation small
+
 To keep a long conversation within the model's context window, add a [`HistoryCompressionHook`][ant_ai.hooks.builtins.history_compression.HistoryCompressionHook], which replaces the older messages with a summary:
 
 ```python
@@ -473,6 +475,29 @@ agent = Agent(system_prompt="...", llm=llm, hooks=[hook])
 ```
 
 It goes by the tokens the model reported for its last call, which include the system prompt and the tools, and estimates the messages added since. The window is that of the agent's `llm`, which `LiteLLMChat` knows for many models, unless you set `context_window` on the hook. Over A2A, each turn starts from an estimate of the whole conversation until its first model call.
+
+Tool results take most of the context of a long run, and the model rarely needs the old ones again. [`ToolResultClearingHook`][ant_ai.hooks.builtins.tool_result_clearing.ToolResultClearingHook] replaces their content with a short note in what the model receives; the `State` keeps the full results. It costs no model call and loses less than a summary, and the two work together:
+
+```python
+from ant_ai.hooks.builtins import HistoryCompressionHook, ToolResultClearingHook
+
+agent = Agent(
+    ...,
+    hooks=[
+        ToolResultClearingHook(
+            min_tokens=20_000,  # clear when the old results reach this size
+            keep_last=4,  # the most recent results stay
+            # and so do all those of these tools; a method `read` of a class `Docs` is "Docs_read"
+            keep_tools={"read_guidelines", "Docs_read"},
+        ),
+        HistoryCompressionHook(llm=llm, max_token_ratio=0.75, context_window=128_000),
+    ],
+)
+```
+
+Old results are cleared together each time those not cleared yet reach `min_tokens`, not one at every call, so the provider's prompt cache stays valid in between. A higher `min_tokens` clears less often. The results of the last tool calls are always sent in full, even when they are more than `keep_last`.
+
+When the model reports its token usage, cleared results no longer count towards `max_token_ratio`, so summaries come later or not at all. Leave room between `min_tokens` and that threshold (96,000 tokens above) for the rest of the input, or the summary comes before any result is cleared. Without reported usage, as on the first call of each message served over A2A, or with `max_messages`, the full conversation counts and clearing postpones nothing.
 
 ## Adding a Workflow
 

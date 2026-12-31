@@ -9,7 +9,11 @@ from ant_ai.agent.agent import Agent
 from ant_ai.core.message import Message
 from ant_ai.core.response import TokenUsage
 from ant_ai.core.types import State
-from ant_ai.hooks.builtins import HistoryCompressionHook, LLMGuardrailHook
+from ant_ai.hooks.builtins import (
+    HistoryCompressionHook,
+    LLMGuardrailHook,
+    ToolResultClearingHook,
+)
 from ant_ai.hooks.protocol import (
     AgentHook,
     PostModelFallback,
@@ -417,3 +421,36 @@ async def test_a_limit_of_messages_needs_no_window():
     lead = Agent(system_prompt="s", llm=ScriptedLLM("a"), hooks=[hook])
 
     assert (await lead.run(QUESTION)).output == "a"
+
+
+@pytest.mark.parametrize(("reported", "summaries"), [(True, 0), (False, 2)])
+async def test_clearing_old_results_postpones_summaries_when_usage_is_reported(
+    reported, summaries
+):
+    @tool
+    def fetch() -> str:
+        """Fetch a page."""
+        return "x" * 400
+
+    replies = iter([call("fetch")] * 12)
+
+    def respond(request):
+        reply = next(replies, answer("done"))
+        size = sum(len(m.content or "") for m in request.messages) // 4
+        return used(reply, size) if reported else reply
+
+    summariser = ScriptedLLM(respond=lambda _: "SUMMARY")
+    clearing = ToolResultClearingHook(min_tokens=100, keep_last=1)
+    compression = HistoryCompressionHook(
+        llm=summariser, max_token_ratio=0.5, context_window=WINDOW, keep_last=2
+    )
+    lead = Agent(
+        system_prompt="s",
+        llm=ScriptedLLM(respond=respond),
+        hooks=[clearing, compression],
+        tools=[fetch],
+    )
+
+    await lead.run("go", max_steps=20)
+
+    assert len(summariser.requests) == summaries
