@@ -45,6 +45,15 @@ def server() -> A2AServer:
     )
 
 
+def test_servers_without_a_workflow_do_not_share_the_default_one():
+    agent = Agent(name="a", system_prompt="s", llm=ScriptedLLM())
+    first, second = (A2AServer(agent=agent, agent_card=AgentCard()) for _ in range(2))
+
+    first.workflow.add_node("extra", lambda *_: None)
+
+    assert "extra" not in second.workflow.nodes
+
+
 @pytest.mark.parametrize("app", ["fastapi_app", "starlette_app"])
 def test_both_apps_serve_the_given_agent_card(server, app):
     response = TestClient(getattr(server, app)()).get("/.well-known/agent-card.json")

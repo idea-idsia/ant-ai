@@ -84,5 +84,5 @@ class ToolResults:
             output=ToolOutput(results=tuple(self._results)),
             transition=Transition(action=TransitionAction.END)
             if self._clarifications
-            else Transition(action=TransitionAction.CONTINUE, next_step="llm"),
+            else Transition(action=TransitionAction.CONTINUE),
         )

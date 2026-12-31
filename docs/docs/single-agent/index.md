@@ -242,7 +242,7 @@ agent = Agent(..., tools=tools)
 
 Tools are named `remote_<tool>`. Characters that LLM providers do not accept in a tool name become `_`.
 
-A server that runs locally over stdio is started with [`MCPStdioServer`][ant_ai.tools.tool.MCPStdioServer]. The process keeps running, and keeps its state, until you close it:
+A server that runs locally over stdio is started with [`MCPStdioServer`][ant_ai.tools.mcp_tools.MCPStdioServer]. The process keeps running, and keeps its state, until you close it:
 
 ```python
 from ant_ai.tools import MCPStdioServer
@@ -336,16 +336,14 @@ def whoami(ctx: MyContext) -> str:
     return f"{ctx.user_id} @ {ctx.tenant}"
 
 
-server = A2AServer(
-    agent=agent, workflow=workflow, agent_card=card, context_class=MyContext
-)
+server = A2AServer(agent=agent, agent_card=card, context_class=MyContext)
 ```
 
 Two hooks control how the subclass behaves:
 
 - `from_metadata(session_id=..., metadata=...)` builds the context from the request metadata (the A2A message `metadata`, i.e. `request_metadata` on [`A2AClient.send_message`][ant_ai.a2a.client.client.A2AClient.send_message]). Fields are filled **by name** — a `tenant` key fills `tenant` — and unknown keys are ignored. Override it to map a different wire shape onto your fields.
 - `trace_attributes()` returns the fields bound to the run's trace and sent with `workflow.start`. The default is `session_id` and `user_id`. Extend it to surface your own — and keep secrets out, since these reach whatever observability backend is configured.
-- `outbound_metadata()` is what the context forwards when an agent calls *another* agent through [`A2AAgentTool`][ant_ai.a2a.client.tool.A2AAgentTool] — every set field except `session_id` (it travels as the A2A `context_id`) and the per-callee `llm_settings`/`workflow_settings`. Whether a remote agent *receives* it is decided per agent by `A2AConfig.trusted`: a trusted agent gets the trace context and this metadata; mark third-party agents `trusted=False` and they get the message and the session id only. The callee's `from_metadata` rebuilds it.
+- `outbound_metadata()` is what the context forwards when an agent calls *another* agent through [`A2AAgentTool`][ant_ai.a2a.client.tool.A2AAgentTool] — every set field except `session_id` (it travels as the A2A `context_id`). Whether a remote agent *receives* it is decided per agent by `A2AConfig.trusted`: a trusted agent gets the trace context and this metadata; mark third-party agents `trusted=False` and they get the message and the session id only. The callee's `from_metadata` rebuilds it.
 
 When calling the agent directly, construct the subclass yourself: `agent.ainvoke(..., ctx=MyContext(session_id="s1", tenant="acme"))`.
 
@@ -577,6 +575,14 @@ final_state = await workflow.ainvoke(agent, ctx=ctx, state=initial_state)
 state = State()
 state.add_message(Message(role="user", content="..."))
 state.artefacts.append({"generated_code": "def foo(): ..."})
+```
+
+### Serving an agent without a workflow
+
+`A2AServer`, `ACPServer` and `colony.agent()` take a workflow, but do not need one: by default they run the agent once per request, with the default step limit of `agent.stream()`. To change the limit, pass that one-node workflow yourself:
+
+```python
+server = ACPServer(agent=agent, workflow=Workflow.of_agent(max_steps=30))
 ```
 
 ## Full example

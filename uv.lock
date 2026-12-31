@@ -222,6 +222,7 @@ source = { editable = "." }
 dependencies = [
     { name = "a2a-sdk", extra = ["http-server", "sql", "telemetry"] },
     { name = "agent-client-protocol" },
+    { name = "anyio" },
     { name = "fastapi" },
     { name = "litellm" },
     { name = "loguru" },
@@ -300,6 +301,7 @@ docs = [
 requires-dist = [
     { name = "a2a-sdk", extras = ["sql", "http-server", "telemetry"], specifier = ">=1.4.1" },
     { name = "agent-client-protocol", specifier = ">=1.2.0" },
+    { name = "anyio", specifier = ">=4.10" },
     { name = "datafog", marker = "extra == 'all'", specifier = ">=4.12.0" },
     { name = "datafog", marker = "extra == 'datafog'", specifier = ">=4.12.0" },
     { name = "fastapi", specifier = ">=0.170.1" },

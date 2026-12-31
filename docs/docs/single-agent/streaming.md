@@ -83,7 +83,6 @@ An [`Agent`][ant_ai.agent.agent.Agent]'s own `stream()` always emits deltas inte
 colony.agent(
     "assistant",
     agent=agent,
-    workflow=workflow,
     card=card,
     stream_artifacts=True,  # default; set False to stop forwarding deltas
 )
