@@ -423,10 +423,8 @@ async def test_a_limit_of_messages_needs_no_window():
     assert (await lead.run(QUESTION)).output == "a"
 
 
-@pytest.mark.parametrize(("reported", "summaries"), [(True, 0), (False, 2)])
-async def test_clearing_old_results_postpones_summaries_when_usage_is_reported(
-    reported, summaries
-):
+@pytest.mark.parametrize("reported", [True, False])
+async def test_clearing_old_results_postpones_summaries(reported):
     @tool
     def fetch() -> str:
         """Fetch a page."""
@@ -453,4 +451,25 @@ async def test_clearing_old_results_postpones_summaries_when_usage_is_reported(
 
     await lead.run("go", max_steps=20)
 
-    assert len(summariser.requests) == summaries
+    assert not summariser.requests
+
+
+async def test_summaries_fit_the_window_when_old_results_are_cleared():
+    reported: list[int] = []
+    lead, summariser = compressing(
+        llm=measuring(150, reported),
+        tools=[read],
+        hooks=[ToolResultClearingHook(min_tokens=300, keep_last=1)],
+        context_window=2_000,
+        keep_last=2,
+    )
+
+    result = await lead.run("task", max_steps=151)
+    in_run = len(summariser.requests)
+    # Without its usage, as when the conversation is rebuilt over A2A.
+    await lead.run("q2", state=State(messages=result.state.messages))
+
+    sizes = [len(r.contents[0]) // 4 for r in summariser.requests]
+    assert in_run >= 1
+    assert max(sizes) <= 2_000
+    assert max(reported) <= 2_000

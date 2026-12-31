@@ -1,13 +1,12 @@
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator
 from typing import ClassVar
 
 from pydantic import BaseModel, Field
 
 from ant_ai.core.message import BaseMessage, ToolCallMessage, ToolCallResultMessage
-from ant_ai.core.types import InvocationContext, State
-from ant_ai.hooks.protocol import AgentHook, WrapCall
+from ant_ai.core.tokens import estimate_tokens
+from ant_ai.hooks.protocol import AgentHook
 
 _CLEARED = "[Result cleared. Call the tool again if you need it.]"
 
@@ -30,15 +29,12 @@ class ToolResultClearingHook(AgentHook, BaseModel):
 
     name: ClassVar[str] = "tool_result_clearing"
 
-    # Only the input to the model changes, never its output.
-    stream_safe: ClassVar[bool] = True
-
     min_tokens: int = Field(
         default=20_000,
         gt=0,
         description=(
             "Clear when the old results not cleared yet reach this many tokens, "
-            "estimated at 4 characters each."
+            "estimated from their length."
         ),
     )
     keep_last: int = Field(
@@ -55,32 +51,15 @@ class ToolResultClearingHook(AgentHook, BaseModel):
         ),
     )
 
-    async def wrap_model_call(
-        self,
-        call_next: WrapCall,
-        state: State,
-        ctx: InvocationContext | None,
-    ) -> AsyncGenerator:
-        """Call the model on a copy of `state` whose old tool results are cleared.
-
-        Args:
-            call_next: The next callable in the chain to delegate to.
-            state: Current agent state; its messages are kept as they are.
-            ctx: Invocation context, or None if not available.
-        """
-        if cleared := self._cleared(state.messages):
-            state = state.model_copy(
-                update={
-                    "messages": [
-                        m.model_copy(update={"content": _CLEARED})
-                        if i in cleared
-                        else m
-                        for i, m in enumerate(state.messages)
-                    ]
-                }
-            )
-        async for item in call_next(state, ctx):
-            yield item
+    def model_view(self, messages: list[BaseMessage]) -> list[BaseMessage]:
+        """`messages` with the old tool results cleared."""
+        cleared: set[int] = self._cleared(messages)
+        if not cleared:
+            return messages
+        return [
+            m.model_copy(update={"content": _CLEARED}) if i in cleared else m
+            for i, m in enumerate(messages)
+        ]
 
     def _cleared(self, messages: list[BaseMessage]) -> set[int]:
         """Indexes of the results to clear.
@@ -100,9 +79,8 @@ class ToolResultClearingHook(AgentHook, BaseModel):
                     for r in waiting[: max(0, len(waiting) - self.keep_last)]
                     if r < last_call
                 ]
-                if sum(len(messages[r].content or "") for r in old) >= (
-                    4 * self.min_tokens
-                ):
+                chars: int = sum(len(messages[r].content or "") for r in old)
+                if estimate_tokens(chars) >= self.min_tokens:
                     cleared.update(old)
                     waiting = waiting[len(old) :]
             if isinstance(message, ToolCallMessage):

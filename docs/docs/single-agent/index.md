@@ -497,7 +497,7 @@ agent = Agent(
 
 Old results are cleared together each time those not cleared yet reach `min_tokens`, not one at every call, so the provider's prompt cache stays valid in between. A higher `min_tokens` clears less often. The results of the last tool calls are always sent in full, even when they are more than `keep_last`.
 
-When the model reports its token usage, cleared results no longer count towards `max_token_ratio`, so summaries come later or not at all. Leave room between `min_tokens` and that threshold (96,000 tokens above) for the rest of the input, or the summary comes before any result is cleared. Without reported usage, as on the first call of each message served over A2A, or with `max_messages`, the full conversation counts and clearing postpones nothing.
+Cleared results no longer count towards `max_token_ratio`, so summaries come later or not at all, and a summary does not include them: list the tools whose results must not be lost in `keep_tools`. Leave room between `min_tokens` and that threshold (96,000 tokens above) for the rest of the input, or the summary comes before any result is cleared. With `max_messages`, clearing postpones nothing.
 
 ## Adding a Workflow
 

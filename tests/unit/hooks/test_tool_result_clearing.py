@@ -233,7 +233,7 @@ async def test_replies_still_stream_live():
     assert results(llm.seen[-1]) == "--c"
 
 
-async def test_history_compression_summarises_the_full_results():
+async def test_history_compression_does_not_see_the_cleared_results():
     summariser = ScriptedLLM("SUMMARY")
     llm = ScriptedLLM(*fetches("abcd"), "done")
     compression = HistoryCompressionHook(llm=summariser, max_messages=9, keep_last=2)
@@ -242,8 +242,9 @@ async def test_history_compression_summarises_the_full_results():
 
     assert [results(seen) for seen in llm.seen] == ["", "a", "ab", "--c", "d"]
     request = summariser.seen[0][0].content
-    assert "a" * SIZE in request
-    assert NOTE not in request
+    assert request.count(NOTE) == 2
+    assert "a" * SIZE not in request
+    assert "c" * SIZE in request
 
 
 async def test_a_plan_whose_result_is_cleared_is_still_shown(
