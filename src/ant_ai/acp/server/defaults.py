@@ -16,6 +16,7 @@ from acp.schema import (
     ListProvidersResponse,
     LogoutResponse,
     McpCapabilities,
+    QuotaStatusResponse,
     SessionCapabilities,
     SessionCloseCapabilities,
     SessionDeleteCapabilities,
@@ -79,7 +80,7 @@ class ACPAgentDefaults(ACPAgent):
         pass
 
     # The adapter advertises none of the capabilities below (auth status,
-    # providers, session archive/status/options/title, MCP over ACP). Requests are refused so a
+    # quota, providers, session archive/status/options/title, MCP over ACP). Requests are refused so a
     # client never mistakes a missing feature for an empty success; notifications
     # need no reply and are dropped.
 
@@ -103,6 +104,9 @@ class ACPAgentDefaults(ACPAgent):
 
     async def auth_status(self, **kwargs: Any) -> AuthStatusResponse:
         raise RequestError.method_not_found(AGENT_METHODS["auth_status"])
+
+    async def quota_status(self, **kwargs: Any) -> QuotaStatusResponse:
+        raise RequestError.method_not_found(AGENT_METHODS["quota_status"])
 
     async def archive_session(
         self, session_id: str, **kwargs: Any

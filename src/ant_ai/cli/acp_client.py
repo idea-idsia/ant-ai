@@ -298,6 +298,9 @@ class _Client(Client):
     async def auth_status_update(self, *args: Any, **kwargs: Any) -> None:
         pass
 
+    async def quota_status_update(self, *args: Any, **kwargs: Any) -> None:
+        pass
+
     # File system, terminal, elicitation and MCP: not offered (see the class docstring).
 
     async def write_text_file(self, *args: Any, **kwargs: Any) -> None:

@@ -31,11 +31,6 @@ McpServer = HttpMcpServer | SseMcpServer | AcpMcpServer | McpServerStdio
 McpServers = list[McpServer] | None
 
 
-def unknown_session(session_id: str) -> RequestError:
-    """The ACP error for a request naming a session that does not exist."""
-    return RequestError(-32002, "Resource not found", {"sessionId": session_id})
-
-
 def _now() -> str:
     return datetime.now(UTC).isoformat()
 
@@ -144,7 +139,7 @@ class ACPSessions:
     def require(self, session_id: str) -> list[BaseMessage]:
         """The session's history; raises the ACP error if there is no such session."""
         if session_id not in self.histories:
-            raise unknown_session(session_id)
+            raise RequestError.session_not_found(session_id)
         return self.histories[session_id]
 
     def touch(self, session_id: str) -> None:
@@ -191,7 +186,7 @@ class ACPSessions:
             if session_id not in self.histories:
                 # Closed while its servers were loading.
                 await _close(stdio)
-                raise unknown_session(session_id)
+                raise RequestError.session_not_found(session_id)
             old: list[MCPStdioServer] = self.stdio.get(session_id, [])
             self.mcp_tools[session_id] = tools
             self.stdio[session_id] = stdio
@@ -228,7 +223,7 @@ class ACPSessions:
             tools, stdio = await load_mcp_tools(mcp_servers, cwd)
             if session_id not in self.histories:
                 await _close(stdio)
-                raise unknown_session(session_id)
+                raise RequestError.session_not_found(session_id)
         new_id: str = self._add(
             cwd,
             list(self.histories[session_id]),
