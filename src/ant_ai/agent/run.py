@@ -45,7 +45,7 @@ class RunResult[T]:
 def run_state(
     prompt: str | Sequence[BaseMessage] | State, previous: State | None
 ) -> State:
-    """The state a run starts from, which shares no message list with its arguments."""
+    """The state a run starts from, which shares nothing with its arguments."""
     if isinstance(prompt, State):
         if previous is not None:
             raise TypeError("Pass the conversation either as `prompt` or as `state`.")
@@ -54,10 +54,7 @@ def run_state(
         [Message(role="user", content=prompt)] if isinstance(prompt, str) else prompt
     )
     base: State = previous if previous is not None else State()
-    return base.model_copy(
-        update={
-            "messages": [*base.messages, *new],
-            "artefacts": list(base.artefacts),
-            "compression_context": None,
-        }
+    current: State = base.model_copy(
+        update={"messages": [*base.messages, *new], "compression_context": None}
     )
+    return current.model_copy(deep=True)

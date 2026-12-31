@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 
 import pytest
 from pydantic import BaseModel, ValidationError
@@ -13,6 +14,7 @@ from ant_ai.core.result import ClarificationNeededOutput
 from ant_ai.core.types import InvocationContext, State
 from ant_ai.hooks.builtins.history_compression import HistoryCompressionHook
 from ant_ai.hooks.builtins.llm_guardrail import LLMGuardrailHook
+from ant_ai.hooks.protocol import AgentHook
 from ant_ai.tools.tool import tool
 from tests.fakes import ScriptedLLM, answer, call, calls
 
@@ -23,6 +25,7 @@ class City(BaseModel):
 
 class Trip(State):
     budget: int = 0
+    stops: list[str] = []
 
 
 @tool
@@ -86,6 +89,27 @@ async def test_a_conversation_continues_from_a_result_without_changing_it():
         ["Today?", "sunny", "Tomorrow?"],
         ["Today?", "sunny", "Next week?"],
     ]
+
+
+@pytest.mark.parametrize("as_prompt", [True, False], ids=["prompt", "state"])
+async def test_changes_made_during_a_run_do_not_reach_the_state_it_started_from(
+    as_prompt,
+):
+    class AddStop(AgentHook):
+        async def before_agent(self, state, ctx):
+            state.stops.append("Lugano")
+            state.artefacts[0]["seen"] = True
+            state.messages[0].content = "changed"
+
+    start = Trip(messages=[user("go")], stops=["Bern"], artefacts=[{}])
+    before = start.model_copy(deep=True)
+    lead = agent("done", hooks=[AddStop()])
+
+    result = await (lead.run(start) if as_prompt else lead.run("now", state=start))
+
+    assert start == before
+    assert isinstance(result.state, Trip)
+    assert result.state.stops == ["Bern", "Lugano"]
 
 
 async def test_two_conversations_at_once_are_refused():
@@ -211,6 +235,28 @@ async def test_a_run_inside_a_tool_counts_for_both_runs():
 
     assert inner[0].usage == TokenUsage(input_tokens=7, output_tokens=1)
     assert result.usage == TokenUsage(input_tokens=37, output_tokens=3)
+
+
+async def test_usage_counts_runs_in_parallel_threads(monkeypatch):
+    add = TokenUsage.__add__
+
+    def slow_add(self, other):
+        time.sleep(0.02)
+        return add(self, other)
+
+    monkeypatch.setattr(TokenUsage, "__add__", slow_add)
+
+    @tool
+    def compute(tokens: int) -> str:
+        """Compute."""
+        return agent(used("42", tokens), name="helper").run_sync("compute").output
+
+    parallel = calls(*(("compute", {"tokens": 10**i}, f"c{i}") for i in range(4)))
+    lead = agent(used(parallel, 10_000), used("done", 20_000), tools=[compute])
+
+    result = await lead.run("go")
+
+    assert result.usage == TokenUsage(input_tokens=31_111, output_tokens=6)
 
 
 async def test_usage_includes_the_guardrail_judge_and_the_compression_summary():

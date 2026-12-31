@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from contextvars import ContextVar
+from threading import Lock
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -11,14 +12,16 @@ if TYPE_CHECKING:
 
 
 class UsageCounter:
-    """Adds up the tokens of the model calls made while it is active."""
+    """Adds up the tokens of the model calls made while it is active, in any thread."""
 
     def __init__(self, outer: UsageCounter | None = None) -> None:
         self.total: TokenUsage | None = None
         self._outer: UsageCounter | None = outer
+        self._lock = Lock()
 
     def add(self, usage: TokenUsage) -> None:
-        self.total = usage if self.total is None else self.total + usage
+        with self._lock:
+            self.total = usage if self.total is None else self.total + usage
         if self._outer is not None:
             self._outer.add(usage)
 
