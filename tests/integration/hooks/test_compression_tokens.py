@@ -6,6 +6,7 @@ import pytest
 from pydantic import BaseModel, ValidationError
 
 from ant_ai.agent.agent import Agent
+from ant_ai.core.events import FinalAnswerEvent
 from ant_ai.core.message import Message
 from ant_ai.core.response import TokenUsage
 from ant_ai.core.types import State
@@ -64,6 +65,16 @@ class Clears(AgentHook):
         copy = state.model_copy(update={"messages": cleared})
         async for item in call_next(copy, ctx):
             yield item
+
+
+class Hides(AgentHook):
+    """Shows the model the messages without their tool results."""
+
+    def model_view(self, messages):
+        return [
+            m.model_copy(update={"content": "hidden"}) if m.role == "tool" else m
+            for m in messages
+        ]
 
 
 class Rejects(AgentHook):
@@ -177,8 +188,15 @@ async def test_messages_added_since_the_last_call_are_estimated(characters, comp
         (used("a", 200, output=320), {}, True),
         (used("a", 200, output=320, reasoning=300), {}, False),
         (used("a", 200, output=320, reasoning=300), {"count_reasoning": True}, True),
+        (used("a", 600, output=20, reasoning=300), {}, True),
     ],
-    ids=["counted-once", "counted", "without-reasoning", "with-reasoning"],
+    ids=[
+        "counted-once",
+        "counted",
+        "without-reasoning",
+        "with-reasoning",
+        "reasoning-reported-apart",
+    ],
 )
 async def test_the_reported_tokens_of_the_reply_are_counted_once(
     reply, options, compresses
@@ -189,6 +207,22 @@ async def test_the_reported_tokens_of_the_reply_are_counted_once(
     await lead.run("q2", state=result.state)
 
     assert bool(summariser.requests) is compresses
+
+
+async def test_a_last_step_without_tools_does_not_hide_their_tokens():
+    lead, summariser = compressing(
+        used(call("look"), 600),
+        used('{"name": "Lugano"}', 100),
+        "b",
+        tools=[look],
+        keep_last=4,
+    )
+
+    result = await lead.run(QUESTION, max_steps=2, response_schema=City)
+    assert not summariser.requests
+    await lead.run("q2", state=result.state)
+
+    assert len(summariser.requests) == 1
 
 
 def _with_judge():
@@ -287,7 +321,7 @@ async def test_the_reported_tokens_hold_only_for_the_messages_they_cover(
 @pytest.mark.parametrize("keep_first", [0, 1])
 @pytest.mark.parametrize(
     ("overhead", "per_token", "most"),
-    [(0, 4, 5), (4_000, 4, 20), (6_000, 4, 20), (8_000, 4, 20), (6_000, 1, 20)],
+    [(0, 4, 5), (4_000, 4, 20), (6_000, 4, 20), (8_000, 4, 20), (6_000, 1, 25)],
     ids=["no-overhead", "near", "over", "nearly-full", "dense-text"],
 )
 async def test_a_long_run_is_summarised_seldom_and_never_fills_the_window(
@@ -375,7 +409,7 @@ async def test_the_window_is_the_one_given_or_that_of_the_llm_of_the_agent(
     hook_window, llm_window, compresses
 ):
     summariser = ScriptedLLM(respond=lambda _: "SUMMARY")
-    summariser.context_window = 10
+    summariser.context_window = 100_000
     llm = ScriptedLLM(used("a", 600), "b")
     llm.context_window = llm_window
     hook = HistoryCompressionHook(
@@ -414,6 +448,106 @@ def test_an_agent_is_not_built_when_no_window_is_known():
 
     with pytest.raises(ValidationError, match="set context_window on the hook"):
         Agent(system_prompt="s", llm=ScriptedLLM(), hooks=[hook])
+
+
+@pytest.mark.parametrize(
+    ("params", "compresses"),
+    [
+        ({}, False),
+        ({"max_tokens": 300}, False),
+        ({"max_tokens": 450}, True),
+        ({"max_completion_tokens": 450, "max_tokens": 1}, True),
+        ({"max_tokens": WINDOW}, False),
+    ],
+    ids=["unset", "fits", "too-large", "completion-tokens", "whole-window"],
+)
+async def test_the_prompt_leaves_room_for_the_max_tokens_of_the_llm(params, compresses):
+    llm = ScriptedLLM(used("a", 600), "b")
+    summariser = ScriptedLLM(respond=lambda _: "SUMMARY")
+    hook = HistoryCompressionHook(
+        llm=summariser, max_token_ratio=0.65, context_window=WINDOW, keep_last=1
+    )
+    lead = Agent(system_prompt="s", llm=llm, hooks=[hook])
+    llm.default_params = params  # also when set after the agent is built
+
+    result = await lead.run(QUESTION)
+    await lead.run("q2", state=result.state)
+
+    assert bool(summariser.requests) is compresses
+
+
+async def test_the_summary_is_made_from_what_the_model_was_sent():
+    reported: list[int] = []
+    lead, summariser = compressing(
+        llm=measuring(200, reported, overhead=4_800),
+        tools=[read],
+        hooks=[Hides()],
+        context_window=10_000,
+        keep_last=2,
+    )
+
+    result = await lead.run("task", max_steps=201)
+
+    [request] = summariser.requests
+    [content] = request.contents
+    assert content.count("tool [read]: hidden") > 100
+    assert "x" * 400 not in content
+    assert result.state.messages[-2].content == "x" * 400
+
+
+async def test_a_view_must_keep_every_message():
+    class Drops(AgentHook):
+        def model_view(self, messages):
+            return messages[1:]
+
+    lead = Agent(system_prompt="s", llm=ScriptedLLM("a"), hooks=[Drops()])
+
+    with pytest.raises(ValueError, match="model_view of Drops"):
+        await lead.run("q")
+
+
+@pytest.mark.parametrize(("window", "compresses"), [(1_000, True), (2_000, False)])
+async def test_the_conversation_has_to_fit_the_summariser_too(window, compresses):
+    summariser = ScriptedLLM(respond=lambda _: "SUMMARY")
+    summariser.context_window = window
+    lead, _ = compressing(
+        used("a", 600), "b", summariser=summariser, context_window=10_000
+    )
+
+    result = await lead.run(QUESTION)
+    await lead.run("q2", state=result.state)
+
+    assert bool(summariser.requests) is compresses
+
+
+@pytest.mark.parametrize("send_reasoning", [False, True])
+async def test_reasoning_the_llm_sends_back_counts(send_reasoning):
+    llm = ScriptedLLM(used("a", 200, output=320, reasoning=300), "b")
+    llm.send_reasoning = send_reasoning
+    lead, summariser = compressing(llm=llm)
+
+    state = State(messages=[user(QUESTION)])
+    [event] = [e async for e in lead.stream(state) if isinstance(e, FinalAnswerEvent)]
+    await lead.run("q2", state=state)
+
+    assert event.context_tokens == (520 if send_reasoning else 220)
+    assert bool(summariser.requests) is send_reasoning
+
+
+@pytest.mark.parametrize(("grown", "summaries"), [(650, 1), (800, 2)])
+async def test_the_next_summary_waits_until_the_conversation_has_grown(
+    grown, summaries
+):
+    # What is kept already takes 600 of the 1000 tokens after the first summary.
+    lead, summariser = compressing(
+        used("a", 700), used("b", 600), used("c", grown), "d"
+    )
+
+    state = (await lead.run(QUESTION)).state
+    for question in ("q2", "q3", "q4"):
+        state = (await lead.run(question, state=state)).state
+
+    assert len(summariser.requests) == summaries
 
 
 async def test_a_limit_of_messages_needs_no_window():

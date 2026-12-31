@@ -13,7 +13,7 @@ from ant_ai.steps.usage import record_usage
 
 if TYPE_CHECKING:
     from ant_ai.core.message import BaseMessage, ToolCall
-    from ant_ai.core.response import ChatLLMResponse
+    from ant_ai.core.response import ChatLLMResponse, TokenUsage
     from ant_ai.core.types import InvocationContext, State
 
 
@@ -46,6 +46,13 @@ class LLMStep(BaseModel):
 
     def _context_window(self) -> int | None:
         return getattr(self.llm, "context_window", None)
+
+    def _context_tokens(self, usage: TokenUsage | None) -> int | None:
+        if usage is None:
+            return None
+        return usage.context_tokens(
+            with_reasoning=bool(getattr(self.llm, "send_reasoning", False))
+        )
 
     def _generation_span(
         self, llm_input: list[BaseMessage], state: State, *, stream: bool = False
@@ -81,7 +88,13 @@ class LLMStep(BaseModel):
         tool_calls: list[ToolCall] = response.tool_calls or []
         reasoning = getattr(response, "reasoning", None)
         for item in response_items(
-            raw, tool_calls, reasoning, None, response.usage, self._context_window()
+            raw,
+            tool_calls,
+            reasoning,
+            None,
+            response.usage,
+            self._context_window(),
+            self._context_tokens(response.usage),
         ):
             yield item
 
@@ -128,5 +141,6 @@ class LLMStep(BaseModel):
             response.stream_id,
             response.usage,
             self._context_window(),
+            self._context_tokens(response.usage),
         ):
             yield item
