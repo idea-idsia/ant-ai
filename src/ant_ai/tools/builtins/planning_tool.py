@@ -86,19 +86,17 @@ class PlanningTool(Tool):
         self, todos: list[Todo], ctx: InvocationContext | None = None
     ) -> str:
         """Write the full plan for the current task, replacing the previous one. Use it at the start of a task with several steps, and again whenever an item starts or is done. Keep exactly one item `in_progress` while working."""
-        # Tool arguments reach the method as parsed JSON, not as models.
-        items: list[Todo] = [Todo.model_validate(t) for t in todos]
-        if sum(t.status == "in_progress" for t in items) > 1:
+        if sum(t.status == "in_progress" for t in todos) > 1:
             raise ToolError("only one item can be in_progress at a time")
-        text: str = render_plan(items)
+        text: str = render_plan(todos)
         # Without a conversation there is no next message to keep the plan for:
         # the model sees it in this result.
         if ctx is None:
             return text or "Plan cleared."
-        if not items:
+        if not todos:
             self.store.delete(self.agent, ctx.session_id)
             return "Plan cleared."
-        if all(t.status == "completed" for t in items):
+        if all(t.status == "completed" for t in todos):
             self.store.delete(self.agent, ctx.session_id)
             return f"{text}\n\nAll items are completed, so the plan is cleared."
         self.store.write(self.agent, ctx.session_id, text)

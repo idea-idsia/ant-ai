@@ -82,12 +82,12 @@ async def run_tool_call(
         return _error(tool_name, tool_call_id, str(exc))
 
     tool: Tool = registry[tool_name]
-    call_kwargs: dict[str, Any] = dict(parsed_args)
-    if tool.wants_context:
-        call_kwargs["ctx"] = ctx
     token = current_tool_call.set(tool_call)
     try:
         async with tool_span(tool_name, parsed_args, tool_call_id) as span:
+            call_kwargs: dict[str, Any] = tool._validated_args(parsed_args)
+            if tool.wants_context:
+                call_kwargs = {**call_kwargs, "ctx": ctx}
             res: Any = await tool.ainvoke(**call_kwargs)
             if isinstance(res, ClarificationNeededOutput):
                 return ClarificationNeededOutput(

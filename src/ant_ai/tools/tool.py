@@ -22,6 +22,7 @@ from pydantic import (
     ConfigDict,
     Field,
     PrivateAttr,
+    ValidationError,
     create_model,
     model_serializer,
     model_validator,
@@ -141,10 +142,17 @@ def _inline_simple_refs_in_schema(schema: dict[str, Any]) -> dict[str, Any]:
     return schema
 
 
+def _hide_extra_rule(schema: dict[str, Any]) -> None:
+    schema.pop("additionalProperties", None)
+
+
 def _build_args_model_from_signature(
     func: Callable[..., Any], model_name: str
 ) -> type[BaseModel]:
     sig = inspect.signature(func)
+    takes_any: bool = any(
+        p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+    )
 
     type_hints: dict[str, Any] = {}
     if hasattr(func, "__annotations__"):
@@ -169,7 +177,13 @@ def _build_args_model_from_signature(
 
         fields[name] = (ann, Field(default=default))
 
-    ArgsModel = create_model(model_name, **fields)  # type: ignore
+    config = ConfigDict(
+        extra="allow" if takes_any else "forbid",
+        # Models often send a number for a text such as a postcode.
+        coerce_numbers_to_str=True,
+        json_schema_extra=_hide_extra_rule,
+    )
+    ArgsModel = create_model(model_name, __config__=config, **fields)  # type: ignore
 
     orig_model_json_schema = ArgsModel.model_json_schema.__func__
 
@@ -265,6 +279,7 @@ class Tool(BaseModel):
     _func: Callable[..., Any] | None = PrivateAttr(default=None)
     __namespace_methods__: list[str] = []
     _func_signature: inspect.Signature | None = PrivateAttr(default=None)
+    _args_model: type[BaseModel] | None = PrivateAttr(default=None)
     _wants_ctx: bool = PrivateAttr(default=False)
     # The class-based tool a method tool belongs to, and the method's name.
     _method_of: tuple[Tool, str] | None = PrivateAttr(default=None)
@@ -335,6 +350,28 @@ class Tool(BaseModel):
 
         bound = self._func_signature.bind_partial(*args, **kwargs)
         return self._func(*bound.args, **bound.kwargs)
+
+    def _validated_args(self, args: dict[str, Any]) -> dict[str, Any]:
+        """The arguments of a call as the types the function declares.
+
+        Arguments the model left out are left out here too, so the function's own
+        defaults apply. A tool without an args model, such as an MCP one, gets
+        `args` as they are.
+
+        Raises:
+            ToolError: If the arguments do not fit, naming each one that does not.
+        """
+        if self._args_model is None:
+            return args
+        try:
+            valid: BaseModel = self._args_model.model_validate(args)
+        except ValidationError as exc:
+            problems: str = "; ".join(
+                f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors()
+            )
+            raise ToolError(f"Invalid arguments: {problems}") from exc
+        values: dict[str, Any] = {**valid.__dict__, **(valid.model_extra or {})}
+        return {k: v for k, v in values.items() if k in valid.model_fields_set}
 
     def process_output(self, output: Any, name: str, args: dict[str, Any]) -> Any:
         """What of one result of this tool reaches the model.
@@ -409,6 +446,7 @@ class Tool(BaseModel):
             parameters=schema,
         )
         inst._func = func
+        inst._args_model = args_model
         inst._wants_ctx = "ctx" in inspect.signature(func).parameters
         return inst
 

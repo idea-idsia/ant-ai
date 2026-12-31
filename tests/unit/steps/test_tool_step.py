@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from ant_ai.core.events import ClarificationNeededEvent, ToolResultEvent
 from ant_ai.core.message import Message, ToolCallMessage
@@ -56,6 +56,31 @@ def boom() -> str:
 @tool
 def nope() -> str:
     raise ToolError("file not found: x.txt")
+
+
+@tool
+def order(at: Point, count: int, code: str = "std") -> str:
+    return f"{at!r} {count!r} {code!r}"
+
+
+@tool
+def anything(count: int, **extra: Any) -> str:
+    return f"{count!r} {extra}"
+
+
+class LimitArgs(BaseModel):
+    limit: int = Field(alias="max", le=10)
+
+
+@tool(args_model=LimitArgs)
+def limited(limit: int) -> str:
+    return repr(limit)
+
+
+class Shop(Tool):
+    def buy(self, points: list[Point]) -> str:
+        """Buy."""
+        return repr(points)
 
 
 def ask(name: str = "ask", question: str = "Which file?") -> Tool:
@@ -140,6 +165,47 @@ async def test_each_call_is_answered_with_its_result(
         TransitionAction.CONTINUE,
         "llm",
     )
+
+
+@pytest.mark.parametrize(
+    ("name", "arguments", "content"),
+    [
+        ("order", '{"at": {"x": "1"}, "count": "3"}', "Point(x=1) 3 'std'"),
+        ("order", '{"at": {"x": 1}, "count": 3, "code": 8000}', "Point(x=1) 3 '8000'"),
+        ("anything", '{"count": "3", "color": "red"}', "3 {'color': 'red'}"),
+        ("limited", '{"max": "5"}', "5"),
+        ("Shop_buy", '{"points": [{"x": 1}]}', "[Point(x=1)]"),
+    ],
+    ids=["converted", "number-as-text", "extra-kwargs", "args-model", "method"],
+)
+async def test_arguments_reach_the_tool_as_their_annotated_types(
+    name: str, arguments: str, content: str
+):
+    _, result = await run([order, anything, limited, Shop()], (name, arguments, "c1"))
+
+    [answer] = result.output.results
+    assert (answer["content"], answer["is_error"]) == (content, False)
+
+
+@pytest.mark.parametrize(
+    ("name", "arguments", "problems"),
+    [
+        ("order", '{"at": {}, "count": "x"}', ["at.x: Field required", "count: "]),
+        ("order", '{"at": {"x": 1}}', ["count: Field required"]),
+        ("order", '{"at": {"x": 1}, "count": 1, "zz": 1}', ["zz: Extra inputs"]),
+        ("limited", '{"max": 50}', ["max: Input should be less than"]),
+    ],
+    ids=["wrong-type", "missing", "unknown", "args-model"],
+)
+async def test_arguments_that_do_not_fit_are_reported_by_name(
+    name: str, arguments: str, problems: list[str]
+):
+    _, result = await run([order, limited], (name, arguments, "c1"))
+
+    [answer] = result.output.results
+    assert answer["is_error"]
+    assert answer["content"].startswith("ERROR: Invalid arguments: ")
+    assert all(p in answer["content"] for p in problems)
 
 
 async def test_calls_run_concurrently_and_report_in_completion_order():

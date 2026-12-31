@@ -88,7 +88,7 @@ With [`HistoryCompressionHook`][ant_ai.hooks.builtins.history_compression.Histor
 
 ### Function decorator
 
-The `@tool` decorator turns a plain function into a tool. Type annotations are used to generate the JSON schema the LLM receives.
+The `@tool` decorator turns a plain function into a tool. Type annotations are used to generate the JSON schema the LLM receives, and the arguments of each call are converted to them: a parameter annotated with a Pydantic model receives an instance of it. Arguments that do not fit are reported to the model, which can correct the call.
 
 ```python
 from ant_ai import tool
