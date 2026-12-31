@@ -5,12 +5,14 @@ from typing import TYPE_CHECKING, Any
 
 from ant_ai.core.message import ToolCallResultMessage
 from ant_ai.core.result import ClarificationNeededOutput
+from ant_ai.observer import obs
 from ant_ai.steps.tracing import tool_span
 from ant_ai.tools.tool import current_tool_call, serialize_result
 
 if TYPE_CHECKING:
     from ant_ai.core.message import ToolCall
     from ant_ai.core.types import InvocationContext
+    from ant_ai.hooks import CallTool, ToolCallOutcome
     from ant_ai.tools.registry import ToolRegistry
     from ant_ai.tools.tool import Tool
 
@@ -41,7 +43,11 @@ def parse_args(args_str: str, tool_name: str) -> dict[str, Any]:
     )
 
 
-def _error(tool_name: str, tool_call_id: str, message: str) -> ToolCallResultMessage:
+def _error(
+    tool_name: str, tool_call_id: str, error: str | Exception
+) -> ToolCallResultMessage:
+    # Some exceptions, such as TimeoutError, usually have no message.
+    message: str = str(error) or type(error).__name__
     return ToolCallResultMessage(
         name=tool_name,
         tool_call_id=tool_call_id,
@@ -79,7 +85,7 @@ async def run_tool_call(
             tool_call.function.arguments or "", tool_name
         )
     except ValueError as exc:
-        return _error(tool_name, tool_call_id, str(exc))
+        return _error(tool_name, tool_call_id, exc)
 
     tool: Tool = registry[tool_name]
     token = current_tool_call.set(tool_call)
@@ -103,6 +109,49 @@ async def run_tool_call(
             content=serialized,
         )
     except Exception as exc:
-        return _error(tool_name, tool_call_id, str(exc))
+        return _error(tool_name, tool_call_id, exc)
+    finally:
+        current_tool_call.reset(token)
+
+
+async def run_hooked_call(
+    call_tool: CallTool,
+    tool_call: ToolCall,
+    ctx: InvocationContext | None,
+) -> ToolCallOutcome:
+    """Execute a tool call through its `around_tool` hooks.
+
+    Args:
+        call_tool: The chain of hooks around `run_tool_call`.
+        tool_call: The tool call the model made.
+        ctx: Invocation context, or None if not available.
+
+    Returns:
+        What the hooks return, with the id and tool name of `tool_call`, or an
+        error result if one of them raised or returned something invalid.
+    """
+    name, call_id = tool_call.function.name, tool_call.id
+    # Hooks see the current call too, e.g. to ask the user's permission for it.
+    token = current_tool_call.set(tool_call)
+    try:
+        # A copy, since a hook that edits the call must not edit the conversation.
+        outcome = await call_tool(tool_call.model_copy(deep=True), ctx)
+        # Validated again: `model_copy(update=...)` lets a hook set any value.
+        if isinstance(outcome, ToolCallResultMessage):
+            return ToolCallResultMessage.model_validate(
+                {**dict(outcome), "tool_call_id": call_id, "name": name}
+            )
+        if isinstance(outcome, ClarificationNeededOutput):
+            return ClarificationNeededOutput.model_validate(
+                {**dict(outcome), "tool_call_id": call_id, "tool_name": name}
+            )
+        raise TypeError(
+            "around_tool must return a ToolCallResultMessage or a "
+            f"ClarificationNeededOutput, got {type(outcome).__name__}"
+        )
+    except Exception as exc:
+        # An event, not an exception: refusing a call must not fail the agent's span.
+        await obs.event("hook.error", tool=name, tool_call_id=call_id, error=str(exc))
+        return _error(name, call_id, exc)
     finally:
         current_tool_call.reset(token)

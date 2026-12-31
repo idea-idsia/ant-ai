@@ -257,6 +257,11 @@ class _Wrapping(AgentHook):
             yield item
 
 
+class _AroundTool(AgentHook):
+    async def around_tool(self, call_next, call, ctx):
+        return await call_next(call, ctx)
+
+
 class _DeclaredSafe(_Judging):
     stream_safe = True
 
@@ -267,9 +272,16 @@ class _DeclaredSafe(_Judging):
         (_NoOverride(), True),
         (_Judging(), False),
         (_Wrapping(), False),
+        (_AroundTool(), True),
         (_DeclaredSafe(), True),
     ],
-    ids=["no-override", "after_model", "wrap_model_call", "stream_safe-opt-in"],
+    ids=[
+        "no-override",
+        "after_model",
+        "wrap_model_call",
+        "around_tool",
+        "stream_safe-opt-in",
+    ],
 )
 async def test_live_token_streaming_only_with_stream_safe_hooks(hook, streams):
     events = [

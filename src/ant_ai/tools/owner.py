@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Protocol, runtime_checkable
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from ant_ai.hooks import CallTool
     from ant_ai.llm.protocol import ChatLLM
     from ant_ai.tools.tool import Tool
 
@@ -23,4 +24,8 @@ class ToolOwner(Protocol):
 
     def delegable_tools(self) -> dict[str, Tool]:
         """The tools the agent can hand to a subagent, by name."""
+        ...
+
+    def hooked(self, call_tool: CallTool) -> CallTool:
+        """`call_tool` wrapped in the agent's `around_tool` hooks."""
         ...

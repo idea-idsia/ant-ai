@@ -29,7 +29,8 @@ class StepRunner:
 
     A model step goes through `wrap_model_call` and `after_model`, whose
     verdict passes, replaces, blocks or retries the response with a critique;
-    a tool step goes through `wrap_tool_call`. Every step is observed.
+    a tool step goes through `wrap_tool_call`, and `ToolStep` runs each of its
+    calls through `around_tool`. Every step is observed.
     """
 
     hooks: HookLayer

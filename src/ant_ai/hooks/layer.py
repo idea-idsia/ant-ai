@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from functools import partial
 from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from ant_ai.hooks.protocol import (
     AgentHook,
+    CallTool,
     PostModelBlock,
     PostModelDecision,
     PostModelFallback,
@@ -27,8 +29,8 @@ class HookLayer(BaseModel):
     reverse order (outward). For hooks [A, B, C] the call order is:
     A.before → B.before → C.before → [core] → C.after → B.after → A.after
 
-    `wrap_model_call` and `wrap_tool_call` follow the same onion pattern,
-    building an ASGI-style chain where each hook wraps the next.
+    `wrap_model_call`, `wrap_tool_call` and `around_tool` follow the same onion
+    pattern, building an ASGI-style chain where each hook wraps the next.
     """
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
@@ -134,6 +136,23 @@ class HookLayer(BaseModel):
         wrapped: WrapCall = core
         for hook in reversed(self.hooks):
             wrapped: WrapCall = _make_layer("wrap_tool_call", hook, wrapped)
+        return wrapped
+
+    def around_tool(self, core: CallTool) -> CallTool:
+        """Chains the `around_tool` hooks around `core`, outermost-first.
+
+        Hooks that do not override it are left out of the chain.
+
+        Args:
+            core: Runs a single tool call.
+
+        Returns:
+            A callable with the hooks layered around `core`.
+        """
+        wrapped: CallTool = core
+        for hook in reversed(self.hooks):
+            if type(hook).around_tool is not AgentHook.around_tool:
+                wrapped = partial(hook.around_tool, wrapped)
         return wrapped
 
 

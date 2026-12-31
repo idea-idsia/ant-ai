@@ -23,7 +23,7 @@ class Agent(BaseAgent):
                 system_message=self.system_message,
                 serialized_tools=self._registry.to_serialized(),
             ),
-            act_step=ToolStep(registry=self._registry)
+            act_step=ToolStep(registry=self._registry, hooks=self._hook_layer)
             if self._registry.tools
             else None,
             hooks=self._hook_layer,
