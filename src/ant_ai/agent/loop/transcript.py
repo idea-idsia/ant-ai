@@ -53,8 +53,17 @@ def record_context_usage(
     or critique; `reply` that of the attempt that was accepted. An earlier usage stays
     when the model reports none, as some servers do with zeros.
     """
-    if prompt is not None and prompt.input_tokens:
-        state.context_usage = ContextUsage.of(state.messages, prompt, reply, agent)
+    if prompt is None or not prompt.input_tokens:
+        return
+    compressed: int = 0
+    if state.context_usage is not None:
+        compressed = state.context_usage.compressed_tokens
+    elif state.compression_context is not None:
+        # Compressing drops the usage, so this is the first call since.
+        compressed = prompt.input_tokens
+    state.context_usage = ContextUsage.of(
+        state.messages, prompt, reply, agent, compressed
+    )
 
 
 def final_answer_event(

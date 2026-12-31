@@ -10,7 +10,8 @@ from ant_ai.hooks.protocol import AgentHook
 from ant_ai.memory.protocol import Memory
 
 if TYPE_CHECKING:
-    from ant_ai.llm.protocol import ChatLLM
+    from ant_ai.core.message import BaseMessage
+    from ant_ai.tools.owner import ToolOwner
     from ant_ai.tools.tool import Tool
 
 
@@ -36,12 +37,16 @@ class AgentExtensions(BaseModel):
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
-    def _build_extensions(self, agent_name: str, llm: ChatLLM) -> list[Tool]:
+    def model_view(self, messages: list[BaseMessage]) -> list[BaseMessage]:
+        """`messages` as the agent's hooks let the model see them."""
+        return self._hook_layer.model_view(messages)
+
+    def _build_extensions(self, owner: ToolOwner) -> list[Tool]:
         """Build the hook chain and return the tools memory and planning add."""
         tools: list[Tool] = [] if self.memory is None else [self.memory]
-        hooks: list[AgentHook] = [hook.bind_llm(llm) for hook in self.hooks]
+        hooks: list[AgentHook] = [hook.bind_to(owner) for hook in self.hooks]
         if self.planning:
-            planning_tool, planning_hook = planning_kit(agent_name)
+            planning_tool, planning_hook = planning_kit(owner.name)
             tools.append(planning_tool)
             hooks.append(planning_hook)
         self._hook_layer = HookLayer(hooks=hooks)

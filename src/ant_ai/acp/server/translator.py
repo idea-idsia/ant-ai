@@ -92,11 +92,14 @@ async def _send_usage(event: BaseEvent, client: Client, session_id: str) -> None
     context_window = getattr(event, "context_window", None)
     if usage is None or not context_window:
         return
+    context_tokens: int | None = getattr(event, "context_tokens", None)
+    if context_tokens is None:
+        context_tokens = usage.context_tokens()
     await client.session_update(
         session_id=session_id,
         update=UsageUpdate(
             session_update="usage_update",
-            used=usage.total_tokens,
+            used=context_tokens,
             size=context_window,
         ),
     )

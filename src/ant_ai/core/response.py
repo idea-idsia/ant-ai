@@ -17,8 +17,19 @@ class TokenUsage(BaseModel):
 
     @property
     def total_tokens(self) -> int:
-        """Tokens in the conversation after this call: the prompt and the reply."""
+        """Tokens of the call: the prompt and all that the model generated."""
         return self.input_tokens + self.output_tokens
+
+    def context_tokens(self, *, with_reasoning: bool = False) -> int:
+        """Tokens this call leaves in the conversation: the prompt and the reply.
+
+        The reasoning counts only `with_reasoning`, when the LLM sends it back.
+        """
+        reply: int = self.output_tokens
+        if not with_reasoning:
+            # Some servers do not include the reasoning in the output tokens.
+            reply = max(0, reply - self.reasoning_tokens)
+        return self.input_tokens + reply
 
     def __add__(self, other: TokenUsage) -> TokenUsage:
         return TokenUsage(

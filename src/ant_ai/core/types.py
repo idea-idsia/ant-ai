@@ -93,6 +93,10 @@ class ContextUsage(BaseModel):
     message_size: int = Field(
         description="Characters of those messages, which tell whether they were changed since.",
     )
+    compressed_tokens: int = Field(
+        default=0,
+        description="Tokens of the first prompt after the last compression, 0 if there was none.",
+    )
 
     @classmethod
     def of(
@@ -101,6 +105,7 @@ class ContextUsage(BaseModel):
         prompt: TokenUsage,
         reply: TokenUsage | None,
         agent: tuple[str, str] | None = None,
+        compressed_tokens: int = 0,
     ) -> Self:
         """The usage of a call on `messages`, answered by the call that used `reply`."""
         return cls(
@@ -109,6 +114,7 @@ class ContextUsage(BaseModel):
             reply=reply,
             message_count=len(messages),
             message_size=_size(messages),
+            compressed_tokens=compressed_tokens,
         )
 
     def covers(self, messages: list[BaseMessage]) -> bool:

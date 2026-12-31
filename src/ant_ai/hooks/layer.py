@@ -16,6 +16,7 @@ from ant_ai.hooks.protocol import (
 )
 
 if TYPE_CHECKING:
+    from ant_ai.core.message import BaseMessage
     from ant_ai.core.result import StepResult
     from ant_ai.core.types import InvocationContext, State
 
@@ -108,8 +109,25 @@ class HookLayer(BaseModel):
 
         return _merge_decisions(decisions, result)
 
+    def model_view(self, messages: list[BaseMessage]) -> list[BaseMessage]:
+        """Runs `model_view` on all hooks in registration order.
+
+        Raises:
+            ValueError: If a hook adds or removes messages.
+        """
+        view: list[BaseMessage] = messages
+        for h in self.hooks:
+            view = h.model_view(view)
+            if len(view) != len(messages):
+                raise ValueError(
+                    f"model_view of {type(h).__name__} must return one message for each it gets"
+                )
+        return view
+
     def wrap_model_call(self, core: WrapCall) -> WrapCall:
         """Chains all `wrap_model_call` hooks around `core`, outermost-first.
+
+        They get the state with the messages of `model_view`.
 
         Args:
             core: The innermost callable to wrap.
@@ -120,7 +138,14 @@ class HookLayer(BaseModel):
         wrapped: WrapCall = core
         for hook in reversed(self.hooks):
             wrapped: WrapCall = _make_layer("wrap_model_call", hook, wrapped)
-        return wrapped
+
+        def viewed(state: State, ctx: InvocationContext | None) -> AsyncIterator:
+            view: list[BaseMessage] = self.model_view(state.messages)
+            if view is not state.messages:
+                state = state.model_copy(update={"messages": view})
+            return wrapped(state, ctx)
+
+        return viewed
 
     def wrap_tool_call(self, core: WrapCall) -> WrapCall:
         """Chains all `wrap_tool_call` hooks around `core`, outermost-first.

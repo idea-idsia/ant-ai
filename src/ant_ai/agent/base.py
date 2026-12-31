@@ -90,7 +90,7 @@ class BaseAgent(AgentSkills, AgentExtensions):
         # After `_agents_as_tools` the list holds only tools.
         tools: list[Tool] = [
             *cast("list[Tool]", self.tools),
-            *self._build_extensions(self.name, self.llm),
+            *self._build_extensions(self),
         ]
         self._load_skills()
         self._registry = ToolRegistry()
