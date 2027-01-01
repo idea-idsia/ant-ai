@@ -14,10 +14,11 @@ from ant_ai.core.events import (
     Event,
     FinalAnswerEvent,
 )
+from ant_ai.core.response import TokenUsage
 from ant_ai.core.result import ClarificationNeededOutput
 from ant_ai.hooks.builtins.history_compression import HistoryCompressionHook
 from ant_ai.tools.tool import tool
-from tests.fakes import ScriptedLLM
+from tests.fakes import ScriptedLLM, answer, call
 from tests.integration.a2a.hive import (
     STICKY_AGENT_SYS,
     a2a_client,
@@ -352,6 +353,61 @@ async def test_compression_keeps_the_history_bounded_across_turns(
     counts = [len(s) for s in seen]
     assert max(counts) <= 6, counts
     assert "SUMMARY" in _all_text(seen[-1])
+
+
+def _used(reply, tokens: int):
+    reply = answer(reply) if isinstance(reply, str) else reply
+    usage = TokenUsage(input_tokens=tokens, output_tokens=1)
+    return reply.model_copy(update={"usage": usage})
+
+
+def _compressing(*replies, **options):
+    """A colony whose agent compresses from 500 tokens, its LLM and its summariser."""
+    llm = ScriptedLLM(*replies)
+    summariser = ScriptedLLM(respond=lambda _: "SUMMARY")
+    hook = HistoryCompressionHook(
+        llm=summariser, max_token_ratio=0.5, context_window=1_000, keep_last=1
+    )
+    colony, _, sock = make_colony(llm=llm, hooks=[hook], tools=[echo], **options)
+    return colony.asgi(agent_name="sticky"), sock, llm, summariser
+
+
+@pytest.mark.parametrize("stream_artifacts", [False, True])
+async def test_the_reported_tokens_of_a_turn_reach_the_next_one(stream_artifacts):
+    app, sock, llm, summariser = _compressing(
+        _used(call("echo", {"message": "hi"}), 100),
+        _used("a", 600),
+        "b",
+        stream_artifacts=stream_artifacts,
+    )
+    async with serving(app, sock) as port, a2a_client(port) as client:
+        ctx = str(uuid4())
+        await _send_turn(client, "q" * 400, context_id=ctx)
+        assert not summariser.requests
+        await _send_turn(client, "q2", context_id=ctx)
+
+    assert len(summariser.requests) == 1
+    assert "SUMMARY" in llm.requests[-1].contents[1]
+
+
+async def test_what_a_turn_compressed_stays_compressed_in_the_next():
+    app, sock, llm, summariser = _compressing(
+        _used(call("echo", {"message": "1"}, "c1"), 100),
+        _used(call("echo", {"message": "2"}, "c2"), 600),
+        _used("done", 100),
+        "bye",
+    )
+    async with serving(app, sock) as port, a2a_client(port) as client:
+        await _chain(client, str(uuid4()), "q" * 400, "q2")
+
+    assert len(summariser.requests) == 1
+    before, after = llm.seen[-2:]
+    assert "SUMMARY" in before[1].content
+    assert [m.role for m in before] == ["system", "user", "assistant", "tool"]
+    assert [m.to_provider_dict() for m in after[: len(before)]] == [
+        m.to_provider_dict() for m in before
+    ]
+    assert [m.content for m in after[len(before) :]] == ["done", "q2"]
 
 
 # --- clarifications -------------------------------------------------------------

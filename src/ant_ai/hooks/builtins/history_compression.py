@@ -333,9 +333,4 @@ class HistoryCompressionHook(AgentHook, BaseModel):
             head.append(Message(role="user", content=f"{_SUMMARY_PREFIX}{summary}"))
         state.messages = [*head, *keep]
         state.context_usage = None
-        # Record the compressed baseline (everything before the current trigger message)
-        # so transport layers can persist it for durability across turns.
-        # sanitize_messages removes any tool-call group whose result is the trigger
-        # (the last message), which would otherwise leave an orphaned ToolCallMessage
-        # in the persisted checkpoint and cause a 400 on the next turn.
-        state.compression_context = sanitize_messages(list(state.messages[:-1]))
+        state.compression_context = list(state.messages)

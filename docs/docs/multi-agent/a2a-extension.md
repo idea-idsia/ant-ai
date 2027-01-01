@@ -19,6 +19,7 @@ Its metadata keys are prefixed with the URI, so they cannot clash with another e
 |---|---|
 | `https://idea.idsia.ch/ant-ai/docs/multi-agent/a2a-extension/event` | the ant-ai event |
 | `https://idea.idsia.ch/ant-ai/docs/multi-agent/a2a-extension/compressionCheckpoint` | the compressed history |
+| `https://idea.idsia.ch/ant-ai/docs/multi-agent/a2a-extension/contextUsage` | the tokens the model reported for the conversation |
 
 Agents on ant-ai 1.15 and earlier used the bare keys `event` and `compressionCheckpoint`. Current agents still read them, so they can talk to older agents and rebuild conversations those stored; they write events under both the prefixed and the bare `event` key, so callers on those versions still see them, and checkpoints only under the prefixed key. Only agent messages are read for events and checkpoints: metadata a caller puts on its own messages is ignored.
 
@@ -45,4 +46,8 @@ Streamed artifacts are named `<stream_id>:content` and hold only the text of rep
 
 ## `…/compressionCheckpoint`
 
-When history compression runs, the server stores the compressed conversation in a synthetic agent message with empty text, under the `…/compressionCheckpoint` metadata key: a list of ant-ai messages. The server reads it back to rebuild the history of later turns in the same context; peers can ignore it.
+When history compression runs, the server stores the compressed conversation in a synthetic agent message with empty text, under the `…/compressionCheckpoint` metadata key: an object whose `messages` is a list of ant-ai messages. The server reads it back to rebuild the history of later turns in the same context, which is that conversation and the messages after it; peers can ignore it. Agents on ant-ai 1.19 and earlier stored the list itself, which is still read.
+
+## `…/contextUsage`
+
+At the end of a run whose model reports its tokens, the server stores the count in the metadata of the task, under the `…/contextUsage` key, with the number and the size of the messages it covers and a SHA-256 hash of the name and system prompt of the agent. It lets the next turn know how full the context is before its first model call; peers can ignore it.

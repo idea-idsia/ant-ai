@@ -516,7 +516,7 @@ hook = HistoryCompressionHook(llm=llm, max_token_ratio=0.75)
 agent = Agent(system_prompt="...", llm=llm, hooks=[hook])
 ```
 
-It goes by the tokens the model reported for its last call, which include the system prompt and the tools, and estimates only what the model has not received yet, such as new tool results. The window is that of the agent's `llm`, which `LiteLLMChat` knows for many models, unless you set `context_window` on the hook. It compresses earlier when the LLM's `default_params` set a `max_tokens` that would not fit, or when the hook's `llm` has a smaller window than the agent's. Over A2A, each turn starts from an estimate of the whole conversation until its first model call.
+It goes by the tokens the model reported for its last call, which include the system prompt and the tools, and estimates only what the model has not received yet, such as new tool results. The window is that of the agent's `llm`, which `LiteLLMChat` knows for many models, unless you set `context_window` on the hook. It compresses earlier when the LLM's `default_params` set a `max_tokens` that would not fit, or when the hook's `llm` has a smaller window than the agent's. Over A2A and ACP, both the summary and the reported tokens are kept for the next turns, unless a workflow node replaces the `State`.
 
 Tool results take most of the context of a long run, and the model rarely needs the old ones again. [`ToolResultClearingHook`][ant_ai.hooks.builtins.tool_result_clearing.ToolResultClearingHook] replaces their content with a short note in what the model receives; the `State` keeps the full results. It costs no model call and loses less than a summary, and the two work together:
 

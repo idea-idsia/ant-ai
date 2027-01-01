@@ -6,7 +6,10 @@ from contextvars import Token
 from a2a.server.tasks import TaskUpdater
 
 from ant_ai.a2a.protocol import current_session_id
-from ant_ai.a2a.server.compression import persist_compression_checkpoint
+from ant_ai.a2a.server.compression import (
+    persist_compression_checkpoint,
+    persist_context_usage,
+)
 from ant_ai.a2a.server.observability import observe_workflow
 from ant_ai.core.events import (
     BaseEvent,
@@ -14,6 +17,7 @@ from ant_ai.core.events import (
     CompletedEvent,
     FinalAnswerEvent,
 )
+from ant_ai.core.message import BaseMessage
 from ant_ai.core.types import State
 
 type EventSink = Callable[[BaseEvent, TaskUpdater], Awaitable[None]]
@@ -38,15 +42,21 @@ async def forward_events(
     token: Token[str] = current_session_id.set(session_id)
     questions: list[ClarificationNeededEvent] = []
     last_answer: str | None = None
+    compressed: list[BaseMessage] | None = None
     try:
         async for event in observe_workflow(events):
+            latest = state.compression_context
+            if latest is not None and latest is not compressed:
+                # Before `event`, the first one the compressed conversation lacks.
+                compressed = latest
+                await persist_compression_checkpoint(compressed, updater)
             if isinstance(event, ClarificationNeededEvent):
                 questions.append(event)
                 continue
             if isinstance(event, FinalAnswerEvent):
                 last_answer = event.content
             if isinstance(event, CompletedEvent):
-                await persist_compression_checkpoint(state, updater)
+                await persist_context_usage(state, updater)
                 if questions:
                     continue
                 if event.answer is not None and event.answer == last_answer:

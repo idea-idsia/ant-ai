@@ -46,7 +46,7 @@ class StepRunner:
 
     hooks: HookLayer
     max_retries: int = 3
-    agent_key: tuple[str, str] | None = None
+    agent_key: str | None = None
 
     @property
     def streaming(self) -> bool:

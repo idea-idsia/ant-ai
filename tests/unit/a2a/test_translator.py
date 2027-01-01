@@ -28,8 +28,8 @@ from ant_ai.a2a.protocol import (
 )
 from ant_ai.a2a.server.app import _strip_agent_only_keys
 from ant_ai.a2a.server.compression import (
-    find_compression_checkpoint,
     is_checkpoint_message,
+    split_at_checkpoint,
 )
 from ant_ai.a2a.server.translator import EventToA2A
 from ant_ai.core.events import (
@@ -117,7 +117,7 @@ async def test_an_untrusted_checkpoint_is_ignored(role, checkpoint):
     msg.metadata.update({CHECKPOINT_KEY: checkpoint})
 
     assert not is_checkpoint_message(msg)
-    assert await find_compression_checkpoint([_task_with(msg)]) == (None, 0)
+    assert await split_at_checkpoint([_task_with(msg)]) == ([], [msg])
 
 
 @pytest.mark.parametrize(

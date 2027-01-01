@@ -31,7 +31,7 @@ if TYPE_CHECKING:
     from ant_ai.acp.server.sessions import ACPSessions
     from ant_ai.core.events import BaseEvent
     from ant_ai.core.message import BaseMessage
-    from ant_ai.core.types import ContextUsage, InvocationContext, State
+    from ant_ai.core.types import InvocationContext, State
     from ant_ai.workflow.workflow import Workflow
 
 
@@ -92,16 +92,18 @@ class ACPTurnRunner:
         capabilities: ClientCapabilities | None = None,
     ) -> PromptResponse:
         """Run one turn for the user's `text` and record it in the session."""
-        history: list[BaseMessage] = list(sessions.histories.get(session_id, []))
-        history.append(Message(role="user", content=text))
+        question = Message(role="user", content=text)
+        previous: list[BaseMessage] = sessions.histories.get(session_id, [])
+        start: int = len(previous)
 
         ctx: InvocationContext = self._context_class.from_metadata(
             session_id=session_id
         )
         agent = sessions.agent(session_id)
-        state: State = self._workflow.create_state(messages=history)
-        context_usage: ContextUsage | None = sessions.usages.get(session_id)
-        state.context_usage = context_usage
+        state: State = self._workflow.create_state(
+            messages=[*sessions.context(session_id), question]
+        )
+        state.context_usage = sessions.usages.get(session_id)
 
         # The turn is kept as the model saw it (tool calls and their results
         # included), so a turn that stopped on a clarification still holds the
@@ -111,9 +113,13 @@ class ACPTurnRunner:
         wants_usage = bool(session_caps and session_caps.token_usage is not None)
 
         async def run() -> PromptResponse:
-            nonlocal context_usage
             stop_reason: StopReason = "end_turn"
+            compressed: list[BaseMessage] | None = None
+            compressed_events: int = 0
             async for event in self._workflow.stream(agent=agent, ctx=ctx, state=state):
+                if state.compression_context is not compressed:
+                    compressed = state.compression_context
+                    compressed_events = len(events)
                 if isinstance(event, MaxStepsReachedEvent):
                     stop_reason = "max_turn_requests"
                 if client:
@@ -123,16 +129,20 @@ class ACPTurnRunner:
                         await client.session_update(session_id=session_id, update=usage)
                     await self._translator.apply(event, client, session_id)
                 events.append(event)
-                # The session keeps the whole history, which the usage of a call made
-                # after a compression does not cover.
-                if state.compression_context is None:
-                    context_usage = state.context_usage
             if session_id in sessions.histories:
-                sessions.histories[session_id].extend(
-                    [Message(role="user", content=text), *events_to_messages(events)]
-                )
-                if context_usage is not None:
-                    sessions.usages[session_id] = context_usage
+                history = sessions.histories[session_id]
+                if (
+                    compressed is not None
+                    and history is previous
+                    and len(history) == start
+                ):
+                    seen = [question, *events_to_messages(events[:compressed_events])]
+                    sessions.compressed[session_id] = compressed, start + len(seen)
+                history.extend([question, *events_to_messages(events)])
+                if state.context_usage is not None:
+                    sessions.usages[session_id] = state.context_usage
+                else:
+                    sessions.usages.pop(session_id, None)
                 sessions.touch(session_id)
             return PromptResponse(stop_reason=stop_reason)
 

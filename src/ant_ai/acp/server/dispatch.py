@@ -60,7 +60,7 @@ class ACPCommandDispatcher:
         """Dispatch a ``kind="code"`` command -- no model turn."""
         assert command.handler is not None  # guaranteed by ACPCommand.__post_init__
         history = sessions.histories.get(session_id, [])
-        before = list(history)
+        before = [m.model_copy(deep=True) for m in history]
         ctx = ACPCommandContext(
             args=args,
             session_id=session_id,
@@ -79,7 +79,10 @@ class ACPCommandDispatcher:
             logger.exception("acp: /{} failed", command.name)
             reply = f"/{command.name} failed - see server logs."
         if history != before:
-            sessions.usages.pop(session_id, None)
+            sessions.forget_context(session_id)
+            if session_id in sessions.histories:
+                # A new list, so that a turn still running notices the change.
+                sessions.histories[session_id] = list(history)
 
         if reply and client:
             await client.session_update(

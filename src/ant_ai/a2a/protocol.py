@@ -26,6 +26,9 @@ EVENT_KEY = f"{EXTENSION_URI}event"
 CHECKPOINT_KEY = f"{EXTENSION_URI}compressionCheckpoint"
 """Metadata key of the compressed history a synthetic agent message carries."""
 
+CONTEXT_USAGE_KEY = f"{EXTENSION_URI}contextUsage"
+"""Metadata key of the tokens the model reported for a task's conversation."""
+
 # Un-namespaced keys of ant-ai 1.15 and earlier: still read, so conversations
 # those versions stored keep working, and the event key is still written, so
 # callers on those versions keep seeing events.
@@ -33,7 +36,13 @@ LEGACY_EVENT_KEY = "event"
 LEGACY_CHECKPOINT_KEY = "compressionCheckpoint"
 
 AGENT_ONLY_KEYS: frozenset[str] = frozenset(
-    {EVENT_KEY, CHECKPOINT_KEY, LEGACY_EVENT_KEY, LEGACY_CHECKPOINT_KEY}
+    {
+        EVENT_KEY,
+        CHECKPOINT_KEY,
+        CONTEXT_USAGE_KEY,
+        LEGACY_EVENT_KEY,
+        LEGACY_CHECKPOINT_KEY,
+    }
 )
 """Metadata keys only the agent writes; the server drops them from callers' messages."""
 
@@ -58,7 +67,7 @@ class A2AMetadata(BaseModel):
         return data
 
 
-def metadata_value(metadata: Any, key: str, legacy_key: str) -> Any:
+def metadata_value(metadata: Any, key: str, legacy_key: str = "") -> Any:
     """The value of `key` in A2A `metadata`, else of its pre-namespacing `legacy_key`."""
     md: dict[str, Any] = json_format.MessageToDict(metadata) if metadata else {}
     return md.get(key, md.get(legacy_key))

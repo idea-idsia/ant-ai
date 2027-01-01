@@ -13,7 +13,7 @@ from a2a.server.id_generator import IDGenerator
 from a2a.server.tasks import TaskStore
 from a2a.types import ListTasksRequest, SendMessageRequest, Task, TaskState
 
-from ant_ai.a2a.server.compression import is_checkpoint_message
+from ant_ai.a2a.server.compression import has_checkpoint
 from ant_ai.observer import obs
 
 # States in which a task has stopped running, for now or for good.
@@ -187,7 +187,7 @@ class HistoryRequestContextBuilder(RequestContextBuilder):
                 if item.id in exclude or item.status.state not in _SETTLED:
                     continue
                 newest_first.append(item)
-                if any(is_checkpoint_message(m) for m in item.history):
+                if has_checkpoint(item):
                     return newest_first[::-1]
             if not page.next_page_token:
                 return newest_first[::-1]

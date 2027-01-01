@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from abc import abstractmethod
 from contextlib import aclosing
+from hashlib import sha256
 from typing import TYPE_CHECKING, Annotated, Any, cast, overload
 
 from pydantic import (
@@ -99,7 +100,9 @@ class BaseAgent(AgentSkills, AgentExtensions):
         for t in tools:
             self._register_tool(t)
         self._loop: BaseAgentLoop = self._make_loop()
-        self._loop.agent_key = (self.name, self.system_prompt)
+        self._loop.agent_key = sha256(
+            f"{self.name}\0{self.system_prompt}".encode()
+        ).hexdigest()
         self._built = True
         return self
 

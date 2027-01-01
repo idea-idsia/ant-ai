@@ -7,6 +7,7 @@ from a2a.server.tasks import TaskUpdater
 from a2a.types import Task
 from a2a.utils.errors import InvalidParamsError, TaskNotFoundError
 
+from ant_ai.a2a.server.compression import find_context_usage
 from ant_ai.a2a.server.history import HistoryBuilder, without_message
 from ant_ai.a2a.server.observability import observe_cancel, observe_execution
 from ant_ai.a2a.server.runner import forward_events
@@ -114,6 +115,7 @@ class A2AExecutor(AgentExecutor):
             related_tasks, context.get_user_input()
         )
         state: State = self.workflow.create_state(messages=history)
+        state.context_usage = find_context_usage(related_tasks, history)
         await forward_events(
             self.workflow.stream(agent=self.agent, ctx=ctx, state=state),
             session_id=ctx.session_id,

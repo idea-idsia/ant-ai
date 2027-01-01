@@ -70,9 +70,9 @@ class ContextUsage(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    agent: tuple[str, str] | None = Field(
+    agent: str | None = Field(
         default=None,
-        description="Name and system prompt of the agent that made the call.",
+        description="Hash of the name and system prompt of the agent that made the call.",
     )
     input_tokens: int = Field(
         description="Tokens of the last prompt: the system prompt, the tools and the covered messages.",
@@ -98,7 +98,7 @@ class ContextUsage(BaseModel):
         messages: list[BaseMessage],
         prompt: TokenUsage,
         reply: TokenUsage | None,
-        agent: tuple[str, str] | None = None,
+        agent: str | None = None,
         compressed_tokens: int = 0,
     ) -> Self:
         """The usage of a call on `messages`, answered by the call that used `reply`."""
@@ -137,7 +137,7 @@ class State(BaseModel):
     compression_context: list[BaseMessage] | None = Field(
         default=None,
         exclude=True,
-        description="The compressed conversation baseline, set when history compression fires this turn, so a transport can persist it.",
+        description="The whole conversation as history compression last left it in this run, so a transport can continue from it.",
     )
     context_usage: ContextUsage | None = Field(
         default=None,
