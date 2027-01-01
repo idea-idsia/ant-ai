@@ -50,4 +50,4 @@ When history compression runs, the server stores the compressed conversation in 
 
 ## `…/contextUsage`
 
-At the end of a run whose model reports its tokens, the server stores the count in the metadata of the task, under the `…/contextUsage` key, with the number and the size of the messages it covers and a SHA-256 hash of the name and system prompt of the agent. It lets the next turn know how full the context is before its first model call; peers can ignore it.
+At the end of a run whose model reports its tokens, the server stores the count in the metadata of the task, under the `…/contextUsage` key, with the number of messages it covers, a SHA-256 hash of them and one of the name and system prompt of the agent. It lets the next turn know how full the context is before its first model call; peers can ignore it.

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from hashlib import sha256
 from typing import Any, Self
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -84,8 +85,8 @@ class ContextUsage(BaseModel):
     message_count: int = Field(
         description="How many messages, from the first, the prompt held.",
     )
-    message_size: int = Field(
-        description="Characters of those messages, which tell whether they were changed since.",
+    message_hash: str = Field(
+        description="Hash of those messages, which tells whether they were changed since.",
     )
     compressed_tokens: int = Field(
         default=0,
@@ -107,7 +108,7 @@ class ContextUsage(BaseModel):
             input_tokens=prompt.input_tokens,
             reply=reply,
             message_count=len(messages),
-            message_size=_size(messages),
+            message_hash=_hash(messages),
             compressed_tokens=compressed_tokens,
         )
 
@@ -115,12 +116,12 @@ class ContextUsage(BaseModel):
         """Whether `messages` still starts with the messages of the prompt."""
         return (
             len(messages) >= self.message_count
-            and _size(messages[: self.message_count]) == self.message_size
+            and _hash(messages[: self.message_count]) == self.message_hash
         )
 
 
-def _size(messages: list[BaseMessage]) -> int:
-    return sum(len(str(m.to_provider_dict())) for m in messages)
+def _hash(messages: list[BaseMessage]) -> str:
+    return sha256(str([m.to_provider_dict() for m in messages]).encode()).hexdigest()
 
 
 class State(BaseModel):

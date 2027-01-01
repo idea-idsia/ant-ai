@@ -123,11 +123,19 @@ def _usage(tokens: int, *texts: str) -> dict:
         ([_usage(1, "one"), _usage(2, "one", "two")], 2),
         # Reported on another branch, or before the history was compressed.
         ([_usage(1, "one"), _usage(2, "one", "other branch")], 1),
+        ([_usage(1, "one"), _usage(2, "one", "owt")], 1),
         ([_usage(1, "one"), {CONTEXT_USAGE_KEY: "invalid"}, {}], 1),
         ([_usage(9, "one", "two", "three", "four")], None),
         ([], None),
     ],
-    ids=["latest", "of-another-history", "invalid", "of-a-longer-history", "none"],
+    ids=[
+        "latest",
+        "of-another-history",
+        "of-another-history-as-long",
+        "invalid",
+        "of-a-longer-history",
+        "none",
+    ],
 )
 def test_only_a_usage_reported_for_the_history_is_used(kept, found):
     history = [_user("one"), _user("two"), _user("three")]
