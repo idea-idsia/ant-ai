@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import ClassVar
+
 import pytest
 
 from ant_ai.acp.server.sessions import with_tools
@@ -10,7 +12,7 @@ from ant_ai.core.types import InvocationContext, State
 from ant_ai.hooks import AgentHook
 from ant_ai.tools import ToolError
 from ant_ai.tools.builtins.planning_tool import PlanningTool, PlanStore
-from ant_ai.tools.tool import current_tool_call, tool
+from ant_ai.tools.tool import Tool, current_tool_call, tool
 from tests.fakes import ScriptedLLM, call
 
 
@@ -155,6 +157,44 @@ async def test_tools_added_later_follow_the_same_rules():
         ("subagent", "k", False),
     ]
     assert llm.requests[2].tool_names == ["lookup"]
+
+
+class Admin(Tool):
+    """A class-based tool."""
+
+    def wipe(self) -> str:
+        """Wipe."""
+        return "wiped"
+
+
+class Private(Tool):
+    """A tool subagents may not have, which registers `inner`."""
+
+    delegable: ClassVar[bool] = False
+    inner: Tool
+
+    def bind_to(self, owner) -> Tool:
+        return self.inner
+
+
+@pytest.mark.parametrize(
+    ("inner", "registered"),
+    [(delete, "delete"), (Admin(), "Admin_wipe")],
+    ids=["function", "class-based"],
+)
+def test_a_private_tool_stays_private_in_an_agent_built_from_another(inner, registered):
+    first = lead_with(ScriptedLLM(), Private(inner=inner))
+    # A tool named as the private one, not as what it registers, does not clash.
+    other = tool(name="Private")(lambda: "ok")
+
+    second = lead_with(ScriptedLLM(), lookup, other, *first.registry.tools)
+    third = lead_with(ScriptedLLM(), *second.registry.tools)
+
+    for agent in (second, third):
+        assert registered in agent.registry
+        assert list(agent.delegable_tools()) == ["lookup", "Private"]
+    # The same tool, given as it is, can still be delegated.
+    assert list(lead_with(ScriptedLLM(), inner).delegable_tools()) == [registered]
 
 
 async def test_a_name_freed_by_a_subagent_tool_can_be_delegated_again():
