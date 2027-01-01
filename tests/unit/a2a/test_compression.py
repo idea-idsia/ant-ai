@@ -145,6 +145,17 @@ def test_only_a_usage_reported_for_the_history_is_used(kept, found):
     assert (usage and usage.input_tokens) == found
 
 
+def test_a_usage_is_not_used_for_replies_with_another_reasoning():
+    reported, history = (
+        [_user("one"), Message(role="assistant", content="a", reasoning=reasoning)]
+        for reasoning in ("short", "other")
+    )
+    usage = ContextUsage.of(reported, TokenUsage(input_tokens=1, output_tokens=1), None)
+
+    assert usage.covers(reported)
+    assert not usage.covers(history)
+
+
 async def test_the_usage_kept_on_a_task_does_not_show_the_system_prompt():
     reply = answer("hi", usage=TokenUsage(input_tokens=10, output_tokens=1))
     agent = Agent(name="a", system_prompt="SECRET", llm=ScriptedLLM(reply))

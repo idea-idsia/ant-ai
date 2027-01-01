@@ -121,7 +121,8 @@ class ContextUsage(BaseModel):
 
 
 def _hash(messages: list[BaseMessage]) -> str:
-    return sha256(str([m.to_provider_dict() for m in messages]).encode()).hexdigest()
+    content = [(m.to_provider_dict(), getattr(m, "reasoning", None)) for m in messages]
+    return sha256(str(content).encode()).hexdigest()
 
 
 class State(BaseModel):

@@ -379,8 +379,9 @@ def _compressing(*replies, respond=None, **options):
 
 @pytest.mark.parametrize("stream_artifacts", [False, True])
 async def test_the_reported_tokens_of_a_turn_reach_the_next_one(stream_artifacts):
+    reasoned = call("echo", {"message": "hi"}).model_copy(update={"reasoning": "why"})
     app, sock, llm, summariser = _compressing(
-        _used(call("echo", {"message": "hi"}), 100),
+        _used(reasoned, 100),
         _used("a", 600),
         "b",
         stream_artifacts=stream_artifacts,
