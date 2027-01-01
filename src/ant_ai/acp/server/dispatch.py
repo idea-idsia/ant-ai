@@ -78,11 +78,10 @@ class ACPCommandDispatcher:
             # handler internals (paths, config) are not disclosed over the wire.
             logger.exception("acp: /{} failed", command.name)
             reply = f"/{command.name} failed - see server logs."
-        if history != before:
-            sessions.forget_context(session_id)
-            if session_id in sessions.histories:
-                # A new list, so that a turn still running notices the change.
-                sessions.histories[session_id] = list(history)
+        finally:
+            # Also when the command is cancelled after it changed the history.
+            if history != before:
+                sessions.history_edited(session_id)
 
         if reply and client:
             await client.session_update(

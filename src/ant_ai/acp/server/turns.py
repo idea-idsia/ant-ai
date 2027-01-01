@@ -93,8 +93,8 @@ class ACPTurnRunner:
     ) -> PromptResponse:
         """Run one turn for the user's `text` and record it in the session."""
         question = Message(role="user", content=text)
-        previous: list[BaseMessage] = sessions.histories.get(session_id, [])
-        start: int = len(previous)
+        start: int = len(sessions.histories.get(session_id, []))
+        edits: int = sessions.edits.get(session_id, 0)
 
         ctx: InvocationContext = self._context_class.from_metadata(
             session_id=session_id
@@ -131,18 +131,17 @@ class ACPTurnRunner:
                 events.append(event)
             if session_id in sessions.histories:
                 history = sessions.histories[session_id]
-                if (
-                    compressed is not None
-                    and history is previous
-                    and len(history) == start
-                ):
-                    seen = [question, *events_to_messages(events[:compressed_events])]
-                    sessions.compressed[session_id] = compressed, start + len(seen)
+                edited: bool = sessions.edits.get(session_id, 0) != edits
+                if not edited and len(history) == start:
+                    if compressed is not None:
+                        before = events_to_messages(events[:compressed_events])
+                        count: int = start + 1 + len(before)
+                        sessions.compressed[session_id] = compressed, count
+                    if state.context_usage is not None:
+                        sessions.usages[session_id] = state.context_usage
+                    else:
+                        sessions.usages.pop(session_id, None)
                 history.extend([question, *events_to_messages(events)])
-                if state.context_usage is not None:
-                    sessions.usages[session_id] = state.context_usage
-                else:
-                    sessions.usages.pop(session_id, None)
                 sessions.touch(session_id)
             return PromptResponse(stop_reason=stop_reason)
 

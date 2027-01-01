@@ -123,6 +123,8 @@ class ACPSessions:
         self.compressed: dict[str, tuple[list[BaseMessage], int]] = {}
         # The tokens the model reported for a session's `context`.
         self.usages: dict[str, ContextUsage] = {}
+        # How many times a command changed a session's history.
+        self.edits: dict[str, int] = {}
         # The agent a session runs: its own agent extended with its MCP tools.
         self.agents: dict[str, BaseAgent] = {}
         # Agents a session was given with `set_agent`, without MCP tools.
@@ -156,8 +158,10 @@ class ACPSessions:
         compressed, count = self.compressed.get(session_id, ([], 0))
         return [*compressed, *self.histories.get(session_id, [])[count:]]
 
-    def forget_context(self, session_id: str) -> None:
-        """Give the model the whole history again, as after a change to it."""
+    def history_edited(self, session_id: str) -> None:
+        """Give the model the whole history again, since a command changed it."""
+        if session_id in self.histories:
+            self.edits[session_id] = self.edits.get(session_id, 0) + 1
         self.compressed.pop(session_id, None)
         self.usages.pop(session_id, None)
 
@@ -260,7 +264,9 @@ class ACPSessions:
     async def drop(self, session_id: str) -> None:
         await self._release(self.stdio.pop(session_id, []))
         self.histories.pop(session_id, None)
-        self.forget_context(session_id)
+        self.compressed.pop(session_id, None)
+        self.usages.pop(session_id, None)
+        self.edits.pop(session_id, None)
         self.agents.pop(session_id, None)
         self.own_agents.pop(session_id, None)
         self.mcp_tools.pop(session_id, None)

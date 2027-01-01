@@ -1067,6 +1067,51 @@ async def test_a_history_edited_during_a_turn_is_not_replaced_by_its_summary():
     assert llm.requests[-1].contents[1:4] == ["edited", "edited", "q2"]
 
 
+async def test_a_cancelled_command_keeps_what_it_changed_in_a_compressed_history():
+    started = asyncio.Event()
+
+    async def redact(ctx: ACPCommandContext) -> None:
+        _redact(ctx.history)
+        started.set()
+        await asyncio.Event().wait()
+
+    adapter, sid, llm, _ = await _compressed_session(
+        "b", commands=_code_command("redact", redact)
+    )
+    command = asyncio.create_task(prompt(adapter, sid, "/redact"))
+    await asyncio.wait_for(started.wait(), 1)
+    await adapter.cancel(session_id=sid)
+    assert (await asyncio.wait_for(command, 1)).stop_reason == "cancelled"
+    await prompt(adapter, sid, "q2")
+
+    assert set(llm.requests[-1].contents) == {"s", "edited", "q2"}
+
+
+async def test_a_turn_between_two_overlapping_commands_is_kept():
+    started, finish = asyncio.Event(), asyncio.Event()
+
+    async def edit(ctx: ACPCommandContext) -> None:
+        if ctx.args == "slow":
+            started.set()
+            await finish.wait()
+        ctx.history[0].content = f"edited {ctx.args}"
+
+    llm = ScriptedLLM("a", "b", "c")
+    adapter, _ = _compressing_adapter(llm=llm, commands=_code_command("edit", edit))
+    sid = await new_session(adapter)
+    await prompt(adapter, sid, "q1")
+
+    slow = asyncio.create_task(prompt(adapter, sid, "/edit slow"))
+    await asyncio.wait_for(started.wait(), 1)
+    await prompt(adapter, sid, "/edit fast")
+    await prompt(adapter, sid, "q2")
+    finish.set()
+    await asyncio.wait_for(slow, 1)
+    await prompt(adapter, sid, "q3")
+
+    assert llm.requests[-1].contents == ["s", "edited slow", "a", "q2", "b", "q3"]
+
+
 async def test_the_reported_tokens_of_a_rewritten_history_are_dropped():
     async def compact(ctx: ACPCommandContext) -> str:
         ctx.history[:] = [Message(role="user", content="r" * 400)]
