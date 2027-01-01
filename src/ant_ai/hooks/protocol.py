@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator, AsyncIterator, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, ClassVar
 
-from ant_ai.core.result import StepResult
+from ant_ai.core.message import ToolCall, ToolCallResultMessage
+from ant_ai.core.result import ClarificationNeededOutput, StepResult
 from ant_ai.core.types import InvocationContext, State
 
 if TYPE_CHECKING:
@@ -14,6 +15,14 @@ if TYPE_CHECKING:
 type WrapCall = Callable[
     [State, InvocationContext | None],
     AsyncIterator,
+]
+
+type ToolCallOutcome = ToolCallResultMessage | ClarificationNeededOutput
+"""What one tool call ends with: its result, or a question for the user."""
+
+type CallTool = Callable[
+    [ToolCall, InvocationContext | None],
+    Awaitable[ToolCallOutcome],
 ]
 
 
@@ -64,7 +73,7 @@ class AgentHook:
             model_view
             wrap_model_call → LLM
             after_model → PostModelDecision
-            [if tool calls] wrap_tool_call → tools
+            [for each tool call, in parallel] wrap_tool_call → tool
             [on retry: back to model_view, skipping before_model]
         after_agent
 
@@ -181,16 +190,31 @@ class AgentHook:
 
     async def wrap_tool_call(
         self,
-        call_next: WrapCall,
-        state: State,
+        call_next: CallTool,
+        call: ToolCall,
         ctx: InvocationContext | None,
-    ) -> AsyncGenerator:
-        """Wrapper around the tool execution step.
+    ) -> ToolCallOutcome:
+        """Wrapper around a single tool call.
+
+        It runs once per call, in parallel for the calls of one turn.
+
+        Return what `call_next` returns, a changed copy of it, or a result of
+        your own without calling `call_next`, so the tool does not run. An
+        exception raised here becomes an `ERROR: ...` result, as one raised by
+        the tool does; the latter is already a result with `is_error` when
+        `call_next` returns. The outcome always gets the id and the tool name
+        of the call the model made, and the tool runs under that id.
+        The `metadata` of a result is ignored.
 
         Args:
-            call_next: The next callable in the chain to delegate to.
-            state: Current agent state.
+            call_next: Runs the call, through the next hook. Pass it a changed
+                copy of `call` to run the tool with other arguments.
+            call: The call: `call.id`, `call.function.name` and
+                `call.function.arguments`, a JSON string.
             ctx: Invocation context, or None if not available.
+
+        Returns:
+            The result message of the call, or a `ClarificationNeededOutput`,
+            which asks the user its question and ends the run.
         """
-        async for item in call_next(state, ctx):
-            yield item
+        return await call_next(call, ctx)

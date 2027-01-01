@@ -2,12 +2,15 @@ from __future__ import annotations
 
 import pytest
 
+from ant_ai.acp.server.sessions import with_tools
 from ant_ai.agent import Agent, SubagentTool
 from ant_ai.core.events import FinalAnswerEvent, ToolResultEvent
 from ant_ai.core.message import Message
 from ant_ai.core.types import InvocationContext, State
+from ant_ai.hooks import AgentHook
+from ant_ai.tools import ToolError
 from ant_ai.tools.builtins.planning_tool import PlanningTool, PlanStore
-from ant_ai.tools.tool import tool
+from ant_ai.tools.tool import current_tool_call, tool
 from tests.fakes import ScriptedLLM, call
 
 
@@ -184,3 +187,125 @@ def test_the_model_sees_name_task_and_tools():
     params = lead_with(ScriptedLLM(), SubagentTool()).registry["subagent"].parameters
     assert list(params["properties"]) == ["name", "task", "tools"]
     assert params["required"] == ["name", "task", "tools"]
+
+
+class PerCall(AgentHook):
+    """Refuses `delete`, rewrites `lookup`, and logs each call and any other hook."""
+
+    def __init__(self) -> None:
+        self.log: list[tuple] = []
+
+    async def wrap_tool_call(self, call_next, call, ctx):
+        current = current_tool_call.get()
+        self.log.append((call.id, call.function.name, current and current.id))
+        if call.function.name == "delete":
+            raise ToolError("not allowed")
+        if call.function.name == "lookup":
+            call.function.arguments = '{"key": "other"}'
+            result = await call_next(call, ctx)
+            return result.model_copy(update={"content": result.content.upper()})
+        return await call_next(call, ctx)
+
+
+def _built_with(llm: ScriptedLLM, hook: AgentHook) -> Agent:
+    return lead_with(llm, lookup, delete, SubagentTool(), hooks=[hook])
+
+
+def _tools_added(llm: ScriptedLLM, hook: AgentHook) -> Agent:
+    lead = lead_with(llm, hooks=[hook])
+    for t in (lookup, delete, SubagentTool()):
+        lead.add_tool(t)
+    return lead
+
+
+@tool
+def extra() -> str:
+    """A tool of the session."""
+    return "extra"
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        _built_with,
+        _tools_added,
+        lambda llm, hook: with_tools(_built_with(llm, hook), [extra]),
+        lambda llm, hook: with_tools(_tools_added(llm, hook), [extra]),
+    ],
+    ids=["constructor", "add_tool", "acp-constructor", "acp-add_tool"],
+)
+async def test_the_calls_of_the_subagent_go_through_the_owners_wrap_tool_call(build):
+    hook = PerCall()
+    llm = ScriptedLLM(
+        spawn(["lookup", "delete"]),
+        call("delete", {"key": "k"}, "s1"),
+        call("lookup", {"key": "k"}, "s2"),
+        "sub done",
+        "done",
+    )
+
+    events = await run(build(llm, hook))
+
+    assert llm.requests[2].contents[-1] == "ERROR: not allowed"
+    assert llm.requests[3].contents[-1] == "VALUE OF OTHER"
+    assert hook.log == [
+        ("c1", "subagent", "c1"),
+        ("s1", "delete", "s1"),
+        ("s2", "lookup", "s2"),
+    ]
+    assert results(events) == [("subagent", "sub done", False)]
+
+
+async def test_the_other_hooks_of_the_owner_do_not_run_in_the_subagent():
+    log: list[str] = []
+
+    class Everything(AgentHook):
+        async def before_agent(self, state, ctx):
+            log.append("before_agent")
+
+        async def after_agent(self, state, ctx):
+            log.append("after_agent")
+
+        async def before_model(self, state, ctx):
+            log.append("before_model")
+
+        async def after_model(self, result, ctx):
+            log.append("after_model")
+            return await super().after_model(result, ctx)
+
+        async def wrap_model_call(self, call_next, state, ctx):
+            log.append("wrap_model_call")
+            async for item in call_next(state, ctx):
+                yield item
+
+        async def wrap_tool_call(self, call_next, call, ctx):
+            log.append(call.function.name)
+            return await call_next(call, ctx)
+
+    llm = ScriptedLLM(spawn(), call("lookup", {"key": "k"}), "k", "done")
+
+    await run(lead_with(llm, lookup, SubagentTool(), hooks=[Everything()]))
+
+    model_step = ["before_model", "wrap_model_call", "after_model"]
+    assert log == [
+        "before_agent",
+        *model_step,
+        "subagent",
+        "lookup",
+        *model_step,
+        "after_agent",
+    ]
+
+
+async def test_an_agent_given_as_a_tool_keeps_only_its_own_hooks():
+    hook = PerCall()
+    helper_llm = ScriptedLLM(call("delete", {"key": "k"}, "s1"), "deleted it")
+    helper = Agent(
+        name="helper", system_prompt="s", llm=helper_llm, tools=[delete, lookup]
+    )
+    llm = ScriptedLLM(spawn(["helper"]), call("helper", {"message": "m"}), "ok", "done")
+
+    await run(lead_with(llm, helper, SubagentTool(), hooks=[hook]))
+
+    assert helper_llm.requests[1].contents[-1] == "deleted"
+    assert [name for _, name, _ in hook.log] == ["subagent", "helper"]

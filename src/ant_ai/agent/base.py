@@ -34,6 +34,7 @@ if TYPE_CHECKING:
     from ant_ai.core.events import BaseEvent
     from ant_ai.core.message import BaseMessage, Message
     from ant_ai.core.types import InvocationContext, State
+    from ant_ai.hooks import CallTool
 
 
 class BaseAgent(AgentSkills, AgentExtensions):
@@ -129,6 +130,10 @@ class BaseAgent(AgentSkills, AgentExtensions):
             for t in self._registry.tools
             if t.name and id(t) not in self._private_tools
         }
+
+    def hooked(self, call_tool: CallTool) -> CallTool:
+        """`call_tool` wrapped in this agent's `wrap_tool_call` hooks."""
+        return self._hook_layer.wrap_tool_call(call_tool)
 
     @abstractmethod
     def _make_loop(self) -> BaseAgentLoop:

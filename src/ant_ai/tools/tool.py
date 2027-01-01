@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 current_tool_call: ContextVar[ToolCall | None] = ContextVar(
     "current_tool_call", default=None
 )
-"""The tool call being executed, set by `ToolStep` while its tool runs."""
+"""The tool call being executed, set by `ToolStep` while its hooks and its tool run."""
 
 TOOL_NAME: re.Pattern[str] = re.compile(r"[A-Za-z0-9_-]{1,64}")
 """The tool names every LLM provider accepts."""

@@ -5,11 +5,10 @@ import pytest
 from ant_ai.agent.agent import Agent
 from ant_ai.core.events import ContentDeltaEvent, FinalAnswerEvent
 from ant_ai.core.exceptions import HookBlockedError
-from ant_ai.core.message import Message
+from ant_ai.core.message import Message, ToolCallResultMessage
 from ant_ai.core.result import (
     LLMOutput,
     StepResult,
-    ToolOutput,
     Transition,
     TransitionAction,
 )
@@ -71,11 +70,11 @@ class _Tracing(AgentHook):
             yield item
         self.log.append(f"{self.label}:model_exit")
 
-    async def wrap_tool_call(self, call_next, state, ctx):
+    async def wrap_tool_call(self, call_next, call, ctx):
         self.log.append(f"{self.label}:tool_enter")
-        async for item in call_next(state, ctx):
-            yield item
+        result = await call_next(call, ctx)
         self.log.append(f"{self.label}:tool_exit")
+        return result
 
 
 async def test_lifecycle_runs_before_hooks_inward_and_after_hooks_outward():
@@ -129,14 +128,9 @@ async def test_wrap_tool_call_wraps_tool_execution_outermost_first():
 
 async def test_wrap_tool_call_can_substitute_the_tool_result():
     class CachedTools(AgentHook):
-        async def wrap_tool_call(self, call_next, state, ctx):
-            yield StepResult(
-                output=ToolOutput(
-                    results=(
-                        {"tool_call_id": "c1", "name": "ping", "content": "cached"},
-                    )
-                ),
-                transition=Transition(action=TransitionAction.CONTINUE),
+        async def wrap_tool_call(self, call_next, call, ctx):
+            return ToolCallResultMessage(
+                tool_call_id=call.id, name=call.function.name, content="cached"
             )
 
     llm = ScriptedLLM(call("ping", {"host": "a"}), "done")
@@ -257,6 +251,11 @@ class _Wrapping(AgentHook):
             yield item
 
 
+class _WrappingTool(AgentHook):
+    async def wrap_tool_call(self, call_next, call, ctx):
+        return await call_next(call, ctx)
+
+
 class _DeclaredSafe(_Judging):
     stream_safe = True
 
@@ -267,9 +266,16 @@ class _DeclaredSafe(_Judging):
         (_NoOverride(), True),
         (_Judging(), False),
         (_Wrapping(), False),
+        (_WrappingTool(), True),
         (_DeclaredSafe(), True),
     ],
-    ids=["no-override", "after_model", "wrap_model_call", "stream_safe-opt-in"],
+    ids=[
+        "no-override",
+        "after_model",
+        "wrap_model_call",
+        "wrap_tool_call",
+        "stream_safe-opt-in",
+    ],
 )
 async def test_live_token_streaming_only_with_stream_safe_hooks(hook, streams):
     events = [

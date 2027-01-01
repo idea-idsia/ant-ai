@@ -12,9 +12,10 @@ from ant_ai.core.events import ToolCallingEvent
 from ant_ai.core.message import Message
 from ant_ai.core.response import TokenUsage
 from ant_ai.core.types import InvocationContext, State
+from ant_ai.hooks import AgentHook
 from ant_ai.observer import obs
 from ant_ai.observer.integrations.otel import OTelSink
-from ant_ai.tools import tool
+from ant_ai.tools import ToolError, tool
 from ant_ai.workflow.workflow import END, START, Workflow
 from tests.fakes import ScriptedLLM, answer, call
 
@@ -33,7 +34,7 @@ def question() -> State:
     return State(messages=[Message(role="user", content="private question")])
 
 
-def agent(query: str = "cats") -> Agent:
+def agent(query: str = "cats", *hooks: AgentHook) -> Agent:
     llm = ScriptedLLM(
         call("lookup", {"query": query}),
         answer(
@@ -47,7 +48,13 @@ def agent(query: str = "cats") -> Agent:
         ),
     )
     llm.provider = "bedrock"
-    return Agent(name="helper", system_prompt="sys", llm=llm, tools=[lookup])
+    return Agent(
+        name="helper",
+        system_prompt="sys",
+        llm=llm,
+        tools=[lookup],
+        hooks=list(hooks),
+    )
 
 
 def workflow() -> Workflow:
@@ -183,6 +190,33 @@ async def test_a_failing_tool_is_recorded_once_with_its_error_type(tracer, expor
     assert tool_call.status.status_code is StatusCode.ERROR
     assert [e.name for e in tool_call.events] == ["exception"]
     assert run.status.status_code is StatusCode.UNSET
+
+
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [(ToolError("not allowed"), "not allowed"), (TimeoutError(), "TimeoutError")],
+)
+async def test_a_call_a_hook_refuses_has_no_tool_span_and_fails_no_other(
+    tracer, exporter, error, message
+):
+    class Refuse(AgentHook):
+        async def wrap_tool_call(self, call_next, call, ctx):
+            raise error
+
+    obs.configure(OTelSink(tracer))
+
+    await drain(agent("cats", Refuse()).stream(question()))
+
+    spans = exporter.get_finished_spans()
+    assert [s.name for s in spans] == [
+        "chat scripted",
+        "chat scripted",
+        "invoke_agent helper",
+    ]
+    assert all(s.status.status_code is not StatusCode.ERROR for s in spans)
+    [refusal] = [e for e in spans[-1].events if e.name == "hook.error"]
+    assert refusal.attributes["gen_ai.tool.call.id"] == "c1"
+    assert refusal.attributes["ant_ai.error"] == message
 
 
 async def test_a_failing_model_call_is_recorded_once_on_every_span(tracer, exporter):

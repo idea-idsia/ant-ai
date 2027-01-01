@@ -3,19 +3,20 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING
 
-from pydantic import BaseModel, ConfigDict, SkipValidation
+from pydantic import BaseModel, ConfigDict, Field, SkipValidation
 
 from ant_ai.core.message import ToolCallMessage
-from ant_ai.steps.tool_call import run_tool_call
+from ant_ai.hooks import HookLayer
+from ant_ai.steps.tool_call import run_hooked_call
 from ant_ai.steps.tool_results import ToolResults
 from ant_ai.tools.registry import ToolRegistry
 
 if TYPE_CHECKING:
     from asyncio import Task
 
-    from ant_ai.core.message import BaseMessage, ToolCall, ToolCallResultMessage
-    from ant_ai.core.result import ClarificationNeededOutput
+    from ant_ai.core.message import BaseMessage
     from ant_ai.core.types import InvocationContext, State
+    from ant_ai.hooks import ToolCallOutcome
 
 
 class ToolStep(BaseModel):
@@ -26,12 +27,15 @@ class ToolStep(BaseModel):
     is answered with its question, a `ClarificationNeededEvent` is emitted, and
     the transition is `END` so the run stops for the user's reply -- with the
     transcript well-formed for resumption.
+
+    Each call goes through the `wrap_tool_call` hooks of `hooks`.
     """
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     name: str = "tool"
     registry: SkipValidation[ToolRegistry]
+    hooks: HookLayer = Field(default_factory=HookLayer)
 
     async def run(
         self,
@@ -44,8 +48,9 @@ class ToolStep(BaseModel):
                 f"ToolStep expects last message to be ToolCallMessage, got {type(last).__name__}"
             )
 
-        tasks: list[Task[ToolCallResultMessage | ClarificationNeededOutput]] = [
-            asyncio.create_task(self._run_one(tc, ctx)) for tc in last.tool_calls
+        tasks: list[Task[ToolCallOutcome]] = [
+            asyncio.create_task(run_hooked_call(self.registry, self.hooks, tc, ctx))
+            for tc in last.tool_calls
         ]
         results = ToolResults()
 
@@ -67,11 +72,3 @@ class ToolStep(BaseModel):
         for event in results.answer_clarifications():
             yield event
         yield results.step_result()
-
-    async def _run_one(
-        self,
-        tool_call: ToolCall,
-        ctx: InvocationContext | None,
-    ) -> ToolCallResultMessage | ClarificationNeededOutput:
-        """Execute a single tool call against this step's registry."""
-        return await run_tool_call(self.registry, tool_call, ctx)

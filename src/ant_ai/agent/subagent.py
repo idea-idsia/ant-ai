@@ -5,9 +5,12 @@ from typing import TYPE_CHECKING, ClassVar
 from pydantic import BaseModel, Field
 
 from ant_ai.core.types import InvocationContext
+from ant_ai.hooks import AgentHook
 from ant_ai.tools.tool import Tool, ToolError, tool
 
 if TYPE_CHECKING:
+    from ant_ai.core.message import ToolCall
+    from ant_ai.hooks import CallTool, ToolCallOutcome
     from ant_ai.tools.owner import ToolOwner
 
 _DEFAULT_PROMPT = (
@@ -23,6 +26,18 @@ _DEFAULT_DESCRIPTION = (
     "the tools you list, chosen among your own. Its steps stay out of this "
     "conversation."
 )
+
+
+class _OwnerToolHooks(AgentHook):
+    """Runs the `wrap_tool_call` hooks of `owner`, and no other hook of it."""
+
+    def __init__(self, owner: ToolOwner) -> None:
+        self._owner = owner
+
+    async def wrap_tool_call(
+        self, call_next: CallTool, call: ToolCall, ctx: InvocationContext | None
+    ) -> ToolCallOutcome:
+        return await self._owner.hooked(call_next)(call, ctx)
 
 
 class SubagentSpec(BaseModel):
@@ -44,7 +59,8 @@ class SubagentTool(Tool):
     and the names of the tools the subagent may use, chosen among the agent's
     own: the subagent runs on the same LLM, with `system_prompt`, and its
     final answer is the result of the call, as for `BaseAgent.as_tool()`. A
-    subagent cannot create subagents of its own nor keep a plan.
+    subagent cannot create subagents of its own nor keep a plan. Its tool calls
+    go through the `wrap_tool_call` hooks of the agent; the other hooks do not run.
 
     Example:
 
@@ -85,6 +101,7 @@ class SubagentTool(Tool):
                 system_prompt=self.system_prompt,
                 llm=owner.llm,
                 tools=[own[tool_name] for tool_name in dict.fromkeys(tools)],
+                hooks=[_OwnerToolHooks(owner)],
             )
             return await subagent.as_tool(
                 name="subagent", max_steps=self.max_steps

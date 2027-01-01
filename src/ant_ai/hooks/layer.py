@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from functools import partial
+from inspect import isasyncgenfunction
 from typing import TYPE_CHECKING
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ant_ai.hooks.protocol import (
     AgentHook,
+    CallTool,
     PostModelBlock,
     PostModelDecision,
     PostModelFallback,
@@ -38,6 +41,19 @@ class HookLayer(BaseModel):
         default_factory=list,
         description="Hooks to run at each lifecycle point, in registration order.",
     )
+
+    @field_validator("hooks")
+    @classmethod
+    def _reject_step_wrappers(cls, hooks: list[AgentHook]) -> list[AgentHook]:
+        """Reject a `wrap_tool_call` written for 1.19 or earlier, which wrapped the step."""
+        for hook in hooks:
+            if isasyncgenfunction(hook.wrap_tool_call):
+                raise ValueError(
+                    f"{type(hook).__name__}.wrap_tool_call must return the result of "
+                    "one tool call, not yield the items of the tool step: "
+                    "`async def wrap_tool_call(self, call_next, call, ctx)`."
+                )
+        return hooks
 
     def is_empty(self) -> bool:
         """Returns True when no hooks are registered."""
@@ -137,7 +153,7 @@ class HookLayer(BaseModel):
         """
         wrapped: WrapCall = core
         for hook in reversed(self.hooks):
-            wrapped: WrapCall = _make_layer("wrap_model_call", hook, wrapped)
+            wrapped = partial(hook.wrap_model_call, wrapped)
 
         def viewed(state: State, ctx: InvocationContext | None) -> AsyncIterator:
             view: list[BaseMessage] = self.model_view(state.messages)
@@ -147,18 +163,21 @@ class HookLayer(BaseModel):
 
         return viewed
 
-    def wrap_tool_call(self, core: WrapCall) -> WrapCall:
-        """Chains all `wrap_tool_call` hooks around `core`, outermost-first.
+    def wrap_tool_call(self, core: CallTool) -> CallTool:
+        """Chains the `wrap_tool_call` hooks around `core`, outermost-first.
+
+        Hooks that do not override it are left out of the chain.
 
         Args:
-            core: The innermost callable to wrap.
+            core: Runs a single tool call.
 
         Returns:
-            A callable with all hooks layered around `core`.
+            A callable with the hooks layered around `core`.
         """
-        wrapped: WrapCall = core
+        wrapped: CallTool = core
         for hook in reversed(self.hooks):
-            wrapped: WrapCall = _make_layer("wrap_tool_call", hook, wrapped)
+            if type(hook).wrap_tool_call is not AgentHook.wrap_tool_call:
+                wrapped = partial(hook.wrap_tool_call, wrapped)
         return wrapped
 
 
@@ -194,21 +213,3 @@ def _joined_reasons(decisions: list[PostModelBlock | PostModelRetry]) -> str | N
     """Join the non-empty reasons of `decisions` with newlines, or None if there are none."""
     reasons: list[str] = [d.reason for d in decisions if d.reason]
     return "\n".join(reasons) if reasons else None
-
-
-def _make_layer(method: str, hook: AgentHook, next_call: WrapCall) -> WrapCall:
-    """Wraps `next_call` with a single hook's `method`, forming one layer of the chain.
-
-    Args:
-        method: Name of the hook method to call (`wrap_model_call` or `wrap_tool_call`).
-        hook: The hook instance providing the method.
-        next_call: The callable to pass as `call_next` into the hook method.
-
-    Returns:
-        A new callable that invokes `hook.method(next_call, ...)`.
-    """
-
-    def layer(state: State, ctx: InvocationContext | None) -> AsyncIterator:
-        return getattr(hook, method)(next_call, state, ctx)
-
-    return layer

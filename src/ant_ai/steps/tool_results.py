@@ -30,16 +30,18 @@ class ToolResults:
         if isinstance(outcome, ClarificationNeededOutput):
             self._clarifications.append(outcome)
             return None
+        # Chat-completion APIs reject a tool message without content.
+        content: str = outcome.content or ""
         self._results.append(
             {
                 "tool_call_id": outcome.tool_call_id,
                 "name": outcome.name,
-                "content": outcome.content,
+                "content": content,
                 "is_error": outcome.is_error,
             }
         )
         return ToolResultEvent(
-            content=outcome.content or "",
+            content=content,
             tool_call_id=outcome.tool_call_id,
             name=outcome.name,
             is_error=outcome.is_error,
