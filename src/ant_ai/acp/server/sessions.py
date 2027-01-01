@@ -22,6 +22,7 @@ from loguru import logger
 
 # Not its MCP names: importing one imports `mcp`, which most sessions do not need.
 import ant_ai.tools
+from ant_ai.core.message import hash_messages
 
 if TYPE_CHECKING:
     from ant_ai.agent.base import BaseAgent
@@ -118,13 +119,11 @@ class ACPSessions:
     def __init__(self, agent: BaseAgent) -> None:
         self.base_agent: BaseAgent = agent
         self.histories: dict[str, list[BaseMessage]] = {}
-        # A session's conversation as last compressed, and how many messages of
-        # its history that stands for.
-        self.compressed: dict[str, tuple[list[BaseMessage], int]] = {}
+        # A session's conversation as last compressed, with the number and the
+        # hash of the messages of its history that stands for.
+        self.compressed: dict[str, tuple[list[BaseMessage], int, str]] = {}
         # The tokens the model reported for a session's `context`.
         self.usages: dict[str, ContextUsage] = {}
-        # How many times a command changed a session's history.
-        self.edits: dict[str, int] = {}
         # The agent a session runs: its own agent extended with its MCP tools.
         self.agents: dict[str, BaseAgent] = {}
         # Agents a session was given with `set_agent`, without MCP tools.
@@ -154,16 +153,14 @@ class ACPSessions:
         return self.histories[session_id]
 
     def context(self, session_id: str) -> list[BaseMessage]:
-        """What the model gets of the session's history."""
-        compressed, count = self.compressed.get(session_id, ([], 0))
-        return [*compressed, *self.histories.get(session_id, [])[count:]]
-
-    def history_edited(self, session_id: str) -> None:
-        """Give the model the whole history again, since a command changed it."""
-        if session_id in self.histories:
-            self.edits[session_id] = self.edits.get(session_id, 0) + 1
-        self.compressed.pop(session_id, None)
-        self.usages.pop(session_id, None)
+        """What the model gets of the session's history: all of it once a command
+        has changed the messages that were compressed."""
+        history: list[BaseMessage] = self.histories.get(session_id, [])
+        if session_id in self.compressed:
+            compressed, count, covered = self.compressed[session_id]
+            if hash_messages(history[:count]) == covered:
+                return [*compressed, *history[count:]]
+        return list(history)
 
     def touch(self, session_id: str) -> None:
         self.updated[session_id] = _now()
@@ -266,7 +263,6 @@ class ACPSessions:
         self.histories.pop(session_id, None)
         self.compressed.pop(session_id, None)
         self.usages.pop(session_id, None)
-        self.edits.pop(session_id, None)
         self.agents.pop(session_id, None)
         self.own_agents.pop(session_id, None)
         self.mcp_tools.pop(session_id, None)

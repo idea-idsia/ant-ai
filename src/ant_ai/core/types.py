@@ -1,12 +1,11 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from hashlib import sha256
 from typing import Any, Self
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from ant_ai.core.message import BaseMessage
+from ant_ai.core.message import BaseMessage, hash_messages
 from ant_ai.core.response import TokenUsage
 
 
@@ -108,7 +107,7 @@ class ContextUsage(BaseModel):
             input_tokens=prompt.input_tokens,
             reply=reply,
             message_count=len(messages),
-            message_hash=_hash(messages),
+            message_hash=hash_messages(messages),
             compressed_tokens=compressed_tokens,
         )
 
@@ -116,13 +115,8 @@ class ContextUsage(BaseModel):
         """Whether `messages` still starts with the messages of the prompt."""
         return (
             len(messages) >= self.message_count
-            and _hash(messages[: self.message_count]) == self.message_hash
+            and hash_messages(messages[: self.message_count]) == self.message_hash
         )
-
-
-def _hash(messages: list[BaseMessage]) -> str:
-    content = [(m.to_provider_dict(), getattr(m, "reasoning", None)) for m in messages]
-    return sha256(str(content).encode()).hexdigest()
 
 
 class State(BaseModel):

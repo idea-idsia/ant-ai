@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from hashlib import sha256
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field
@@ -130,6 +131,12 @@ type AnyMessage = Annotated[
     Field(discriminator="kind"),
 ]
 """Type alias for any message type in the system, discriminated by the `_kind` field."""
+
+
+def hash_messages(messages: list[BaseMessage]) -> str:
+    """A hash of what a model can receive of *messages*, to tell whether they changed."""
+    content = [(m.to_provider_dict(), getattr(m, "reasoning", None)) for m in messages]
+    return sha256(str(content).encode()).hexdigest()
 
 
 def sanitize_messages(messages: list[BaseMessage]) -> list[BaseMessage]:

@@ -22,7 +22,7 @@ from ant_ai.acp.tools import (
     _acp_session_id,
 )
 from ant_ai.core.events import MaxStepsReachedEvent, events_to_messages
-from ant_ai.core.message import Message
+from ant_ai.core.message import Message, hash_messages
 
 if TYPE_CHECKING:
     from acp.interfaces import Client
@@ -31,7 +31,7 @@ if TYPE_CHECKING:
     from ant_ai.acp.server.sessions import ACPSessions
     from ant_ai.core.events import BaseEvent
     from ant_ai.core.message import BaseMessage
-    from ant_ai.core.types import InvocationContext, State
+    from ant_ai.core.types import ContextUsage, InvocationContext, State
     from ant_ai.workflow.workflow import Workflow
 
 
@@ -93,8 +93,7 @@ class ACPTurnRunner:
     ) -> PromptResponse:
         """Run one turn for the user's `text` and record it in the session."""
         question = Message(role="user", content=text)
-        start: int = len(sessions.histories.get(session_id, []))
-        edits: int = sessions.edits.get(session_id, 0)
+        start: str = hash_messages(sessions.histories.get(session_id, []))
 
         ctx: InvocationContext = self._context_class.from_metadata(
             session_id=session_id
@@ -103,7 +102,9 @@ class ACPTurnRunner:
         state: State = self._workflow.create_state(
             messages=[*sessions.context(session_id), question]
         )
-        state.context_usage = sessions.usages.get(session_id)
+        reported: ContextUsage | None = sessions.usages.get(session_id)
+        if reported is not None and reported.covers(state.messages):
+            state.context_usage = reported
 
         # The turn is kept as the model saw it (tool calls and their results
         # included), so a turn that stopped on a clarification still holds the
@@ -131,17 +132,19 @@ class ACPTurnRunner:
                 events.append(event)
             if session_id in sessions.histories:
                 history = sessions.histories[session_id]
-                edited: bool = sessions.edits.get(session_id, 0) != edits
-                if not edited and len(history) == start:
+                # Not when a command or another turn changed it during this one.
+                unchanged: bool = hash_messages(history) == start
+                before = events_to_messages(events[:compressed_events])
+                count: int = len(history) + 1 + len(before)
+                history.extend([question, *events_to_messages(events)])
+                if unchanged:
                     if compressed is not None:
-                        before = events_to_messages(events[:compressed_events])
-                        count: int = start + 1 + len(before)
-                        sessions.compressed[session_id] = compressed, count
+                        covered: str = hash_messages(history[:count])
+                        sessions.compressed[session_id] = compressed, count, covered
                     if state.context_usage is not None:
                         sessions.usages[session_id] = state.context_usage
                     else:
                         sessions.usages.pop(session_id, None)
-                history.extend([question, *events_to_messages(events)])
                 sessions.touch(session_id)
             return PromptResponse(stop_reason=stop_reason)
 

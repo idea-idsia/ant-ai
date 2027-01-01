@@ -60,7 +60,6 @@ class ACPCommandDispatcher:
         """Dispatch a ``kind="code"`` command -- no model turn."""
         assert command.handler is not None  # guaranteed by ACPCommand.__post_init__
         history = sessions.histories.get(session_id, [])
-        before = [m.model_copy(deep=True) for m in history]
         ctx = ACPCommandContext(
             args=args,
             session_id=session_id,
@@ -78,10 +77,6 @@ class ACPCommandDispatcher:
             # handler internals (paths, config) are not disclosed over the wire.
             logger.exception("acp: /{} failed", command.name)
             reply = f"/{command.name} failed - see server logs."
-        finally:
-            # Also when the command is cancelled after it changed the history.
-            if history != before:
-                sessions.history_edited(session_id)
 
         if reply and client:
             await client.session_update(

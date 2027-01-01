@@ -1033,6 +1033,48 @@ async def test_the_model_sees_what_a_command_makes_of_a_compressed_history(edit)
     assert len(summariser.requests) == 1
 
 
+async def test_a_prompt_sent_while_a_command_edits_sees_the_edited_history():
+    edited, resume = asyncio.Event(), asyncio.Event()
+
+    async def handler(ctx: ACPCommandContext) -> None:
+        _replace(ctx.history)
+        edited.set()
+        await resume.wait()
+
+    adapter, sid, llm, _ = await _compressed_session(
+        "b", commands=_code_command("edit", handler)
+    )
+    command = asyncio.create_task(prompt(adapter, sid, "/edit"))
+    await asyncio.wait_for(edited.wait(), 1)
+    await prompt(adapter, sid, "q2")
+    resume.set()
+    await asyncio.wait_for(command, 1)
+
+    assert llm.requests[-1].contents == ["s", "edited", "q2"]
+
+
+async def test_a_command_that_only_reads_the_history_keeps_a_summary_made_meanwhile():
+    started, resume = asyncio.Event(), asyncio.Event()
+
+    async def handler(ctx: ACPCommandContext) -> None:
+        started.set()
+        await resume.wait()
+
+    llm = ScriptedLLM(
+        _reported(call("base_tool", {"x": "1"}, "c1"), 600), _reported("a", 100), "b"
+    )
+    adapter, _ = _compressing_adapter(llm=llm, commands=_code_command("read", handler))
+    sid = await new_session(adapter)
+    command = asyncio.create_task(prompt(adapter, sid, "/read"))
+    await asyncio.wait_for(started.wait(), 1)
+    await prompt(adapter, sid, "q" * 400)
+    resume.set()
+    await asyncio.wait_for(command, 1)
+    await prompt(adapter, sid, "q2")
+
+    assert "SUMMARY" in llm.requests[-1].contents[1]
+
+
 async def test_a_history_edited_during_a_turn_is_not_replaced_by_its_summary():
     async def edit(ctx: ACPCommandContext) -> None:
         for message in ctx.history:
