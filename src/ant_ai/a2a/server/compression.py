@@ -123,6 +123,13 @@ class CheckpointWriter:
     def __init__(
         self, state: State, seen: dict[str, str], updater: TaskUpdater
     ) -> None:
+        """Initialize the writer.
+
+        Args:
+            state: The state of the run.
+            seen: The tasks the run started from, as `seen_tasks` gives them.
+            updater: The updater of the run's task.
+        """
         self._state: State = state
         self._seen: dict[str, str] = seen
         self._updater: TaskUpdater = updater
@@ -142,6 +149,7 @@ class CheckpointWriter:
         return msg
 
     async def write(self) -> None:
+        """Add the checkpoint to the task, if `take` gives one."""
         if (msg := self.take()) is not None:
             await self._updater.update_status(
                 state=TaskState.TASK_STATE_WORKING, message=msg
