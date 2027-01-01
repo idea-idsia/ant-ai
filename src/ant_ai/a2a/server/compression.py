@@ -113,18 +113,39 @@ def is_checkpoint_message(msg: Any) -> bool:
     return bool(_checkpoint_data(msg))
 
 
-async def persist_compression_checkpoint(
-    compressed: list[BaseMessage], seen: dict[str, str], updater: TaskUpdater
-) -> None:
-    """Add the conversation, as just compressed, to the task as a synthetic agent message.
+class CheckpointWriter:
+    """Adds the conversation of a run to its task each time the run compresses it.
 
     Later turns continue from it, the messages the task gets after it, and the
     tasks that are not in `seen`, the ones the run started from.
     """
-    msg = updater.new_agent_message(parts=[Part(text="")])
-    messages = [m.model_dump(mode="json") for m in compressed]
-    msg.metadata.update({CHECKPOINT_KEY: {"messages": messages, "tasks": seen}})
-    await updater.update_status(state=TaskState.TASK_STATE_WORKING, message=msg)
+
+    def __init__(
+        self, state: State, seen: dict[str, str], updater: TaskUpdater
+    ) -> None:
+        self._state: State = state
+        self._seen: dict[str, str] = seen
+        self._updater: TaskUpdater = updater
+        self._written: list[BaseMessage] | None = None
+
+    def take(self) -> A2AMessage | None:
+        """The checkpoint, a synthetic agent message, if the run compressed since the last one."""
+        compressed = self._state.compression_context
+        if compressed is None or compressed is self._written:
+            return None
+        self._written = compressed
+        msg = self._updater.new_agent_message(parts=[Part(text="")])
+        messages = [m.model_dump(mode="json") for m in compressed]
+        msg.metadata.update(
+            {CHECKPOINT_KEY: {"messages": messages, "tasks": self._seen}}
+        )
+        return msg
+
+    async def write(self) -> None:
+        if (msg := self.take()) is not None:
+            await self._updater.update_status(
+                state=TaskState.TASK_STATE_WORKING, message=msg
+            )
 
 
 async def persist_context_usage(state: State, updater: TaskUpdater) -> None:

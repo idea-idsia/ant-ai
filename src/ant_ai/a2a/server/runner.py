@@ -7,7 +7,7 @@ from a2a.server.tasks import TaskUpdater
 
 from ant_ai.a2a.protocol import current_session_id
 from ant_ai.a2a.server.compression import (
-    persist_compression_checkpoint,
+    CheckpointWriter,
     persist_context_usage,
 )
 from ant_ai.a2a.server.observability import observe_workflow
@@ -17,7 +17,6 @@ from ant_ai.core.events import (
     CompletedEvent,
     FinalAnswerEvent,
 )
-from ant_ai.core.message import BaseMessage
 from ant_ai.core.types import State
 
 type EventSink = Callable[[BaseEvent, TaskUpdater], Awaitable[None]]
@@ -28,7 +27,7 @@ async def forward_events(
     *,
     session_id: str,
     state: State,
-    seen: dict[str, str],
+    checkpoints: CheckpointWriter,
     updater: TaskUpdater,
     apply: EventSink,
 ) -> None:
@@ -38,20 +37,15 @@ async def forward_events(
     are applied last, once the run is over, so no later update sets the task
     back to working, and its `CompletedEvent` is not applied, so the answer
     continues the task. A run's `answer` is dropped when the last final answer
-    already said it. `seen` are the tasks the run started from, which its
-    compression checkpoints stand for.
+    already said it.
     """
     token: Token[str] = current_session_id.set(session_id)
     questions: list[ClarificationNeededEvent] = []
     last_answer: str | None = None
-    compressed: list[BaseMessage] | None = None
     try:
         async for event in observe_workflow(events):
-            latest = state.compression_context
-            if latest is not None and latest is not compressed:
-                # Before `event`, the first one the compressed conversation lacks.
-                compressed = latest
-                await persist_compression_checkpoint(compressed, seen, updater)
+            # Before `event`, the first one the compressed conversation lacks.
+            await checkpoints.write()
             if isinstance(event, ClarificationNeededEvent):
                 questions.append(event)
                 continue
@@ -66,5 +60,9 @@ async def forward_events(
             await apply(event, updater)
         for question in questions:
             await apply(question, updater)
+    except Exception:
+        # A canceled run is left out: its canceled status carries the checkpoint.
+        await checkpoints.write()
+        raise
     finally:
         current_session_id.reset(token)

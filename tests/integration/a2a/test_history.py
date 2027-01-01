@@ -7,8 +7,10 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from a2a.types import TaskState
 
 from ant_ai.a2a.client import A2AClient
+from ant_ai.a2a.client.connection import AgentClientError
 from ant_ai.core.events import (
     ClarificationNeededEvent,
     ContentDeltaEvent,
@@ -450,6 +452,55 @@ async def test_a_task_served_while_another_compresses_is_not_lost():
     assert _seen(llm) == (
         "q2 | re: q2 | [Conversation summary] SUMMARY | echoed: big | a1 | q3"
     )
+
+
+async def test_a_run_that_fails_after_compressing_keeps_its_summary():
+    app, sock, llm, summariser = _compressing(
+        "a0", _FILLS_THE_CONTEXT, RuntimeError("boom"), "a2"
+    )
+    ctx = str(uuid4())
+    async with serving(app, sock) as port, a2a_client(port) as client:
+        await _send_turn(client, "q0", context_id=ctx)
+        with pytest.raises(AgentClientError):
+            await _send_turn(client, "q1", context_id=ctx)
+        await _send_turn(client, "q2", context_id=ctx)
+
+    assert len(summariser.requests) == 1
+    assert _seen(llm) == "[Conversation summary] SUMMARY | echoed: big | q2"
+
+
+async def test_a_run_canceled_after_compressing_keeps_its_summary():
+    compressed = asyncio.Event()
+    started: asyncio.Queue[str] = asyncio.Queue()
+
+    async def respond(request):
+        last = request.contents[-1]
+        if last == "q1":
+            return _FILLS_THE_CONTEXT
+        if last == "echoed: big":
+            compressed.set()
+            await asyncio.Event().wait()
+        return f"re: {last}"
+
+    app, sock, llm, summariser = _compressing(respond=respond)
+    ctx = str(uuid4())
+    async with serving(app, sock) as port, a2a_client(port) as client:
+        await _send_turn(client, "q0", context_id=ctx)
+
+        async def run() -> None:
+            async for event in client.send_message("q1", context_id=ctx):
+                if event.task_id:
+                    started.put_nowait(event.task_id)
+
+        async with asyncio.timeout(10), asyncio.TaskGroup() as group:
+            group.create_task(run())
+            await compressed.wait()
+            canceled = await client.cancel_task(await started.get())
+        await _send_turn(client, "q2", context_id=ctx)
+
+    assert canceled.status.state == TaskState.TASK_STATE_CANCELED
+    assert len(summariser.requests) == 1
+    assert _seen(llm) == "[Conversation summary] SUMMARY | echoed: big | q2"
 
 
 async def test_a_task_sent_before_answering_a_compressed_one_is_not_lost():
