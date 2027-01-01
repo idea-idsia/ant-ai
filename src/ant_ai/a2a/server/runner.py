@@ -28,6 +28,7 @@ async def forward_events(
     *,
     session_id: str,
     state: State,
+    seen: dict[str, str],
     updater: TaskUpdater,
     apply: EventSink,
 ) -> None:
@@ -37,7 +38,8 @@ async def forward_events(
     are applied last, once the run is over, so no later update sets the task
     back to working, and its `CompletedEvent` is not applied, so the answer
     continues the task. A run's `answer` is dropped when the last final answer
-    already said it.
+    already said it. `seen` are the tasks the run started from, which its
+    compression checkpoints stand for.
     """
     token: Token[str] = current_session_id.set(session_id)
     questions: list[ClarificationNeededEvent] = []
@@ -49,7 +51,7 @@ async def forward_events(
             if latest is not None and latest is not compressed:
                 # Before `event`, the first one the compressed conversation lacks.
                 compressed = latest
-                await persist_compression_checkpoint(compressed, updater)
+                await persist_compression_checkpoint(compressed, seen, updater)
             if isinstance(event, ClarificationNeededEvent):
                 questions.append(event)
                 continue

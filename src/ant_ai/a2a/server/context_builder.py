@@ -13,7 +13,7 @@ from a2a.server.id_generator import IDGenerator
 from a2a.server.tasks import TaskStore
 from a2a.types import ListTasksRequest, SendMessageRequest, Task, TaskState
 
-from ant_ai.a2a.server.compression import has_checkpoint
+from ant_ai.a2a.server.compression import Checkpoint, latest_checkpoint
 from ant_ai.observer import obs
 
 # States in which a task has stopped running, for now or for good.
@@ -115,7 +115,8 @@ class HistoryRequestContextBuilder(RequestContextBuilder):
         context_id: str | None,
         continued: Task | None,
     ) -> list[Task] | None:
-        """The earlier tasks of the conversation and those referenced, in conversation order."""
+        """The earlier tasks of the conversation and those referenced, in conversation
+        order, without those a compression checkpoint among them sums up."""
         # A message that continues a task (one waiting on input) does not
         # reference the earlier turns itself: the task's own messages do.
         reference_ids: list[str] = (
@@ -126,9 +127,10 @@ class HistoryRequestContextBuilder(RequestContextBuilder):
         if continued is not None:
             reference_ids += _referenced_ids(continued)
             own.add(continued.id)
+        checkpoints: list[Checkpoint] = _checkpoints([continued] if continued else [])
         earlier: list[Task] = (
             await self.collect_context_tasks(
-                context, task_store, context_id, exclude=own
+                context, task_store, context_id, exclude=own, checkpoints=checkpoints
             )
             if context_id
             else []
@@ -146,12 +148,14 @@ class HistoryRequestContextBuilder(RequestContextBuilder):
             if reference_ids
             else []
         )
-        if not (earlier or referenced):
-            return None
-        return _in_conversation_order(
+        checkpoints += _checkpoints([*earlier, *referenced])
+        related: list[Task] = _in_conversation_order(
             [*earlier, *referenced],
             [*(item.id for item in earlier), *reference_ids],
         )
+        return [
+            item for item in related if not any(cp.sums_up(item) for cp in checkpoints)
+        ] or None
 
     async def collect_context_tasks(
         self,
@@ -159,24 +163,28 @@ class HistoryRequestContextBuilder(RequestContextBuilder):
         task_store: TaskStore,
         context_id: str,
         exclude: set[str],
+        checkpoints: Sequence[Checkpoint] = (),
     ) -> list[Task]:
         """The earlier tasks of the conversation `context_id`, oldest first.
 
         Only tasks that stopped running count: a task still running in the same
         context has no settled history to share yet. The listing stops at the
-        newest task holding a compression checkpoint, which already sums up the
-        turns before it.
+        newest task a compression checkpoint sums up: the checkpoint's run started
+        after that task's last update, so it also saw the tasks updated before.
 
         Args:
             context: The server call context; the store lists only its owner's tasks.
             task_store: The task store to list the tasks from.
             context_id: The conversation whose tasks are collected.
             exclude: Task IDs to leave out, such as the task of the request itself.
+            checkpoints: Compression checkpoints of the conversation known already,
+                in addition to those of the listed tasks.
 
         Returns:
             The tasks, in the order they were last updated, oldest first.
         """
         newest_first: list[Task] = []
+        known: list[Checkpoint] = list(checkpoints)
         page_token: str = ""
         while True:
             page = await task_store.list(
@@ -186,9 +194,14 @@ class HistoryRequestContextBuilder(RequestContextBuilder):
             for item in page.tasks:
                 if item.id in exclude or item.status.state not in _SETTLED:
                     continue
-                newest_first.append(item)
-                if has_checkpoint(item):
+                if any(cp.sums_up(item) for cp in known):
                     return newest_first[::-1]
+                newest_first.append(item)
+                if (cp := latest_checkpoint(item)) is None:
+                    continue
+                if cp.tasks is None:
+                    return newest_first[::-1]
+                known.append(cp)
             if not page.next_page_token:
                 return newest_first[::-1]
             page_token = page.next_page_token
@@ -258,6 +271,10 @@ async def _fetch_tasks(
         else:
             await obs.event("a2a.referenced_task.unresolved", task_id=tid)
     return found
+
+
+def _checkpoints(tasks: list[Task]) -> list[Checkpoint]:
+    return [cp for task in tasks if (cp := latest_checkpoint(task)) is not None]
 
 
 def _referenced_ids(task: Task) -> list[str]:

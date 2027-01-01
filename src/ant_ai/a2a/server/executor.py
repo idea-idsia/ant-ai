@@ -7,7 +7,7 @@ from a2a.server.tasks import TaskUpdater
 from a2a.types import Task
 from a2a.utils.errors import InvalidParamsError, TaskNotFoundError
 
-from ant_ai.a2a.server.compression import find_context_usage
+from ant_ai.a2a.server.compression import find_context_usage, seen_tasks
 from ant_ai.a2a.server.history import HistoryBuilder, without_message
 from ant_ai.a2a.server.observability import observe_cancel, observe_execution
 from ant_ai.a2a.server.runner import forward_events
@@ -120,6 +120,7 @@ class A2AExecutor(AgentExecutor):
             self.workflow.stream(agent=self.agent, ctx=ctx, state=state),
             session_id=ctx.session_id,
             state=state,
+            seen=seen_tasks(related_tasks),
             updater=updater,
             apply=self.process_event,
         )

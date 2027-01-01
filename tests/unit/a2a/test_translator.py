@@ -117,7 +117,7 @@ async def test_an_untrusted_checkpoint_is_ignored(role, checkpoint):
     msg.metadata.update({CHECKPOINT_KEY: checkpoint})
 
     assert not is_checkpoint_message(msg)
-    assert await split_at_checkpoint([_task_with(msg)]) == ([], [msg])
+    assert await split_at_checkpoint([_task_with(msg)]) == [([], [msg])]
 
 
 @pytest.mark.parametrize(

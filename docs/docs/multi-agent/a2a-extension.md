@@ -46,7 +46,7 @@ Streamed artifacts are named `<stream_id>:content` and hold only the text of rep
 
 ## `…/compressionCheckpoint`
 
-When history compression runs, the server stores the compressed conversation in a synthetic agent message with empty text, under the `…/compressionCheckpoint` metadata key: an object whose `messages` is a list of ant-ai messages. The server reads it back to rebuild the history of later turns in the same context, which is that conversation and the messages after it; peers can ignore it. Agents on ant-ai 1.19 and earlier stored the list itself, which is still read.
+When history compression runs, the server stores the compressed conversation in a synthetic agent message with empty text, under the `…/compressionCheckpoint` metadata key: an object whose `messages` is a list of ant-ai messages, and whose `tasks` maps the id of each task the run started from to the id of the last message it saw of that task. The server reads it back to rebuild the history of later turns, which is that conversation, the messages after it, and the tasks the run did not see or that changed since; peers can ignore it. Agents on ant-ai 1.19 and earlier stored the list of messages itself, which is still read and replaces every earlier task.
 
 ## `…/contextUsage`
 

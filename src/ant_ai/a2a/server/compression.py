@@ -4,7 +4,7 @@ from typing import Any
 
 from a2a.server.tasks import TaskUpdater
 from a2a.types import Message as A2AMessage, Part, Role, Task, TaskState
-from pydantic import TypeAdapter, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 from ant_ai.a2a.decoding import task_messages
 from ant_ai.a2a.protocol import (
@@ -17,17 +17,26 @@ from ant_ai.core.message import AnyMessage, BaseMessage
 from ant_ai.core.types import ContextUsage, State
 from ant_ai.observer import obs
 
-_messages_adapter: TypeAdapter[list[AnyMessage]] = TypeAdapter(list[AnyMessage])
+
+class Checkpoint(BaseModel):
+    """The conversation of a run as it was compressed, kept on the run's task."""
+
+    messages: list[AnyMessage]
+    tasks: dict[str, str] | None = Field(
+        description="The tasks the run started from, by id, with the id of the last message it saw of each. None when not known, as in the checkpoints of 1.19 and earlier, which stand for every task before theirs.",
+    )
+
+    def sums_up(self, task: Task) -> bool:
+        """Whether the run saw `task` as it is now, so nothing of it is missing here."""
+        return bool(self.tasks) and self.tasks.get(task.id) == _last_message_id(task)
 
 
-# A run that was stopped may leave a checkpoint that lacks the tasks served
-# alongside it, so the whole history is used instead.
-_STOPPED: frozenset[TaskState] = frozenset(
-    {TaskState.TASK_STATE_CANCELED, TaskState.TASK_STATE_FAILED}
-)
+def _last_message_id(task: Task) -> str:
+    messages: list[A2AMessage] = task_messages(task)
+    return messages[-1].message_id if messages else ""
 
 
-def _get_checkpoint_data(msg: Any) -> dict[str, Any] | list[Any] | None:
+def _checkpoint_data(msg: Any) -> dict[str, Any] | list[Any] | None:
     """The checkpoint an agent message carries; callers cannot write one."""
     if msg.role != Role.ROLE_AGENT:
         return None
@@ -35,62 +44,86 @@ def _get_checkpoint_data(msg: Any) -> dict[str, Any] | list[Any] | None:
     return cp if isinstance(cp, (dict, list)) else None
 
 
+def _parse_checkpoint(msg: Any) -> Checkpoint | ValidationError | None:
+    data = _checkpoint_data(msg)
+    if not data:
+        return None
+    try:
+        return Checkpoint.model_validate(
+            data if isinstance(data, dict) else {"messages": data, "tasks": None}
+        )
+    except ValidationError as exc:
+        return exc
+
+
+def latest_checkpoint(task: Task) -> Checkpoint | None:
+    """The last valid checkpoint of `task`, from which later turns continue."""
+    for msg in reversed(task_messages(task)):
+        cp = _parse_checkpoint(msg)
+        if isinstance(cp, Checkpoint):
+            return cp
+    return None
+
+
+def seen_tasks(tasks: list[Task]) -> dict[str, str]:
+    """What a run that starts from `tasks` sees, as `Checkpoint.tasks` keeps it:
+    these tasks and those their checkpoints sum up."""
+    seen: dict[str, str] = {}
+    for task in tasks:
+        cp = latest_checkpoint(task)
+        if cp is not None and cp.tasks:
+            seen.update(cp.tasks)
+    return seen | {task.id: _last_message_id(task) for task in tasks}
+
+
 async def split_at_checkpoint(
     tasks: list[Task],
-) -> tuple[list[AnyMessage], list[A2AMessage]]:
-    """The latest compressed conversation in `tasks`, and the messages that follow it.
+) -> list[tuple[list[AnyMessage], list[A2AMessage]]]:
+    """For each of `tasks`, its latest compressed conversation and the messages that follow it.
 
-    Without a checkpoint, nothing and all the messages. A checkpoint that does
+    Without a checkpoint, nothing and all its messages. A checkpoint that does
     not validate is skipped and reported.
     """
-    compressed: list[AnyMessage] = []
-    later: list[A2AMessage] = []
+    parts: list[tuple[list[AnyMessage], list[A2AMessage]]] = []
     for task in tasks:
-        task_start: int = len(later)
+        compressed: list[AnyMessage] = []
+        later: list[A2AMessage] = []
         for msg in task_messages(task):
-            cp = _get_checkpoint_data(msg)
-            if not cp or task.status.state in _STOPPED:
+            cp = _parse_checkpoint(msg)
+            if cp is None:
                 later.append(msg)
-                continue
-            try:
-                compressed = _messages_adapter.validate_python(
-                    cp.get("messages") if isinstance(cp, dict) else cp
-                )
-            except ValidationError as exc:
+            elif isinstance(cp, ValidationError):
                 await obs.event(
-                    "a2a.checkpoint.invalid", task_id=task.id, error=str(exc)
+                    "a2a.checkpoint.invalid", task_id=task.id, error=str(cp)
                 )
-                continue
-            # A list, as 1.19 and earlier wrote at the end of a task, does not
-            # hold the message being answered: the whole task follows it.
-            later = later[task_start:] if isinstance(cp, list) else []
-            task_start = 0
-    return compressed, later
+            else:
+                compressed = cp.messages
+                if cp.tasks is None:
+                    # Written at the end of the task, without the message being
+                    # answered: the whole task follows it.
+                    parts.clear()
+                else:
+                    later = []
+        parts.append((compressed, later))
+    return parts
 
 
 def is_checkpoint_message(msg: Any) -> bool:
     """Return True if an A2A message is a synthetic compression checkpoint."""
-    return bool(_get_checkpoint_data(msg))
-
-
-def has_checkpoint(task: Task) -> bool:
-    """Whether later turns continue from a compression checkpoint of `task`."""
-    return task.status.state not in _STOPPED and any(
-        is_checkpoint_message(m) for m in task.history
-    )
+    return bool(_checkpoint_data(msg))
 
 
 async def persist_compression_checkpoint(
-    compressed: list[BaseMessage], updater: TaskUpdater
+    compressed: list[BaseMessage], seen: dict[str, str], updater: TaskUpdater
 ) -> None:
     """Add the conversation, as just compressed, to the task as a synthetic agent message.
 
-    Later turns continue from it and the messages the task gets after it.
+    Later turns continue from it, the messages the task gets after it, and the
+    tasks that are not in `seen`, the ones the run started from.
     """
     msg = updater.new_agent_message(parts=[Part(text="")])
-    msg.metadata.update(
-        {CHECKPOINT_KEY: {"messages": [m.model_dump(mode="json") for m in compressed]}}
-    )
+    messages = [m.model_dump(mode="json") for m in compressed]
+    msg.metadata.update({CHECKPOINT_KEY: {"messages": messages, "tasks": seen}})
     await updater.update_status(state=TaskState.TASK_STATE_WORKING, message=msg)
 
 

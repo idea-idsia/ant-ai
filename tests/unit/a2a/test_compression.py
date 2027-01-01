@@ -6,13 +6,15 @@ import json
 from unittest.mock import AsyncMock
 
 import pytest
-from a2a.types import Message as A2AMessage, Part, Role, Task, TaskState
+from a2a.types import Message as A2AMessage, Part, Role, Task
 
 from ant_ai.a2a.protocol import AGENT_ONLY_KEYS, CHECKPOINT_KEY, CONTEXT_USAGE_KEY
 from ant_ai.a2a.server.compression import (
+    Checkpoint,
     find_context_usage,
-    has_checkpoint,
+    latest_checkpoint,
     persist_context_usage,
+    seen_tasks,
     split_at_checkpoint,
 )
 from ant_ai.agent.agent import Agent
@@ -29,50 +31,77 @@ def _said(text: str, checkpoint=None) -> A2AMessage:
     return msg
 
 
-def _task(*history: A2AMessage, metadata: dict | None = None) -> Task:
-    task = Task(id="t", context_id="c", history=list(history))
+def _task(*history: A2AMessage, id: str = "t", metadata: dict | None = None) -> Task:
+    task = Task(id=id, context_id="c", history=list(history))
     task.metadata.update(metadata or {})
     return task
 
 
 SUMMARY = [Message(role="user", content="S").model_dump(mode="json")]
+CURRENT = {"messages": SUMMARY, "tasks": {}}
+INVALID = {"messages": [{"role": "nobody"}], "tasks": {}}
+
+
+async def _split(*tasks: Task) -> list[tuple[list, list]]:
+    return [
+        ([m.content for m in compressed], [m.message_id for m in later])
+        for compressed, later in await split_at_checkpoint(list(tasks))
+    ]
 
 
 @pytest.mark.parametrize(
-    ("checkpoint", "after"),
+    ("checkpoint", "parts"),
     [
-        ({"messages": SUMMARY}, ["b", "c"]),
-        (SUMMARY, ["a", "b", "c"]),
+        (CURRENT, [([], ["old"]), (["S"], ["b"]), ([], ["c"])]),
+        # Stands for every earlier task, but not for the message it answers.
+        (SUMMARY, [(["S"], ["a", "b"]), ([], ["c"])]),
     ],
     ids=["current", "1.19-and-earlier"],
 )
-async def test_a_turn_continues_from_the_latest_checkpoint(checkpoint, after):
-    invalid = _said("bad", {"messages": [{"role": "nobody"}]})
+async def test_a_turn_continues_from_the_checkpoint_of_each_task(checkpoint, parts):
     tasks = [
-        _task(_said("old"), _said("cp0", {"messages": SUMMARY * 2}), _said("older")),
+        _task(_said("old")),
         _task(_said("a"), _said("cp", checkpoint), _said("b")),
-        _task(invalid, _said("c")),
+        _task(_said("bad", INVALID), _said("c")),
     ]
 
-    compressed, later = await split_at_checkpoint(tasks)
+    assert await _split(*tasks) == parts
 
-    assert [m.content for m in compressed] == ["S"]
-    assert [m.message_id for m in later] == after
+
+async def test_only_the_last_checkpoint_of_a_task_counts():
+    first = {"messages": SUMMARY * 2, "tasks": {}}
+    task = _task(
+        _said("a"), _said("1", first), _said("b"), _said("2", CURRENT), _said("c")
+    )
+
+    assert await _split(task) == [(["S"], ["c"])]
+
+
+def test_a_checkpoint_sums_up_the_tasks_its_run_saw_until_they_change():
+    waiting = _task(_said("question"), id="waiting")
+    checkpoint = Checkpoint(messages=[], tasks=seen_tasks([waiting]))
+
+    assert checkpoint.sums_up(waiting)
+    assert not checkpoint.sums_up(_task(_said("question"), id="other"))
+    waiting.history.append(_said("answer"))
+    assert not checkpoint.sums_up(waiting)
+
+
+def test_a_run_sees_what_the_checkpoints_it_starts_from_sum_up():
+    earlier = {"messages": SUMMARY, "tasks": {"t-1": "m-1", "t-2": "m-2"}}
+    tasks = [
+        _task(_said("cp", earlier), _said("m-3"), id="t-3"),
+        _task(_said("m-2"), _said("m-2b"), id="t-2"),
+    ]
+
+    assert seen_tasks(tasks) == {"t-1": "m-1", "t-2": "m-2b", "t-3": "m-3"}
 
 
 @pytest.mark.parametrize(
-    "state", [TaskState.TASK_STATE_CANCELED, TaskState.TASK_STATE_FAILED]
+    "checkpoint", [INVALID, {"messages": SUMMARY}], ids=["messages", "no-tasks"]
 )
-async def test_the_checkpoint_of_a_stopped_task_hides_no_other_task(state):
-    alongside = _task(_said("alongside"))
-    stopped = _task(_said("a"), _said("", {"messages": SUMMARY}), _said("b"))
-    stopped.status.state = state
-
-    compressed, later = await split_at_checkpoint([alongside, stopped])
-
-    assert not has_checkpoint(stopped)
-    assert compressed == []
-    assert [m.message_id for m in later] == ["alongside", "a", "", "b"]
+def test_an_invalid_checkpoint_sums_up_nothing(checkpoint):
+    assert latest_checkpoint(_task(_said("cp", checkpoint))) is None
 
 
 def _user(text: str) -> Message:

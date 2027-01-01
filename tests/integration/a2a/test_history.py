@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -361,14 +362,16 @@ def _used(reply, tokens: int):
     return reply.model_copy(update={"usage": usage})
 
 
-def _compressing(*replies, **options):
+def _compressing(*replies, respond=None, **options):
     """A colony whose agent compresses from 500 tokens, its LLM and its summariser."""
-    llm = ScriptedLLM(*replies)
+    llm = ScriptedLLM(*replies, respond=respond)
     summariser = ScriptedLLM(respond=lambda _: "SUMMARY")
     hook = HistoryCompressionHook(
         llm=summariser, max_token_ratio=0.5, context_window=1_000, keep_last=1
     )
-    colony, _, sock = make_colony(llm=llm, hooks=[hook], tools=[echo], **options)
+    colony, _, sock = make_colony(
+        llm=llm, hooks=[hook], tools=[echo, ask_city], **options
+    )
     return colony.asgi(agent_name="sticky"), sock, llm, summariser
 
 
@@ -408,6 +411,103 @@ async def test_what_a_turn_compressed_stays_compressed_in_the_next():
         m.to_provider_dict() for m in before
     ]
     assert [m.content for m in after[len(before) :]] == ["done", "q2"]
+
+
+_FILLS_THE_CONTEXT = _used(call("echo", {"message": "big"}), 600)
+"""A reply after which the next model call of the run compresses first."""
+
+
+def _seen(llm: ScriptedLLM) -> str:
+    """What the model received on its last call, without the system prompt."""
+    return " | ".join(c for c in llm.requests[-1].contents[1:] if c)
+
+
+async def test_a_task_served_while_another_compresses_is_not_lost():
+    compressed, release = asyncio.Event(), asyncio.Event()
+
+    async def respond(request):
+        last = request.contents[-1]
+        if last == "q1":
+            return _FILLS_THE_CONTEXT
+        if last == "echoed: big":
+            compressed.set()
+            await release.wait()
+            return "a1"
+        return f"re: {last}"
+
+    app, sock, llm, summariser = _compressing(respond=respond)
+    ctx = str(uuid4())
+    async with serving(app, sock) as port, a2a_client(port) as client:
+        await _send_turn(client, "q0", context_id=ctx)
+        async with asyncio.timeout(10), asyncio.TaskGroup() as group:
+            group.create_task(_send_turn(client, "q1", context_id=ctx))
+            await compressed.wait()
+            await _send_turn(client, "q2", context_id=ctx)
+            release.set()
+        await _send_turn(client, "q3", context_id=ctx)
+
+    assert len(summariser.requests) == 1
+    assert _seen(llm) == (
+        "q2 | re: q2 | [Conversation summary] SUMMARY | echoed: big | a1 | q3"
+    )
+
+
+async def test_a_task_sent_before_answering_a_compressed_one_is_not_lost():
+    app, sock, llm, summariser = _compressing(
+        "a0", _FILLS_THE_CONTEXT, call("ask_city", {}, "c2"), "a2", "a1", "a3"
+    )
+    ctx = str(uuid4())
+    async with serving(app, sock) as port, a2a_client(port) as client:
+        await _send_turn(client, "q0", context_id=ctx)
+        waiting = await _ask(client, "q1", context_id=ctx)
+        await _send_turn(client, "q2", context_id=ctx)
+        async for _ in client.send_message("Lugano", context_id=ctx, task_id=waiting):
+            pass
+        answering = _seen(llm)
+        await _send_turn(client, "q3", context_id=ctx)
+
+    assert len(summariser.requests) == 1
+    compressed = "[Conversation summary] SUMMARY | echoed: big | Which city? | Lugano"
+    assert answering.endswith(compressed)
+    assert "q2 | a2" in answering
+    assert _seen(llm) == f"q2 | a2 | {compressed} | a1 | q3"
+
+
+async def test_an_answer_follows_its_question_when_another_task_summed_it_up():
+    app, sock, llm, _ = _compressing(
+        call("ask_city", {}), _FILLS_THE_CONTEXT, "a2", "a1", "a3"
+    )
+    ctx = str(uuid4())
+    async with serving(app, sock) as port, a2a_client(port) as client:
+        waiting = await _ask(client, "q1", context_id=ctx)
+        await _send_turn(client, "q2", context_id=ctx)
+        async for _ in client.send_message("Lugano", context_id=ctx, task_id=waiting):
+            pass
+        answering = _seen(llm)
+        await _send_turn(client, "q3", context_id=ctx)
+
+    told = "SUMMARY | echoed: big | a2 | q1 | Which city? | Lugano"
+    assert answering == f"[Conversation summary] {told}"
+    assert _seen(llm) == f"[Conversation summary] {told} | a1 | q3"
+
+
+async def test_a_compressed_task_of_another_context_hides_no_earlier_turn():
+    app, sock, llm, summariser = _compressing(
+        "b0", _FILLS_THE_CONTEXT, "b1", "a0", "a1", "a2"
+    )
+    ctx, other = str(uuid4()), str(uuid4())
+    async with serving(app, sock) as port, a2a_client(port) as client:
+        await _send_turn(client, "p0", context_id=other)
+        _, task_id = await _send_turn(client, "p1", context_id=other)
+        await _send_turn(client, "q0", context_id=ctx)
+        await _send_turn(client, "q1", context_id=ctx, reference_task_ids=[task_id])
+        first = _seen(llm)
+        await _send_turn(client, "q2", context_id=ctx)
+
+    assert len(summariser.requests) == 1
+    summed_up = "[Conversation summary] SUMMARY | echoed: big | b1"
+    assert first == f"q0 | a0 | {summed_up} | q1"
+    assert _seen(llm) == f"q0 | a0 | {summed_up} | q1 | a1 | q2"
 
 
 # --- clarifications -------------------------------------------------------------

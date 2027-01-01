@@ -26,10 +26,11 @@ class HistoryBuilder:
     async def build(
         self, related_tasks: list[Task], user_input: str
     ) -> list[BaseMessage]:
-        """The history of `related_tasks`, from the latest compression checkpoint
-        if there is one, followed by `user_input` as the user's message."""
-        compressed, later = await split_at_checkpoint(related_tasks)
-        history: list[BaseMessage] = [*compressed, *self.convert(later)]
+        """The history of `related_tasks`, each from its latest compression checkpoint
+        if it has one, followed by `user_input` as the user's message."""
+        history: list[BaseMessage] = []
+        for compressed, later in await split_at_checkpoint(related_tasks):
+            history += [*compressed, *self.convert(later)]
         history.append(Message(role="user", content=user_input))
         await obs.event("a2a.history", history_messages=len(history))
         return history
