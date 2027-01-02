@@ -217,7 +217,7 @@ wheels = [
 
 [[package]]
 name = "ant-ai"
-version = "1.19.1"
+version = "1.20.0"
 source = { editable = "." }
 dependencies = [
     { name = "a2a-sdk", extra = ["http-server", "sql", "telemetry"] },
