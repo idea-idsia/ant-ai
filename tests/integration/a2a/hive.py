@@ -11,6 +11,7 @@ from ant_ai.a2a.client.config import A2AConfig
 from ant_ai.a2a.colony import Colony
 from ant_ai.agent.agent import Agent
 from ant_ai.llm.integrations.lite_llm import LiteLLMChat
+from ant_ai.llm.protocol import ChatLLM
 from tests.integration.support import (
     agent_card,
     bound_socket,
@@ -22,7 +23,11 @@ STICKY_AGENT_SYS = "You are a history test agent."
 
 
 def make_colony(
-    db_url: str | None = None, *, stream_artifacts: bool = False, **agent_fields
+    db_url: str | None = None,
+    *,
+    stream_artifacts: bool = False,
+    llm: ChatLLM | None = None,
+    **agent_fields,
 ) -> tuple[Colony, Agent, socket.socket]:
     """A Colony serving one agent named "sticky"; the server is not started.
 
@@ -31,7 +36,7 @@ def make_colony(
     sock = bound_socket()
     agent = Agent(
         name="sticky",
-        llm=LiteLLMChat("test-model"),
+        llm=llm or LiteLLMChat("test-model"),
         system_prompt=STICKY_AGENT_SYS,
         description="Sticky history test agent",
         **agent_fields,

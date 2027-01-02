@@ -6,7 +6,10 @@ from contextvars import Token
 from a2a.server.tasks import TaskUpdater
 
 from ant_ai.a2a.protocol import current_session_id
-from ant_ai.a2a.server.compression import persist_compression_checkpoint
+from ant_ai.a2a.server.compression import (
+    CheckpointWriter,
+    persist_context_usage,
+)
 from ant_ai.a2a.server.observability import observe_workflow
 from ant_ai.core.events import (
     BaseEvent,
@@ -24,6 +27,7 @@ async def forward_events(
     *,
     session_id: str,
     state: State,
+    checkpoints: CheckpointWriter,
     updater: TaskUpdater,
     apply: EventSink,
 ) -> None:
@@ -40,13 +44,15 @@ async def forward_events(
     last_answer: str | None = None
     try:
         async for event in observe_workflow(events):
+            # Before `event`, the first one the compressed conversation lacks.
+            await checkpoints.write()
             if isinstance(event, ClarificationNeededEvent):
                 questions.append(event)
                 continue
             if isinstance(event, FinalAnswerEvent):
                 last_answer = event.content
             if isinstance(event, CompletedEvent):
-                await persist_compression_checkpoint(state, updater)
+                await persist_context_usage(state, updater)
                 if questions:
                     continue
                 if event.answer is not None and event.answer == last_answer:
@@ -54,5 +60,9 @@ async def forward_events(
             await apply(event, updater)
         for question in questions:
             await apply(question, updater)
+    except Exception:
+        # A canceled run is left out: its canceled status carries the checkpoint.
+        await checkpoints.write()
+        raise
     finally:
         current_session_id.reset(token)

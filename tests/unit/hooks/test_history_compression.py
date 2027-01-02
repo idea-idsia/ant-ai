@@ -207,18 +207,18 @@ async def test_tool_call_groups_are_never_split(messages, options, expected):
 
 
 @pytest.mark.parametrize(
-    ("messages", "options", "baseline"),
+    ("messages", "options", "compressed"),
     [
         ([u("m1"), u("m2"), u("m3")], {"max_messages": 10}, None),
         (
             [u("c1"), u("c2"), u("kept1"), u("user_N")],
             {"max_messages": 4, "keep_last": 2},
-            ["SUMMARY", "kept1"],
+            ["SUMMARY", "kept1", "user_N"],
         ),
         (
             [u("u0"), u("u1"), u("u2"), call("c1"), res("c1"), u("final")],
             {"max_messages": 6, "keep_last": 3},
-            ["SUMMARY", "call", "result"],
+            ["SUMMARY", "call", "result", "final"],
         ),
         (
             [
@@ -228,7 +228,7 @@ async def test_tool_call_groups_are_never_split(messages, options, expected):
                 res("c1"),
             ],
             {"max_messages": 4, "keep_last": 2},
-            ["SUMMARY"],
+            ["SUMMARY", "call", "result"],
         ),
         (
             [
@@ -239,20 +239,25 @@ async def test_tool_call_groups_are_never_split(messages, options, expected):
                 res("b"),
             ],
             {"max_messages": 5, "keep_last": 3},
-            ["SUMMARY"],
+            ["SUMMARY", "call", "result", "result"],
         ),
     ],
     ids=[
         "no-compression",
-        "excludes-trigger-message",
-        "keeps-complete-group",
-        "drops-group-whose-result-is-the-trigger",
-        "drops-parallel-group-whose-result-is-the-trigger",
+        "new-question",
+        "question-after-tools",
+        "tool-result",
+        "parallel-tool-results",
     ],
 )
-async def test_checkpoint_baseline_for_a2a_persistence(messages, options, baseline):
+async def test_the_whole_compressed_conversation_is_kept_for_the_transport(
+    messages, options, compressed
+):
     state, _ = await compress(messages, **options)
-    assert labels(state.compression_context) == baseline
+    assert labels(state.compression_context) == compressed
+
+    state.add_message(u("later"))
+    assert labels(state.compression_context) == compressed
 
 
 @pytest.mark.parametrize("count_reasoning", [False, True])

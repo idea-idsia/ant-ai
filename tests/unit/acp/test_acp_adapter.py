@@ -907,7 +907,9 @@ def _reported(reply, tokens: int):
     return reply.model_copy(update={"usage": usage})
 
 
-def _compressing_adapter(*replies, **options) -> tuple[ACPAdapter, ScriptedLLM]:
+def _compressing_adapter(
+    *replies, llm: ScriptedLLM | None = None, **options
+) -> tuple[ACPAdapter, ScriptedLLM]:
     """An adapter whose agent compresses from 500 tokens, and its summariser."""
     summariser = ScriptedLLM(respond=lambda _: "SUMMARY")
     hook = HistoryCompressionHook(
@@ -916,7 +918,7 @@ def _compressing_adapter(*replies, **options) -> tuple[ACPAdapter, ScriptedLLM]:
     agent = Agent(
         name="a",
         system_prompt="s",
-        llm=ScriptedLLM(*replies),
+        llm=llm or ScriptedLLM(*replies),
         tools=[base_tool],
         hooks=[hook],
     )
@@ -957,17 +959,199 @@ async def test_the_reported_tokens_of_a_session_reach_its_next_turn(
     assert len(summariser.requests) == 1
 
 
-async def test_a_session_compressed_in_one_turn_is_compressed_in_the_next():
-    adapter, summariser = _compressing_adapter(
-        _reported(call("base_tool", {"x": "1"}), 600), _reported("a", 100), "b"
+async def _compressed_session(*replies, **options):
+    """A session compressed in the middle of its first turn, and its two LLMs."""
+    llm = ScriptedLLM(
+        _reported(call("base_tool", {"x": "1"}, "c1"), 100),
+        _reported(call("base_tool", {"x": "2"}, "c2"), 600),
+        _reported("a", 100),
+        *replies,
     )
+    adapter, summariser = _compressing_adapter(llm=llm, **options)
     sid = await new_session(adapter)
-
     await prompt(adapter, sid, "q" * 400)
     assert len(summariser.requests) == 1
-    # The session holds the whole conversation, not the summary.
+    return adapter, sid, llm, summariser
+
+
+@pytest.mark.parametrize("fork", [False, True])
+async def test_what_a_turn_compressed_stays_compressed_in_the_next(fork):
+    adapter, sid, llm, summariser = await _compressed_session("b", "c")
+    if fork:
+        forked = await adapter.fork_session(session_id=sid, cwd="/tmp")
+        sid = forked.session_id
     await prompt(adapter, sid, "q2")
-    assert len(summariser.requests) == 2
+    await prompt(adapter, sid, "q3")
+
+    assert len(summariser.requests) == 1
+    before, _, after = llm.seen[-3:]
+    assert "SUMMARY" in before[1].content
+    assert after[: len(before)] == before
+    assert [m.content for m in after[len(before) :]] == ["a", "q2", "b", "q3"]
+
+
+async def test_a_compressed_session_is_replayed_in_full():
+    adapter, sid, _, _ = await _compressed_session("b")
+    await prompt(adapter, sid, "q2")
+    client = FakeClient()
+    adapter.on_connect(client)
+
+    await adapter.load_session(cwd="/tmp", session_id=sid)
+
+    kinds = [type(u).__name__ for _, u in client.updates]
+    assert (kinds.count("UserMessageChunk"), kinds.count("ToolCallStart")) == (2, 2)
+    assert [text for text in client.messages if text] == ["a", "b"]
+
+
+def _replace(history: list) -> None:
+    history[:] = [Message(role="user", content="edited")]
+
+
+def _edit_in_place(history: list) -> None:
+    del history[1:]
+    history[0].content = "edited"
+
+
+def _redact(history: list) -> None:
+    for message in history:
+        message.content = "edited"
+
+
+@pytest.mark.parametrize("edit", [_replace, _edit_in_place, _redact])
+async def test_the_model_sees_what_a_command_makes_of_a_compressed_history(edit):
+    async def handler(ctx: ACPCommandContext) -> None:
+        assert len(ctx.history) == 6
+        edit(ctx.history)
+
+    adapter, sid, llm, summariser = await _compressed_session(
+        "b", commands=_code_command("edit", handler)
+    )
+    await prompt(adapter, sid, "/edit")
+    await prompt(adapter, sid, "q2")
+
+    assert set(llm.requests[-1].contents) == {"s", "edited", "q2"}
+    assert len(summariser.requests) == 1
+
+
+async def test_a_prompt_sent_while_a_command_edits_sees_the_edited_history():
+    edited, resume = asyncio.Event(), asyncio.Event()
+
+    async def handler(ctx: ACPCommandContext) -> None:
+        _replace(ctx.history)
+        edited.set()
+        await resume.wait()
+
+    adapter, sid, llm, _ = await _compressed_session(
+        "b", commands=_code_command("edit", handler)
+    )
+    command = asyncio.create_task(prompt(adapter, sid, "/edit"))
+    await asyncio.wait_for(edited.wait(), 1)
+    await prompt(adapter, sid, "q2")
+    resume.set()
+    await asyncio.wait_for(command, 1)
+
+    assert llm.requests[-1].contents == ["s", "edited", "q2"]
+
+
+async def test_a_command_that_only_reads_the_history_keeps_a_summary_made_meanwhile():
+    started, resume = asyncio.Event(), asyncio.Event()
+
+    async def handler(ctx: ACPCommandContext) -> None:
+        started.set()
+        await resume.wait()
+
+    llm = ScriptedLLM(
+        _reported(call("base_tool", {"x": "1"}, "c1"), 600), _reported("a", 100), "b"
+    )
+    adapter, _ = _compressing_adapter(llm=llm, commands=_code_command("read", handler))
+    sid = await new_session(adapter)
+    command = asyncio.create_task(prompt(adapter, sid, "/read"))
+    await asyncio.wait_for(started.wait(), 1)
+    await prompt(adapter, sid, "q" * 400)
+    resume.set()
+    await asyncio.wait_for(command, 1)
+    await prompt(adapter, sid, "q2")
+
+    assert "SUMMARY" in llm.requests[-1].contents[1]
+
+
+async def test_a_history_edited_during_a_turn_is_not_replaced_by_its_summary():
+    async def edit(ctx: ACPCommandContext) -> None:
+        for message in ctx.history:
+            message.content = "edited"
+
+    started, edited = asyncio.Event(), asyncio.Event()
+    replies = [
+        _reported("a", 100),
+        _reported(call("base_tool", {"x": "1"}, "c1"), 600),
+        _reported("b", 100),
+        "c",
+    ]
+
+    async def respond(request):
+        if len(replies) == 2:
+            started.set()
+            await edited.wait()
+        return replies.pop(0)
+
+    llm = ScriptedLLM(respond=respond)
+    adapter, _ = _compressing_adapter(llm=llm, commands=_code_command("edit", edit))
+    sid = await new_session(adapter)
+    await prompt(adapter, sid, "secret" * 100)
+
+    turn = asyncio.create_task(prompt(adapter, sid, "q2"))
+    await asyncio.wait_for(started.wait(), 1)
+    await prompt(adapter, sid, "/edit")
+    edited.set()
+    await asyncio.wait_for(turn, 1)
+    await prompt(adapter, sid, "q3")
+
+    assert llm.requests[-1].contents[1:4] == ["edited", "edited", "q2"]
+
+
+async def test_a_cancelled_command_keeps_what_it_changed_in_a_compressed_history():
+    started = asyncio.Event()
+
+    async def redact(ctx: ACPCommandContext) -> None:
+        _redact(ctx.history)
+        started.set()
+        await asyncio.Event().wait()
+
+    adapter, sid, llm, _ = await _compressed_session(
+        "b", commands=_code_command("redact", redact)
+    )
+    command = asyncio.create_task(prompt(adapter, sid, "/redact"))
+    await asyncio.wait_for(started.wait(), 1)
+    await adapter.cancel(session_id=sid)
+    assert (await asyncio.wait_for(command, 1)).stop_reason == "cancelled"
+    await prompt(adapter, sid, "q2")
+
+    assert set(llm.requests[-1].contents) == {"s", "edited", "q2"}
+
+
+async def test_a_turn_between_two_overlapping_commands_is_kept():
+    started, finish = asyncio.Event(), asyncio.Event()
+
+    async def edit(ctx: ACPCommandContext) -> None:
+        if ctx.args == "slow":
+            started.set()
+            await finish.wait()
+        ctx.history[0].content = f"edited {ctx.args}"
+
+    llm = ScriptedLLM("a", "b", "c")
+    adapter, _ = _compressing_adapter(llm=llm, commands=_code_command("edit", edit))
+    sid = await new_session(adapter)
+    await prompt(adapter, sid, "q1")
+
+    slow = asyncio.create_task(prompt(adapter, sid, "/edit slow"))
+    await asyncio.wait_for(started.wait(), 1)
+    await prompt(adapter, sid, "/edit fast")
+    await prompt(adapter, sid, "q2")
+    finish.set()
+    await asyncio.wait_for(slow, 1)
+    await prompt(adapter, sid, "q3")
+
+    assert llm.requests[-1].contents == ["s", "edited slow", "a", "q2", "b", "q3"]
 
 
 async def test_the_reported_tokens_of_a_rewritten_history_are_dropped():

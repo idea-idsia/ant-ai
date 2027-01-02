@@ -32,9 +32,9 @@ class BaseAgentLoop(ABC, BaseModel):
 
     hooks: HookLayer = Field(default_factory=HookLayer)
     max_retries: int = Field(default=3, ge=1)
-    agent_key: tuple[str, str] | None = Field(
+    agent_key: str | None = Field(
         default=None,
-        description="Name and system prompt of the agent that runs the loop, which sets it.",
+        description="Hash of the name and system prompt of the agent that runs the loop, which sets it.",
     )
 
     @property

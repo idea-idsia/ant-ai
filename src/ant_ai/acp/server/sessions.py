@@ -22,6 +22,7 @@ from loguru import logger
 
 # Not its MCP names: importing one imports `mcp`, which most sessions do not need.
 import ant_ai.tools
+from ant_ai.core.message import hash_messages
 
 if TYPE_CHECKING:
     from ant_ai.agent.base import BaseAgent
@@ -118,7 +119,10 @@ class ACPSessions:
     def __init__(self, agent: BaseAgent) -> None:
         self.base_agent: BaseAgent = agent
         self.histories: dict[str, list[BaseMessage]] = {}
-        # The tokens the model reported for a session's history.
+        # A session's conversation as last compressed, with the number and the
+        # hash of the messages of its history that stands for.
+        self.compressed: dict[str, tuple[list[BaseMessage], int, str]] = {}
+        # The tokens the model reported for a session's `context`.
         self.usages: dict[str, ContextUsage] = {}
         # The agent a session runs: its own agent extended with its MCP tools.
         self.agents: dict[str, BaseAgent] = {}
@@ -147,6 +151,16 @@ class ACPSessions:
         if session_id not in self.histories:
             raise RequestError.session_not_found(session_id)
         return self.histories[session_id]
+
+    def context(self, session_id: str) -> list[BaseMessage]:
+        """What the model gets of the session's history: all of it once a command
+        has changed the messages that were compressed."""
+        history: list[BaseMessage] = self.histories.get(session_id, [])
+        if session_id in self.compressed:
+            compressed, count, covered = self.compressed[session_id]
+            if hash_messages(history[:count]) == covered:
+                return [*compressed, *history[count:]]
+        return list(history)
 
     def touch(self, session_id: str) -> None:
         self.updated[session_id] = _now()
@@ -237,6 +251,8 @@ class ACPSessions:
             stdio,
             own_agent=self.own_agents.get(session_id),
         )
+        if session_id in self.compressed:
+            self.compressed[new_id] = self.compressed[session_id]
         if session_id in self.usages:
             self.usages[new_id] = self.usages[session_id]
         self.permissions[new_id] = dict(self.permissions.get(session_id, {}))
@@ -245,6 +261,7 @@ class ACPSessions:
     async def drop(self, session_id: str) -> None:
         await self._release(self.stdio.pop(session_id, []))
         self.histories.pop(session_id, None)
+        self.compressed.pop(session_id, None)
         self.usages.pop(session_id, None)
         self.agents.pop(session_id, None)
         self.own_agents.pop(session_id, None)

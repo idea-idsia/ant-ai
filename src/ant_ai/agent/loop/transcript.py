@@ -45,7 +45,7 @@ def record_context_usage(
     state: State,
     prompt: TokenUsage | None,
     reply: TokenUsage | None,
-    agent: tuple[str, str] | None,
+    agent: str | None,
 ) -> None:
     """Keep the tokens of a model call on the conversation, before its reply is added.
 

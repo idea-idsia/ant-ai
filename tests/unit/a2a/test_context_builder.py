@@ -18,6 +18,7 @@ from google.protobuf.timestamp_pb2 import Timestamp
 
 from ant_ai.a2a.protocol import CHECKPOINT_KEY
 from ant_ai.a2a.server.context_builder import HistoryRequestContextBuilder
+from ant_ai.core.message import Message as UserMessage
 from ant_ai.observer import obs
 
 
@@ -206,6 +207,9 @@ async def test_tasks_referencing_each_other_are_all_kept():
 # --- the conversation of a context ---------------------------------------------
 
 
+SUMMARY = [UserMessage(role="user", content="S").model_dump(mode="json")]
+
+
 def _in_context(
     task_id: str,
     updated: int,
@@ -213,16 +217,23 @@ def _in_context(
     context_id: str = "ctx-1",
     state: TaskState = TaskState.TASK_STATE_COMPLETED,
     references: list[str] | None = None,
-    checkpoint: bool = False,
+    sums_up: list[str] | None = None,
+    checkpoint: list | dict | None = None,
 ) -> Task:
-    """A task of `context_id`, last updated at second `updated`."""
+    """A task of `context_id`, last updated at second `updated`.
+
+    With `sums_up`, it holds a compression checkpoint of a run that started
+    from these tasks.
+    """
     task = _turn(task_id, references or [])
     task.context_id = context_id
     task.status.state = state
     task.status.timestamp.CopyFrom(Timestamp(seconds=updated))
-    if checkpoint:
+    if sums_up is not None:
+        checkpoint = {"messages": SUMMARY, "tasks": {t: f"m-{t}" for t in sums_up}}
+    if checkpoint is not None:
         cp = Message(message_id=f"cp-{task_id}", role=Role.ROLE_AGENT)
-        cp.metadata.update({CHECKPOINT_KEY: [{"role": "user", "content": "S"}]})
+        cp.metadata.update({CHECKPOINT_KEY: checkpoint})
         task.history.append(cp)
     return task
 
@@ -304,16 +315,98 @@ async def test_the_task_of_the_request_is_not_its_own_history():
     assert await _related(tasks, task_id="t-own") == ["t-1"]
 
 
-async def test_tasks_before_the_newest_checkpoint_are_not_loaded():
+@pytest.mark.parametrize(
+    "checkpoint",
+    [
+        {"messages": SUMMARY, "tasks": {f"t-{i}": f"m-t-{i}" for i in range(118)}},
+        SUMMARY,
+    ],
+    ids=["current", "1.19-and-earlier"],
+)
+async def test_the_tasks_before_a_checkpoint_are_not_loaded(checkpoint, monkeypatch):
+    pages = []
+    list_tasks = InMemoryTaskStore.list
+
+    async def counted(self, params, context):
+        pages.append(params.page_token)
+        return await list_tasks(self, params, context)
+
+    monkeypatch.setattr(InMemoryTaskStore, "list", counted)
+    tasks = [_in_context(f"t-{i}", i) for i in range(118)]
+    tasks += [_in_context("t-cp", 118, checkpoint=checkpoint), _in_context("t-n", 119)]
+
+    assert await _related(tasks) == ["t-cp", "t-n"]
+    assert len(pages) == 1
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        TaskState.TASK_STATE_COMPLETED,
+        TaskState.TASK_STATE_CANCELED,
+        TaskState.TASK_STATE_FAILED,
+    ],
+)
+async def test_a_task_served_alongside_the_compressing_one_is_kept(state):
     tasks = [
         _in_context("t-1", 1),
-        _in_context("t-2", 2, checkpoint=True),
-        _in_context("t-3", 3),
-        _in_context("t-4", 4, checkpoint=True),
-        _in_context("t-5", 5),
+        _in_context("t-2", 2),
+        _in_context("t-alongside", 3),
+        _in_context("t-cp", 4, state=state, sums_up=["t-1", "t-2"]),
     ]
 
-    assert await _related(tasks) == ["t-4", "t-5"]
+    assert await _related(tasks) == ["t-alongside", "t-cp"]
+
+
+async def test_checkpoints_of_runs_served_alongside_each_other_are_both_kept():
+    tasks = [
+        _in_context("t-1", 1),
+        _in_context("t-2", 2, sums_up=["t-1"]),
+        _in_context("t-3", 3, sums_up=["t-1"]),
+    ]
+
+    assert await _related(tasks) == ["t-2", "t-3"]
+
+
+async def test_a_task_answered_after_it_was_summed_up_is_kept():
+    answered = _in_context("t-asked", 4)
+    answered.history.append(Message(message_id="answer", role=Role.ROLE_USER))
+    tasks = [
+        _in_context("t-1", 1),
+        _in_context("t-cp", 3, sums_up=["t-1", "t-asked"]),
+        answered,
+    ]
+
+    assert await _related(tasks) == ["t-cp", "t-asked"]
+
+
+async def test_the_answer_to_a_compressed_task_sees_the_tasks_sent_meanwhile():
+    tasks = [
+        _in_context("t-1", 1),
+        _in_context(
+            "t-own", 2, state=TaskState.TASK_STATE_INPUT_REQUIRED, sums_up=["t-1"]
+        ),
+        _in_context("t-meanwhile", 3),
+    ]
+
+    assert await _related(tasks, task_id="t-own") == ["t-meanwhile"]
+
+
+async def test_a_compressed_task_of_another_context_hides_no_turn_of_this_one():
+    tasks = [
+        _in_context("t-1", 1),
+        _in_context("o-1", 2, context_id="ctx-2"),
+        _in_context("o-2", 3, context_id="ctx-2", references=["o-1"], sums_up=["o-1"]),
+        _in_context("t-2", 4),
+    ]
+
+    assert await _related(tasks, references=["o-2"]) == ["t-1", "t-2", "o-2"]
+
+
+async def test_an_invalid_checkpoint_hides_no_task():
+    tasks = [_in_context("t-1", 1), _in_context("t-2", 2, checkpoint={"messages": 1})]
+
+    assert await _related(tasks) == ["t-1", "t-2"]
 
 
 async def test_every_page_of_a_long_conversation_is_loaded():
