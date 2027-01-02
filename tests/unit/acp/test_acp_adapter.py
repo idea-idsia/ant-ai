@@ -25,7 +25,7 @@ from acp.schema import (
 from ant_ai.acp.server import ACPAdapter
 from ant_ai.acp.server.commands import ACPCommand, ACPCommandContext
 from ant_ai.acp.tools import acp_fs_read_file, request_permission
-from ant_ai.agent.agent import Agent
+from ant_ai.agent import Agent, SubagentTool
 from ant_ai.core.events import (
     ClarificationNeededEvent,
     FinalAnswerEvent,
@@ -42,6 +42,7 @@ from ant_ai.core.message import (
 )
 from ant_ai.core.response import TokenUsage
 from ant_ai.hooks.builtins import HistoryCompressionHook
+from ant_ai.tools.builtins.planning_tool import PlanningTool
 from ant_ai.tools.tool import tool
 from ant_ai.workflow.workflow import END, START, Workflow
 from tests.fakes import ScriptedLLM, answer, call
@@ -896,6 +897,32 @@ async def test_mcp_tools_are_offered_to_the_model_in_that_session_only(
     assert llm.requests[0].tool_names == session_tools
     assert llm.requests[1].contents[-1] == "mcp ok"
     assert llm.requests[2].tool_names == sorted(set(session_tools) - {"mcp_tool"})
+
+
+@pytest.mark.parametrize("private", ["subagent", "PlanningTool_write_todos"])
+async def test_subagents_get_the_mcp_tools_but_not_the_private_ones(
+    mcp_loader, private
+):
+    def spawn(name: str, call_id: str):
+        task = {"name": "s", "task": "t", "tools": [name]}
+        return call("subagent", task, call_id)
+
+    mcp_loader.return_value = [mcp_tool]
+    llm = ScriptedLLM(spawn(private, "c1"), spawn("mcp_tool", "c2"), "sub", "done")
+    agent = Agent(name="a", system_prompt="s", llm=llm)
+    agent.add_tool(SubagentTool())
+    agent.add_tool(PlanningTool(agent="a"))
+    adapter = ACPAdapter(agent=agent, workflow=_agent_workflow())
+    adapter.on_connect(FakeClient())
+    srv = HttpMcpServer(type="http", name="m", url="http://x/mcp", headers=[])
+    sid = await new_session(adapter, mcp_servers=[srv])
+
+    await prompt(adapter, sid, "go")
+
+    refused = f"ERROR: unknown tool '{private}': choose from mcp_tool"
+    assert llm.requests[1].contents[-1] == refused
+    assert llm.requests[2].tool_names == ["mcp_tool"]
+    assert llm.requests[3].contents[-1] == "sub"
 
 
 # --- context usage ----------------------------------------------------------

@@ -108,15 +108,21 @@ class BaseAgent(AgentSkills, AgentExtensions):
 
     def _register_tool(self, tool: Tool) -> None:
         """Register `tool` as bound to this agent, keeping it from subagents unless delegable."""
-        delegable: bool = tool.delegable
         # Binding may grant the tool access, as to the skills: not for a tool refused.
         self._registry.check(tool)
-        tool = tool.bind_to(self)
-        if delegable:
-            self._registry.register(tool)
+        # The tools of an agent built from another one were bound to that one.
+        tool = tool._bound_from or tool
+        origin: Tool = tool._method_of[0] if tool._method_of else tool
+        origin = origin._bound_from or origin
+        bound: Tool = tool.bind_to(self)
+        if origin.delegable:
+            self._registry.register(bound)
             return
+        if bound is not tool:
+            bound = bound.model_copy()
+            bound._bound_from = tool
         before: set[int] = {id(t) for t in self._registry.tools}
-        self._registry.register(tool)
+        self._registry.register(bound)
         for t in self._registry.tools:
             if id(t) not in before:
                 self._private_tools[id(t)] = t

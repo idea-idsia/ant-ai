@@ -295,6 +295,8 @@ class Tool(BaseModel):
     _wants_ctx: bool = PrivateAttr(default=False)
     # The class-based tool a method tool belongs to, and the method's name.
     _method_of: tuple[Tool, str] | None = PrivateAttr(default=None)
+    # The tool that is not delegable this one was bound from.
+    _bound_from: Tool | None = PrivateAttr(default=None)
 
     @model_validator(mode="after")
     def _set_defaults(self) -> Tool:
@@ -344,7 +346,8 @@ class Tool(BaseModel):
         """Return the tool to register with the agent `owner`: by default this one.
 
         Override it for a tool that depends on its agent, such as one that reads
-        the agent's skills or creates subagents of it.
+        the agent's skills or creates subagents of it. One tool can be bound to
+        several agents, so do not keep `owner` on it.
         """
         return self
 
